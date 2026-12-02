@@ -216,13 +216,13 @@ async function checkWithoutTransfers(browser, dir) {
   assert.deepEqual(corrected.balances, [[a, 2230000 + 120055 - 30000], [b, 2870000 + 30000], [yen, 7500]].sort());
 
   const selectTab = label => browser.$('//*[@role="dialog"]//*[@role="tab" and normalize-space()="' + label + '"]').click();
-  for (const [label, tab, kind, expectedAmount] of [
-    ["Учебное зачисление", "Доход", "income", "1200,55"],
-    ["Учебное списание", "Расход", "expense", "300"],
+  for (const [label, direction, tab, kind, expectedAmount] of [
+    ["Учебное зачисление", /Кошелёк в иенах → Первая карта/, "Доход", "income", "1200,55"],
+    ["Учебное списание", /Первая карта → Вторая карта/, "Расход", "expense", "300"],
   ]) {
     await fill(browser, "search", label);
     await count(1);
-    await shown("txn-row", / → /);
+    await shown("txn-row", direction);
     await browser.$(id("txn-row")).click();
     await selectTab(tab);
     assert.equal(await value("account"), a);
