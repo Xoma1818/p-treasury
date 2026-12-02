@@ -9,6 +9,8 @@ import { useAction } from "../lib/useAction";
 import { Hint } from "./Hint";
 import { ErrorText } from "./Modal";
 import { BaseMoney as M } from "./Money";
+import { LookMark, useCategoryMap } from "./CategoryMark";
+import { lookOf } from "../lib/categoryLook";
 
 type Edit = { kind: "rename" | "merge" | "delete"; tag: Tag } | null;
 
@@ -128,6 +130,7 @@ export function TagReport({ period, tagId: selectedTag, onTag, openOperations, o
   period: Period; tagId: string; onTag: (id: string) => void;
   openOperations: (filter: TxnJump, source: string) => void; onDraft: (d: Partial<Figure>) => void;
 }) {
+  const categories = useCategoryMap();
   const tags = useQuery({ queryKey: ["tags"], queryFn: api.listTags }).data;
   const tagId = selectedTag || (tags?.length ? [...tags].sort((a, b) => b.count - a.count)[0].id : "");
   useEffect(() => onDraft({ measure: "expense", tagId: tagId || null }), [tagId, onDraft]);
@@ -203,6 +206,7 @@ export function TagReport({ period, tagId: selectedTag, onTag, openOperations, o
                     <span className="cat-name">
                       <span className="icon-gap" />
                       <button type="button" className="link cat-link" data-report-source={`tag-category-${c.categoryId}`} title="Открыть расходы и возвраты категории с тегом" onClick={() => openExpenses(`tag-category-${c.categoryId}`, c.categoryId)}>
+                        <LookMark look={lookOf(c.categoryId, categories)} size={20} />
                         {c.name}
                       </button>
                     </span>

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { LookMark, useCategoryMap } from "../components/CategoryMark";
+import { CategoryBadge, LookMark, useCategoryMap } from "../components/CategoryMark";
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
 import { useModules } from "../lib/modules";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { FxGain } from "./FxGain";
 import { parseView, SavedViews } from "../components/SavedViews";
 import { ErrorText } from "../components/Modal";
 import { BaseMoney, Money } from "../components/Money";
-import { ACCOUNT_TYPES, api, type CategoryItem, type CategoryKind, type MonthsReport, type ReportFilter, type ReportPeriodKind, type Period } from "../lib/api";
+import { ACCOUNT_TYPES, api, type Category, type CategoryItem, type CategoryKind, type MonthsReport, type ReportFilter, type ReportPeriodKind, type Period } from "../lib/api";
 import { formatDate, monthTitle, shiftMonth, today } from "../lib/dates";
 import { axisLabel, axisPad, netWorthScale } from "../lib/netWorth";
 import { useAccounts, useCurrencies, useMonthOf, useSettings } from "../lib/queries";
@@ -29,6 +29,7 @@ import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
 import { animateMonthlySeries, type ChartFrame, type ChartHistory } from "../components/monthlyChartMotion";
 import { currentBudgetGeneration } from "../lib/uiPrefs";
 import "./reportsOverview.css";
+import "../components/categoryLegend.css";
 
 const M = BaseMoney;
 
@@ -480,42 +481,45 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
   }, [r, showDonut]);
   const toggle = (id: string) => update({ expanded: expanded.includes(id) ? expanded.filter((c) => c !== id) : [...expanded, id] });
 
-  const row = (c: CategoryItem, parent?: CategoryItem) => (
-    <li key={parent ? `c-${c.categoryId}` : c.categoryId} className={parent ? "cat-row child" : "cat-row"} data-testid={parent ? "cat-child" : "cat-row"} data-category={c.name}
-      onPointerMove={showDonut ? e => { if (pointerMoved(e)) setPointed(parent?.categoryId ?? c.categoryId); } : undefined}
-      onPointerLeave={showDonut ? () => setPointed(null) : undefined}
-      onFocus={showDonut ? () => { setPointed(null); setFocused(parent?.categoryId ?? c.categoryId); } : undefined} onBlur={showDonut ? () => setFocused(null) : undefined}>
-      <span className="cat-name">
-        {!parent && c.children.length > 0 ? (
-          <button className="icon-btn small" aria-label={expanded.includes(c.categoryId) ? "Свернуть" : "Раскрыть"} aria-expanded={expanded.includes(c.categoryId)} onClick={() => toggle(c.categoryId)}>
-            {expanded.includes(c.categoryId) ? <ChevronDown size={14} strokeWidth={2} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />}
-          </button>
-        ) : (
-          <span className="icon-gap" />
-        )}
-        {parent?.categoryId === c.categoryId ? (
-          <span><LookMark look={lookOf(c.categoryId, catMap)} />{c.name}</span>
-        ) : (
-          <button type="button" className="link cat-link" data-report-source={`category-${c.categoryId}`} title="Показать связанные операции" onClick={() => go(c)}>
-            <LookMark look={lookOf(c.categoryId, catMap)} />
-            {c.name}
-          </button>
-        )}
-      </span>
-      {!fallback && <><span className="cat-bar" aria-hidden="true">
-        <span
-          className={kind === "income" ? "bar-fill income" : "bar-fill"}
-          style={{ width: `${max ? (c.amount / max) * 100 : 0}%`, ...(lookOf(c.categoryId, catMap).color ? { background: colorVar(lookOf(c.categoryId, catMap).color!) } : {}) }}
-        />
-      </span>
-      <span className="percent" data-testid="share">
-        {c.percent} %
-      </span></>}
-      <span className="num">
-        <M amount={c.amount} currencyCode={r?.baseCurrency} />
-      </span>
-    </li>
-  );
+  const row = (c: CategoryItem, parent?: CategoryItem) => {
+    const look = lookOf(c.categoryId, catMap);
+    return (
+      <li key={parent ? `c-${c.categoryId}` : c.categoryId} className={parent ? "cat-row child" : "cat-row"} data-testid={parent ? "cat-child" : "cat-row"} data-category={c.name}
+        onPointerMove={showDonut ? e => { if (pointerMoved(e)) setPointed(parent?.categoryId ?? c.categoryId); } : undefined}
+        onPointerLeave={showDonut ? () => setPointed(null) : undefined}
+        onFocus={showDonut ? () => { setPointed(null); setFocused(parent?.categoryId ?? c.categoryId); } : undefined} onBlur={showDonut ? () => setFocused(null) : undefined}>
+        <span className="cat-name">
+          {!parent && c.children.length > 0 ? (
+            <button className="icon-btn small" aria-label={expanded.includes(c.categoryId) ? "Свернуть" : "Раскрыть"} aria-expanded={expanded.includes(c.categoryId)} onClick={() => toggle(c.categoryId)}>
+              {expanded.includes(c.categoryId) ? <ChevronDown size={14} strokeWidth={2} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />}
+            </button>
+          ) : (
+            <span className="icon-gap" />
+          )}
+          {parent?.categoryId === c.categoryId ? (
+            <span><LookMark look={look} size={20} />{c.name}</span>
+          ) : (
+            <button type="button" className="link cat-link" data-report-source={`category-${c.categoryId}`} title="Показать связанные операции" onClick={() => go(c)}>
+              <LookMark look={look} size={20} />
+              {c.name}
+            </button>
+          )}
+        </span>
+        {!fallback && <><span className="cat-bar" aria-hidden="true">
+          <span
+            className={kind === "income" ? "bar-fill income" : "bar-fill"}
+            style={{ width: `${max ? (c.amount / max) * 100 : 0}%`, background: look.color ? colorVar(look.color) : undefined }}
+          />
+        </span>
+        <span className="percent" data-testid="share">
+          {c.percent} %
+        </span></>}
+        <span className="num">
+          <M amount={c.amount} currencyCode={r?.baseCurrency} />
+        </span>
+      </li>
+    );
+  };
 
   return (
     <div className="card">
@@ -540,8 +544,7 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
       {r && r.items.length > 0 && (
         <>
           {fallback && <p className="muted">{fallback}</p>}
-          {showDonut && <Donut items={r.items} total={r.total} activeId={pointed ?? focused} onPoint={setPointed}
-            colorOf={(c, i) => colorVar(lookOf(c.categoryId, catMap).color ?? CATEGORY_COLORS[i % CATEGORY_COLORS.length])} onPick={go} />}
+          {showDonut && <Donut items={r.items} total={r.total} activeId={pointed ?? focused} onPoint={setPointed} categories={catMap} onPick={go} />}
           <ul className={fallback ? "cat-report signed-values" : "cat-report"} data-testid="structure">
             {r.items.map((c) => [row(c), ...(expanded.includes(c.categoryId) ? c.children.map((x) => row(x, c)) : [])])}
           </ul>
@@ -560,9 +563,9 @@ function pointerMoved(e: React.PointerEvent) {
   return e.pointerType !== "touch" && (e.movementX !== 0 || e.movementY !== 0);
 }
 
-function Donut({ items: all, total, activeId, onPoint, colorOf, onPick }: {
+function Donut({ items: all, total, activeId, onPoint, categories, onPick }: {
   items: CategoryItem[]; total: number; activeId: string | null; onPoint: (id: string | null) => void;
-  colorOf: (c: CategoryItem, i: number) => string; onPick: (c: CategoryItem) => void;
+  categories: Map<string, Category>; onPick: (c: CategoryItem) => void;
 }) {
   // Нулевая категория остаётся в списке с 0 %, у неё нет дуги.
   const items = all.filter((c) => c.amount > 0);
@@ -582,14 +585,15 @@ function Donut({ items: all, total, activeId, onPoint, colorOf, onPick }: {
       items.length === 1
         ? `M${pt(0, R)} A${R} ${R} 0 1 1 ${pt(Math.PI, R)} A${R} ${R} 0 1 1 ${pt(0, R)} M${pt(0, r0)} A${r0} ${r0} 0 1 0 ${pt(Math.PI, r0)} A${r0} ${r0} 0 1 0 ${pt(0, r0)}Z`
         : `M${pt(a0, R)} A${R} ${R} 0 ${large} 1 ${pt(a1, R)} L${pt(a1, r0)} A${r0} ${r0} 0 ${large} 0 ${pt(a0, r0)}Z`;
-    return { c, i, d };
+    const look = lookOf(c.categoryId, categories);
+    return { c, look, color: colorVar(look.color ?? CATEGORY_COLORS[i % CATEGORY_COLORS.length]), d };
   });
   const h = all.find(c => c.categoryId === activeId);
   return (
     <div className="share-donut" data-testid="structure-donut" onMouseLeave={() => onPoint(null)}>
       <svg viewBox="0 0 180 180" role="img" aria-label="Доли категорий">
-        {arcs.map(({ c, i, d }) => (
-          <path key={c.categoryId} d={d} fill={colorOf(c, i)} fillRule="evenodd" className={activeId === c.categoryId ? "donut-arc active" : "donut-arc"} onPointerMove={e => { if (pointerMoved(e)) onPoint(c.categoryId); }} onClick={() => onPick(c)}>
+        {arcs.map(({ c, color, d }) => (
+          <path key={c.categoryId} d={d} fill={color} fillRule="evenodd" className={activeId === c.categoryId ? "donut-arc active" : "donut-arc"} onPointerMove={e => { if (pointerMoved(e)) onPoint(c.categoryId); }} onClick={() => onPick(c)}>
             <title>
               {c.name}: {c.percent} %
             </title>
@@ -602,10 +606,11 @@ function Donut({ items: all, total, activeId, onPoint, colorOf, onPick }: {
           {h ? h.name.slice(0, 16) : "всего"}
         </text>
       </svg>
-      <ul className="share-legend">
-        {arcs.slice(0, 8).map(({ c, i }) => (
+      <ul className="category-legend">
+        {arcs.slice(0, 8).map(({ c, look, color }) => (
           <li key={c.categoryId} onPointerMove={e => { if (pointerMoved(e)) onPoint(c.categoryId); }}>
-            <i className="swatch" style={{ background: colorOf(c, i) }} /> {c.name} <span className="muted">{c.percent} %</span>
+            {(!look.icon || !look.color) && <i className="category-legend-key" aria-hidden="true" style={{ background: color }} />}
+            <CategoryBadge look={look} name={c.name} amount={`${c.percent} %`} />
           </li>
         ))}
         {items.length > 8 && <li className="muted">и ещё {items.length - 8}</li>}

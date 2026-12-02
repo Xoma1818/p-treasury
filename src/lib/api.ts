@@ -138,7 +138,7 @@ export interface Category {
   transactionCount: number;
   spendingExcluded: boolean;
   spendingExcludedEffective: boolean;
-  /** Р22: значок и цвет; null — как у родителя. */
+  /** null — автоматический вид с учётом родителя; icon="none" явно скрывает значок. */
   icon: string | null;
   color: string | null;
 }

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { TrendCard } from "./Dashboard";
 import { homeShares, shareUnavailable } from "../lib/categoryShares";
-import type { CategoryItem, CategoryReport } from "../lib/api";
+import type { Category, CategoryItem, CategoryReport } from "../lib/api";
 
 const period = { month: "2026-05", start: "2026-04-15", end: "2026-05-14" };
 const queryKey = ["byCategory", "expense", period.start, period.end];
@@ -66,10 +66,15 @@ it("сохраняет разные ID при совпадении имён и �
 
 it("показывает выбранный цвет категории в кольце и легенде, даже при одинаковых названиях", () => {
   const client = new QueryClient();
-  client.setQueryData(["categories", true], [{ id: "second", color: "rose" }]);
+  const category: Category = {
+    id: "second", name: "Остальное", kind: "expense", parentId: null, sortOrder: 1,
+    icon: "coffee", color: "rose", archived: true, transactionCount: 1, spendingExcluded: false, spendingExcludedEffective: false,
+  };
+  client.setQueryData(["categories", true], [category]);
   client.setQueryData(queryKey, report([item("first", 1200), item("second", 600), item("3", 300), item("4", 200), item("5", 100)]));
   const html = render(client);
   expect(html).toContain('stroke="var(--cat-rose)"');
-  expect(html).toContain('style="background:var(--cat-rose)"');
+  expect(html).toMatch(/<span(?=[^>]*data-testid="category-badge")(?=[^>]*data-color="rose")[^>]*>/);
+  expect(html).toContain('data-icon="coffee"');
   expect(html).toContain('stroke="var(--muted)"');
 });

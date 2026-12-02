@@ -1107,7 +1107,7 @@ tr:hover .row-actions .link, .row-actions .link:focus-visible { color: var(--acc
 
 /* Р12: «Доли» в структуре и линия в «По месяцам». */
 .share-donut { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin: 8px 0 14px; }
-.share-donut svg { width: 180px; height: 180px; flex: none; }
+.share-donut > svg { width: 180px; height: 180px; flex: none; }
 .donut-arc { cursor: pointer; transition: opacity var(--fast) var(--ease); }
 .share-donut svg:has(.donut-arc.active) .donut-arc:not(.active) { opacity: 0.45; }
 .donut-main { font-size: 18px; font-weight: 600; fill: var(--text); }
