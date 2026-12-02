@@ -15,6 +15,7 @@ import { CATEGORY_ICONS, isColor, lookOf, type CategoryColor } from "../lib/cate
 import { LookPicker } from "../components/LookPicker";
 import { categoryGroup } from "../lib/directDrag";
 import { useMoveNotice } from "../components/MoveNotice";
+import { SpendingRuleDialog } from "../components/SpendingRuleDialog";
 
 type Edit = { mode: "new"; kind: CategoryKind; parentId: string | null } | { mode: "edit"; category: Category };
 
@@ -24,6 +25,7 @@ export function Categories() {
   const [edit, setEdit] = useState<Edit | null>(null);
   const [deleting, setDeleting] = useState<Category | null>(null);
   const [merging, setMerging] = useState<Category | null>(null);
+  const [spendingRule, setSpendingRule] = useState<Category | null>(null);
   // Р23: подкатегорию можно перетащить под другую верхнюю категорию того же типа.
   const moveUnder = useAction((c: Category, parentId: string) => api.updateCategory(c.id, c.name, parentId, { icon: c.icon ?? null, color: c.color ?? null }), undefined, { singleSubmit: true });
   const notice = useMoveNotice();
@@ -62,6 +64,7 @@ export function Categories() {
               <span className="name">
                 <LookMark look={lookOf(c.id, byId)} />
                 {c.name}
+                {c.spendingExcludedEffective && <span className="tag-chip">Вне расходов</span>}
               </span>
               {c.transactionCount > 0 && (
                 <button className="link count" onClick={() => showTransactions({ categoryId: c.id })} title="Операции категории">
@@ -77,6 +80,9 @@ export function Categories() {
                 <button className="link" onClick={() => setEdit({ mode: "edit", category: c })}>
                   Изменить
                 </button>
+                {c.kind === "expense" && <button type="button" className="link" onClick={() => setSpendingRule(c)}>
+                  Учёт расходов
+                </button>}
                 <button className="link" onClick={() => archive.run(c.id, !c.archived)}>
                   {c.archived ? "Вернуть" : "В архив"}
                 </button>
@@ -115,6 +121,7 @@ export function Categories() {
       {edit && <CategoryForm edit={edit} all={all} onClose={() => setEdit(null)} />}
       {deleting && <DeleteForm category={deleting} all={all} onClose={() => setDeleting(null)} />}
       {merging && <MergeForm category={merging} all={all} onClose={() => setMerging(null)} />}
+      {spendingRule && <SpendingRuleDialog target={{ category: spendingRule }} categories={byId} onClose={() => setSpendingRule(null)} />}
     </section>
   );
 }

@@ -266,14 +266,14 @@ fn top_payee(
     const IN_CATEGORY: &str = "t.type = 'expense' AND t.date BETWEEN ?2 AND ?3
         AND (t.category_id = ?1 OR t.category_id IN (SELECT id FROM categories WHERE parent_id = ?1))";
     let all: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM transactions t WHERE {IN_CATEGORY}"),
+        &format!("SELECT COUNT(*) FROM counted_transactions t WHERE {IN_CATEGORY}"),
         params![category, from, to],
         |r| r.get(0),
     )?;
     let top: Option<(String, i64)> = conn
         .query_row(
             &format!(
-                "SELECT trim(t.payee), COUNT(*) AS n FROM transactions t
+                "SELECT trim(t.payee), COUNT(*) AS n FROM counted_transactions t
                  WHERE {IN_CATEGORY} AND trim(COALESCE(t.payee, '')) <> ''
                  GROUP BY lower(trim(t.payee)) ORDER BY n DESC, max(t.date) DESC LIMIT 1"
             ),

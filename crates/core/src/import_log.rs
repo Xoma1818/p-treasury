@@ -376,6 +376,7 @@ pub fn save_with_raw(
         ImportEntries {
             inputs,
             raws,
+            exclusions: &[],
             skipped,
             reserved: &ReservedSources::new(),
             review: None,
@@ -386,6 +387,7 @@ pub fn save_with_raw(
 pub(crate) struct ImportEntries<'a> {
     pub(crate) inputs: &'a [TxnInput],
     pub(crate) raws: &'a [Option<String>],
+    pub(crate) exclusions: &'a [Option<crate::csv_import::ImportedExclusion>],
     pub(crate) skipped: usize,
     pub(crate) reserved: &'a ReservedSources,
     pub(crate) review: Option<BankReview<'a>>,
@@ -469,6 +471,7 @@ pub(crate) fn save_entries(
     let ImportEntries {
         inputs,
         raws,
+        exclusions,
         skipped,
         reserved,
         review,
@@ -512,10 +515,19 @@ pub(crate) fn save_entries(
             WriteDecision::Add => {}
         }
         let id = transactions::create(conn, t)?;
-        conn.execute(
-            "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
-            params![id, import_id],
-        )?;
+        use crate::csv_import::ImportedExclusion;
+        let assign_batch = match exclusions.get(i).copied().flatten() {
+            Some(ImportedExclusion::Individual) => {
+                "UPDATE transactions SET import_id = ?2, spending_excluded = 1 WHERE id = ?1"
+            }
+            // Выгрузка журнала переносит операции. Правила целевого бюджета задаёт пользователь.
+            Some(ImportedExclusion::Category) => {
+                "UPDATE transactions SET import_id = ?2, spending_excluded =
+                    (id NOT IN (SELECT id FROM spending_excluded_transactions)) WHERE id = ?1"
+            }
+            None => "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
+        };
+        conn.execute(assign_batch, params![id, import_id])?;
         // Ключ строки банка: повтор узнаётся и после правки записи (B3).
         conn.execute(
             "INSERT OR REPLACE INTO import_keys
@@ -1077,6 +1089,10 @@ fn restore_exprs(conn: &Connection) -> Result<(Vec<String>, Vec<String>)> {
         .iter()
         .map(|c| {
             let v = format!("json_extract(row_json, '$.\"{c}\"')");
+            // Снимки до схемы 33 не содержат нового обязательного поля.
+            if c == "spending_excluded" {
+                return format!("coalesce({v}, 0)");
+            }
             match fks.iter().find(|(from, _, _)| from == c) {
                 Some((_, table, to)) if c != "account_id" => format!(
                     "CASE WHEN EXISTS (SELECT 1 FROM \"{table}\" WHERE \"{to}\" = {v}) THEN {v} END"
@@ -1463,6 +1479,7 @@ mod tests {
                 ImportEntries {
                     inputs: &inputs,
                     raws: &[],
+                    exclusions: &[],
                     skipped: 0,
                     reserved: &ReservedSources::new(),
                     review: Some(BankReview {
@@ -1538,6 +1555,7 @@ mod tests {
             ImportEntries {
                 inputs: &fresh,
                 raws: &[],
+                exclusions: &[],
                 skipped: 0,
                 reserved: &ReservedSources::new(),
                 review: Some(BankReview {

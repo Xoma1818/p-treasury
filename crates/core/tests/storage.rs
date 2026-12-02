@@ -197,6 +197,59 @@ fn insert_account(db: &Storage) -> String {
 }
 
 #[test]
+fn spending_rules_upgrade_schema_32_and_survive_reopen_and_restore() {
+    use budget_core::{accounts, categories, transactions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("учебный-бюджет.db");
+    let options = opts(dir.path());
+    let card = {
+        let old = Storage::open_with(&path, &options, &MIGRATIONS[..32]).unwrap();
+        let card = insert_account(&old);
+        old.conn().execute(
+            "INSERT INTO categories(id,name,kind,created_at,updated_at) VALUES ('lunch','Обеды','expense','2026-10-01','2026-10-01')",
+            [],
+        ).unwrap();
+        old.conn().execute(
+            "INSERT INTO transactions(id,type,date,account_id,category_id,amount,created_at,updated_at)
+             VALUES ('buy','expense','2026-10-02',?1,'lunch',12345,'2026-10-02','2026-10-02')",
+            [&card],
+        ).unwrap();
+        card
+    };
+    let verify = |db: &Storage, expected| {
+        let c = db.conn();
+        assert_eq!(
+            transactions::get(c, "buy")
+                .unwrap()
+                .spending_excluded_effective,
+            expected
+        );
+        assert_eq!(
+            categories::list(c, false).unwrap()[0].spending_excluded,
+            expected
+        );
+        assert_eq!(
+            transactions::sum_filter(c, &Default::default())
+                .unwrap()
+                .expense,
+            if expected { 0 } else { 12_345 }
+        );
+        assert_eq!(accounts::balance(c, &card, None).unwrap(), 1_222_222);
+    };
+    let original = {
+        let db = Storage::open(&path, &options).unwrap();
+        verify(&db, false);
+        categories::set_spending_excluded(db.conn(), "lunch", true).unwrap();
+        db.pre_migration_backup().unwrap().to_path_buf()
+    };
+    let mut reopened = Storage::open(&path, &options).unwrap();
+    verify(&reopened, true);
+    reopened.restore_from(&original, &options).unwrap();
+    verify(&reopened, false);
+}
+
+#[test]
 fn upgrade_makes_backup_and_keeps_data() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("budget.db");
@@ -473,6 +526,48 @@ fn dump(c: &rusqlite::Connection, table: &str, cols: &[String]) -> Vec<String> {
     rows
 }
 
+/// Сеем пример актуальным приложением, затем переносим только реальные
+/// таблицы, поля и ключи настроек нужной старой версии.
+fn seed_legacy_demo(db: &Storage, dir: &std::path::Path, today: &str) {
+    let src = dir.join("demo-source.db");
+    {
+        let mut source = Storage::open(&src, &opts(dir)).unwrap();
+        budget_core::demo::seed(source.conn_mut(), today).unwrap();
+    }
+    let c = db.conn();
+    let tables = schema_tables(c);
+    c.execute("ATTACH DATABASE ?1 AS src", [src.to_str().unwrap()])
+        .unwrap();
+    c.execute_batch("PRAGMA foreign_keys = OFF; BEGIN;")
+        .unwrap();
+    for (table, columns) in tables {
+        if table == "settings" {
+            c.execute(
+                "UPDATE main.settings SET value = src.settings.value FROM src.settings
+                 WHERE main.settings.key = src.settings.key",
+                [],
+            )
+            .unwrap();
+            continue;
+        }
+        let list = columns.join(", ");
+        c.execute(&format!("DELETE FROM main.{table}"), []).unwrap();
+        c.execute(
+            &format!("INSERT INTO main.{table} ({list}) SELECT {list} FROM src.{table}"),
+            [],
+        )
+        .unwrap();
+    }
+    c.execute_batch("COMMIT; PRAGMA foreign_keys = ON; DETACH DATABASE src;")
+        .unwrap();
+    let fk: i64 = c
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(fk, 0, "старая учебная база согласована");
+}
+
 /// База 0.15.2 (миграции 0001–0008) с данными примера обновляется до 0010
 /// (через займы 0009)
 /// без потерь: все прежние строки и колонки на месте, копия сделана,
@@ -480,47 +575,12 @@ fn dump(c: &rusqlite::Connection, table: &str, cols: &[String]) -> Vec<String> {
 #[test]
 fn upgrade_from_0_15_2_with_demo_data_keeps_everything() {
     let dir = tempfile::tempdir().unwrap();
-    // Данные примера (включая дубль, теги и т. п.) — во временной новой базе.
-    let src = dir.path().join("demo.db");
-    {
-        let mut db = Storage::open(&src, &opts(dir.path())).unwrap();
-        budget_core::demo::seed(db.conn_mut(), "2026-10-20").unwrap();
-    }
-    // Настоящая схема 0.15.2 и перенос в неё всех строк по её колонкам.
     let path = dir.path().join("budget.db");
     let tables = {
         let db = Storage::open_with(&path, &opts(dir.path()), &MIGRATIONS[..8]).unwrap();
         assert_eq!(db.schema_version().unwrap(), 8);
-        let c = db.conn();
-        let tables = schema_tables(c);
-        c.execute("ATTACH DATABASE ?1 AS src", [src.to_str().unwrap()])
-            .unwrap();
-        c.execute_batch("PRAGMA foreign_keys = OFF; BEGIN;")
-            .unwrap();
-        for (t, cols) in &tables {
-            let list = cols.join(", ");
-            c.execute(&format!("DELETE FROM main.{t}"), []).unwrap();
-            c.execute(
-                &format!("INSERT INTO main.{t} ({list}) SELECT {list} FROM src.{t}"),
-                [],
-            )
-            .unwrap();
-        }
-        // Настроек 0.16 и 0.17 из новой базы в 0.15.2 не бывает.
-        c.execute(
-            "DELETE FROM settings WHERE key IN ('budget_alerts', 'budget_alerts_seeded', 'loan_lender_name')",
-            [],
-        )
-            .unwrap();
-        c.execute_batch("COMMIT; PRAGMA foreign_keys = ON; DETACH DATABASE src;")
-            .unwrap();
-        let fk: i64 = c
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(fk, 0, "данные 0.15.2 согласованы");
-        tables
+        seed_legacy_demo(&db, dir.path(), "2026-10-20");
+        schema_tables(db.conn())
     };
     let before: Vec<Vec<String>> = {
         let c = rusqlite::Connection::open(&path).unwrap();
@@ -826,9 +886,9 @@ fn upgrade_from_0_17_keeps_data_and_forecast_works() {
     let path = dir.path().join("budget.db");
     let options = opts(dir.path());
     let (tables, before) = {
-        let mut db = Storage::open_with(&path, &options, &MIGRATIONS[..10]).unwrap();
+        let db = Storage::open_with(&path, &options, &MIGRATIONS[..10]).unwrap();
         assert_eq!(db.schema_version().unwrap(), 10);
-        budget_core::demo::seed(db.conn_mut(), AS_OF).unwrap();
+        seed_legacy_demo(&db, dir.path(), AS_OF);
         let c = db.conn();
         let tables = schema_tables(c);
         assert!(!tables.iter().any(|(t, _)| t.starts_with("forecast_")));
@@ -900,5 +960,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(30), "reminder_plan_sources");
     assert_eq!(at(31), "import_refund_counts");
     assert_eq!(at(32), "invest_plan_currency");
-    assert_eq!(LATEST_VERSION, 32);
+    assert_eq!(at(33), "spending_exclusions");
+    assert_eq!(LATEST_VERSION, 33);
 }

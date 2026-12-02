@@ -150,6 +150,13 @@ pub fn update(conn: &mut Connection, split_id: &str, input: &ReceiptInput) -> Re
         .query_map([split_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let ids = insert_parts(&tx, split_id, input)?;
+    // Пересборка выдаёт новые ID. Сохраняем явное правило чека, а правила
+    // категорий по-прежнему определяются каждой новой строкой самостоятельно.
+    tx.execute(
+        "UPDATE transactions SET spending_excluded = 1 WHERE split_id = ?1 AND spending_excluded = 0
+         AND EXISTS (SELECT 1 FROM transactions WHERE split_id = ?1 AND spending_excluded = 1)",
+        [split_id],
+    )?;
     crate::events::assign(&tx, input.event_id.as_deref(), &ids)?;
     // В списке операций части идут по date DESC, id DESC: первая представляет
     // весь чек и открывает его заметки. Переносим их до удаления старых частей,
@@ -330,6 +337,50 @@ mod tests {
             .find(|t| t.split_id.as_deref() == Some(split))
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn spending_exclusion_survives_receipt_rebuild_and_undo() {
+        let mut db = Storage::open_in_memory().unwrap();
+        categories::seed_defaults(db.conn()).unwrap();
+        let card = accounts::create(db.conn(), &input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let food = cat(db.conn(), "Магазины");
+        let drug = cat(db.conn(), "Лекарства");
+        let mut data = receipt(&card, &[(&food, 20_000), (&drug, 5_000)], 25_000);
+        let split = create(db.conn_mut(), &data).unwrap();
+        let part = visible_part(db.conn(), &split);
+        transactions::set_spending_excluded(db.conn(), &part, true).unwrap();
+        data.parts[0].amount += 5_000;
+        data.total += 5_000;
+        let mut undo = crate::undo::Journal::default();
+        undo.record(db.conn_mut(), "Изменение чека", |c| {
+            update(c, &split, &data)
+        })
+        .unwrap();
+        let verify = |c: &Connection, total: i64| {
+            let page = transactions::list(c, &Default::default()).unwrap();
+            assert_eq!(page.total, 2);
+            assert!(page.items.iter().all(|t| t.spending_excluded_effective));
+            assert_eq!(
+                transactions::sum_filter(c, &Default::default())
+                    .unwrap()
+                    .expense,
+                0
+            );
+            assert_eq!(accounts::balance(c, &card, None).unwrap(), 100_000 - total);
+        };
+        verify(db.conn(), 30_000);
+        undo.undo(db.conn()).unwrap();
+        verify(db.conn(), 25_000);
+        undo.redo(db.conn()).unwrap();
+        let new_part = visible_part(db.conn(), &split);
+        transactions::set_spending_excluded(db.conn(), &new_part, false).unwrap();
+        assert_eq!(
+            transactions::sum_filter(db.conn(), &Default::default())
+                .unwrap()
+                .expense,
+            30_000
+        );
     }
 
     #[test]

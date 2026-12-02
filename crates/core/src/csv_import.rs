@@ -90,9 +90,16 @@ pub struct Preview {
     pub to_transfers: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ImportedExclusion {
+    Individual,
+    Category,
+}
+
 pub(crate) struct Parsed {
     pub(crate) row: Row,
     pub(crate) input: Option<TxnInput>,
+    pub(crate) spending_exclusion: Option<ImportedExclusion>,
     /// Текст получателя из выписки банка до правил или внутренний ключ строки CSV.
     pub(crate) raw_payee: Option<String>,
     /// Уже загруженная расходом или доходом запись, которую `input` (перевод)
@@ -500,6 +507,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         idx("Сумма зачисления"),
     );
     let c_budget = idx("Дата для бюджета");
+    let c_excluded = idx(crate::export::SPENDING_EXCLUSION_HEADER);
     let lk = lookup(conn)?;
     let mut refunds: Refunds = Vec::new();
     // Ключ категории строки: id или «new:имя» для той, что создаст загрузка.
@@ -539,6 +547,8 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         let mut shown: Option<String> = None;
         // Возврат покупки: категория — расходная, как у покупки.
         let is_refund = row.kind.to_lowercase() == "возврат";
+        let exclusion = get(c_excluded).to_lowercase();
+        let mut spending_exclusion = None;
         let mut budget_date: Option<String> = None;
         let checked = (|| -> std::result::Result<TxnInput, String> {
             let date = parse_date(&row.date)
@@ -553,6 +563,17 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
                         row.kind
                     ))
                 }
+            };
+            spending_exclusion = match exclusion.as_str() {
+                "" | "нет" => None,
+                "да" if kind == "expense" && !is_refund => Some(ImportedExclusion::Individual),
+                "по категории" if kind == "expense" && !is_refund => {
+                    Some(ImportedExclusion::Category)
+                }
+                "по покупке" | "да (возврат без покупки)" if is_refund => {
+                    None
+                }
+                _ => return Err("неверная отметка в столбце «Не учитывать в расходах»".into()),
             };
             if is_refund {
                 if row.category.is_empty() {
@@ -713,6 +734,10 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
                 row.duplicate = true;
                 None
             }
+            Some(_) if is_refund && exclusion == "да (возврат без покупки)" => {
+                row.error = Some("у возврата удалена покупка: для переноса используйте «Все данные» в настройках".into());
+                None
+            }
             // Перевод с долгом (выдача, платёж) из своей же выгрузки узнаётся выше
             // как записанный; новый так не вносят — иначе разойдётся график долга.
             Some(i)
@@ -729,6 +754,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         out.push(Parsed {
             row,
             input,
+            spending_exclusion,
             raw_payee: None,
             convert: None,
             repeat_source: None,
@@ -911,6 +937,7 @@ fn save_reviewed_rows(
     let reserved = reserved_sources(&parsed);
     let mut plain = (Vec::new(), Vec::new());
     let mut lines = Vec::new();
+    let mut exclusions = Vec::new();
     let mut back = Vec::new();
     let mut converts = Vec::new();
     for (i, p) in parsed.into_iter().enumerate() {
@@ -924,6 +951,7 @@ fn save_reviewed_rows(
             None => {
                 plain.0.push(input);
                 plain.1.push(p.raw_payee);
+                exclusions.push(p.spending_exclusion);
                 lines.push(p.row.line);
             }
         }
@@ -936,6 +964,7 @@ fn save_reviewed_rows(
         import_log::ImportEntries {
             inputs: &plain.0,
             raws: &plain.1,
+            exclusions: &exclusions,
             skipped,
             reserved: &reserved,
             review: Some(import_log::BankReview {
@@ -1360,6 +1389,95 @@ mod tests {
         let p = dir.path().join(name);
         fs::write(&p, text).unwrap();
         p
+    }
+
+    #[test]
+    fn spending_exclusion_moves_with_exported_expenses_and_refunds() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = file(
+            &dir,
+            "Исходные.csv",
+            "Дата;Тип;Счёт;Сумма;Категория;Получатель;Не учитывать в расходах\n\
+             01.10.2026;Расход;Карта;100;Питание;Маркет;Да\n\
+             02.10.2026;Возврат;Карта;25;Питание;Маркет;По покупке\n\
+             03.10.2026;Расход;Карта;6;Общепит;Кафе;\n",
+        );
+        let mut first = setup();
+        assert_eq!(
+            import(first.conn_mut(), &src, false, None).unwrap().added,
+            3
+        );
+        let sheet = transactions_sheet(first.conn(), &Filter::default()).unwrap();
+        assert_eq!(
+            sheet.headers.last().unwrap(),
+            crate::export::SPENDING_EXCLUSION_HEADER
+        );
+        for ext in ["csv", "xlsx"] {
+            let out = dir.path().join(format!("Операции.{ext}"));
+            write_one(&out, &sheet).unwrap();
+            let mut fresh = setup();
+            assert_eq!(
+                import(fresh.conn_mut(), &out, false, None).unwrap().added,
+                3
+            );
+            assert_eq!(
+                import(fresh.conn_mut(), &out, false, None).unwrap().added,
+                0
+            );
+            let c = fresh.conn();
+            let totals = crate::transactions::sum_filter(c, &Filter::default()).unwrap();
+            assert_eq!((totals.count, totals.expense, totals.income), (3, 600, 0));
+            let card = accounts::list(c, false)
+                .unwrap()
+                .into_iter()
+                .find(|a| a.name == "Карта")
+                .unwrap();
+            assert_eq!(accounts::balance(c, &card.id, None).unwrap(), -8_100);
+        }
+    }
+
+    #[test]
+    fn journal_import_preserves_category_rules_and_identifies_orphan_refunds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file(
+            &dir,
+            "Правило.csv",
+            "Дата;Тип;Счёт;Сумма;Категория;Получатель;Не учитывать в расходах\n\
+             01.10.2026;Расход;Карта;100;Питание;Маркет;По категории\n\
+             02.10.2026;Возврат;Карта;25;Питание;Маркет;Да (возврат без покупки)\n",
+        );
+        for category_excluded in [false, true] {
+            let mut db = setup();
+            let category = categories::list(db.conn(), false)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.kind == "expense" && c.name == "Питание")
+                .unwrap()
+                .id;
+            categories::set_spending_excluded(db.conn(), &category, category_excluded).unwrap();
+            let preview = preview(db.conn(), &path, None).unwrap();
+            assert_eq!((preview.valid, preview.errors), (1, 1));
+            assert!(preview.rows[1]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("Все данные"));
+            assert_eq!(import(db.conn_mut(), &path, true, None).unwrap().added, 1);
+            let journal = crate::transactions::list_all(db.conn(), &Filter::default()).unwrap();
+            assert_eq!(journal.len(), 1);
+            assert!(journal[0].spending_excluded_effective);
+            assert_eq!(journal[0].spending_excluded, !category_excluded);
+            let sheet = transactions_sheet(db.conn(), &Filter::default()).unwrap();
+            let label = if category_excluded {
+                "По категории"
+            } else {
+                "Да"
+            };
+            assert_eq!(
+                sheet.rows[0].last(),
+                Some(&crate::export::Cell::Text(label.into()))
+            );
+        }
     }
 
     /// «Переезд из таблицы»: 3 строки с ошибками в дате видны в предпросмотре;

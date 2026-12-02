@@ -947,6 +947,7 @@ pub(crate) fn to_parsed(
             out.push(Parsed {
                 row,
                 input: None,
+                spending_exclusion: None,
                 raw_payee: Some(op.payee.clone()),
                 convert: None,
                 repeat_source: None,
@@ -1195,6 +1196,7 @@ pub(crate) fn to_parsed(
         out.push(Parsed {
             row,
             input,
+            spending_exclusion: None,
             raw_payee: Some(op.payee.clone()),
             convert,
             repeat_source: None,

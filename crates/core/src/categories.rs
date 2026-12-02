@@ -20,6 +20,9 @@ pub struct Category {
     /// Р22: имя значка (набор интерфейса) и цвет из палитры; пусто — как у родителя.
     pub icon: Option<String>,
     pub color: Option<String>,
+    pub spending_excluded: bool,
+    /// Включает унаследованную отметку родительской категории.
+    pub spending_excluded_effective: bool,
 }
 
 /// Р22: приглушённые цвета категорий. Хранится имя, а не код цвета, чтобы
@@ -233,7 +236,8 @@ pub fn seed_defaults(conn: &Connection) -> Result<bool> {
 pub fn list(conn: &Connection, include_archived: bool) -> Result<Vec<Category>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.parent_id, c.name, c.kind, c.sort_order, c.archived_at IS NOT NULL,
-                (SELECT count(*) FROM transactions t WHERE t.category_id = c.id), c.icon, c.color
+                (SELECT count(*) FROM transactions t WHERE t.category_id = c.id), c.icon, c.color,
+                c.spending_excluded, c.spending_excluded OR coalesce(p.spending_excluded, 0)
          FROM categories c
          LEFT JOIN categories p ON p.id = c.parent_id
          WHERE ?1 OR (c.archived_at IS NULL AND (p.id IS NULL OR p.archived_at IS NULL))
@@ -251,6 +255,8 @@ pub fn list(conn: &Connection, include_archived: bool) -> Result<Vec<Category>> 
             transaction_count: r.get(6)?,
             icon: r.get(7)?,
             color: r.get(8)?,
+            spending_excluded: r.get(9)?,
+            spending_excluded_effective: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -279,6 +285,18 @@ fn row(conn: &Connection, id: &str) -> Result<Row> {
 /// Категория операции должна существовать и подходить по типу.
 pub fn kind_of(conn: &Connection, id: &str) -> Result<String> {
     Ok(row(conn, id)?.kind)
+}
+
+pub fn set_spending_excluded(conn: &Connection, id: &str, excluded: bool) -> Result<()> {
+    if kind_of(conn, id)? != "expense" {
+        return invalid("правило учёта расходов доступно для категории расходов");
+    }
+    conn.execute(
+        "UPDATE categories SET spending_excluded = ?2, updated_at = ?3
+         WHERE id = ?1 AND spending_excluded <> ?2",
+        params![id, excluded, time::now_utc()],
+    )?;
+    Ok(())
 }
 
 fn check_parent(

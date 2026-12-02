@@ -27,6 +27,7 @@ import { ChecksCard } from "../components/QuickWins";
 import "./transactions.css";
 
 const PAGE = 100;
+const WITHOUT_TRANSFERS: TxnType[] = ["expense", "income", "adjustment"];
 type JournalFilter = TxnFilter & Pick<TxnJump, "subscription">;
 
 /** Р3 «Крупные» по умолчанию: от 10 000 в основной валюте (в целых единицах). */
@@ -245,8 +246,9 @@ export function Transactions() {
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
+  const withoutTransfers = !f.counted && f.types?.length === WITHOUT_TRANSFERS.length && WITHOUT_TRANSFERS.every((type) => f.types?.includes(type));
   if (f.types?.length) {
-    const label = f.types.map((type) => {
+    const label = withoutTransfers ? "Без переводов" : f.types.map((type) => {
       if (f.counted && type === "expense") return "Расход с возвратами";
       if (f.counted && type === "income") return "Доход без возвратов";
       return TXN_TYPES[type];
@@ -380,9 +382,13 @@ export function Transactions() {
           <div className="filters-row" data-testid="filters-panel">
             <AccountSelect name="filterAccount" accounts={accounts} value={f.accountId ?? ""} onChange={(v) => set({ accountId: v || undefined })} placeholder="Все счета" />
             <CategorySelect name="filterCategory" categories={categories} value={f.categoryId ?? ""} onChange={(v) => set({ categoryId: v || undefined })} placeholder="Все категории" />
-            <select name="filterType" aria-label="Тип" value={f.types && f.types.length > 1 ? "multiple" : f.types?.[0] ?? ""} onChange={(e) => set({ types: e.target.value ? [e.target.value as TxnType] : undefined, counted: undefined })}>
+            <select name="filterType" aria-label="Тип" value={withoutTransfers ? "withoutTransfers" : f.types && f.types.length > 1 ? "multiple" : f.types?.[0] ?? ""} onChange={(e) => {
+              const value = e.target.value;
+              set({ types: value === "withoutTransfers" ? WITHOUT_TRANSFERS : value ? [value as TxnType] : undefined, counted: undefined });
+            }}>
               <option value="">Все типы</option>
-              {f.types && f.types.length > 1 && <option value="multiple" disabled>Несколько типов</option>}
+              <option value="withoutTransfers">Без переводов</option>
+              {!withoutTransfers && f.types && f.types.length > 1 && <option value="multiple" disabled>Несколько типов</option>}
               {(Object.keys(TXN_TYPES) as TxnType[]).map((t) => (
                 <option key={t} value={t}>
                   {TXN_TYPES[t]}

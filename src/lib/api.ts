@@ -136,6 +136,8 @@ export interface Category {
   sortOrder: number;
   archived: boolean;
   transactionCount: number;
+  spendingExcluded: boolean;
+  spendingExcludedEffective: boolean;
   /** Р22: значок и цвет; null — как у родителя. */
   icon: string | null;
   color: string | null;
@@ -197,6 +199,8 @@ export interface Txn {
   /** 0.29: возврат денег за покупку (приход, в бюджете — минус расход). */
   refund: boolean;
   refundOf: string | null;
+  spendingExcluded: boolean;
+  spendingExcludedEffective: boolean;
   /** Дата, по которой возврат попадает в месяц (дата покупки); null — своя. */
   countDate: string | null;
 }
@@ -2092,10 +2096,14 @@ export const api = {
   categoryRenamePreview: () => invoke<CategoryRename[]>("category_rename_preview"),
   categoryRenameApply: (ids: string[]) => invoke<number>("category_rename_apply", { ids }),
   archiveCategory: (id: string, archived: boolean) => invoke<void>("archive_category", { id, archived }),
+  setCategorySpendingExcluded: (id: string, excluded: boolean) =>
+    invoke<void>("set_category_spending_excluded", { id, excluded }),
   deleteCategory: (id: string, moveTo: string | null) => invoke<void>("delete_category", { id, moveTo }),
   mergeCategories: (from: string, into: string) => invoke<void>("merge_categories", { from, into }),
   listTransactions: (filter: TxnFilter) => invoke<Page>("list_transactions", { filter }),
   getTransaction: (id: string) => invoke<Txn>("get_transaction", { id }),
+  setTransactionSpendingExcluded: (id: string, excluded: boolean) =>
+    invoke<void>("set_transaction_spending_excluded", { id, excluded }),
   createTransaction: (input: TxnInput, eventId: string | null = null) => invoke<string>("create_transaction", { input, eventId }),
   moveTransaction: (id: string, date: string) => invoke<void>("move_transaction", { id, date }),
   splitExpense: (input: SplitInput, reminder?: ReminderPaymentCreation) =>
