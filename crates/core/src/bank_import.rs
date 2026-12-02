@@ -1046,7 +1046,7 @@ pub(crate) fn to_parsed(
                     let in_db = || match &cat {
                         Cat::Found(id, ..) => crate::csv_import::purchase_for(
                             conn,
-                            id,
+                            Some(id),
                             &as_purchase,
                             None,
                             None,
