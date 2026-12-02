@@ -126,11 +126,6 @@ function groupOf(r: TxnRow, g: Group): [string, string] {
   return [t.categoryId ?? "none", t.categoryName ?? "Без категории"];
 }
 
-function signed(t: Txn): number {
-  if (t.type === "transfer") return 0;
-  return t.type === "expense" ? -t.amount : t.amount;
-}
-
 /** Группы по первому появлению в списке: порядок сортировки сохраняется внутри и между группами. */
 export function groupRows(items: Txn[], g: Group): RowGroup[] {
   const rows = groupReceipts(items);
@@ -145,10 +140,10 @@ export function groupRows(items: Txn[], g: Group): RowGroup[] {
     }
     grp.rows.push(r);
     for (const t of r.kind === "txn" ? [r.txn] : r.parts) {
-      if (t.spendingExcludedEffective) continue;
+      if (!t.effectiveIncluded || (t.type !== "expense" && t.type !== "income")) continue;
       grp.symbols.add(t.currencyCode);
       grp.total ??= { amount: 0, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits };
-      grp.total.amount += signed(t);
+      grp.total.amount += t.type === "expense" ? -t.amount : t.amount;
     }
   }
   return [...out.values()].map(({ symbols, ...grp }) => ({ ...grp, total: symbols.size === 1 ? grp.total : null }));

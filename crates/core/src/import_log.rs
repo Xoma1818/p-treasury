@@ -66,6 +66,10 @@ pub struct Saved {
     pub suggested: usize,
     /// Уже загруженные расходом или доходом строки, ставшие переводами.
     pub converted: usize,
+    /// Обработанные подлинные стороны выписки с известной отметкой аналитики.
+    pub analytics_rows: usize,
+    #[serde(skip)]
+    pub(crate) statement_ids: Vec<(usize, String)>,
 }
 
 /// Запись, с которой можно связать строку выписки: одна операция или
@@ -116,8 +120,9 @@ fn candidates(
     }
     let mut out = Vec::new();
     let near = "abs(julianday(t.date) - julianday(?3)) <= ?4";
-    let free = "t.status = 'cleared' AND t.import_id IS NULL
-         AND NOT EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id = t.id AND l.account_id = ?1)";
+    let free = format!("t.status = 'cleared' AND t.import_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id = t.id AND l.account_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id = {} AND b.account_id = ?1)", crate::bank_analytics::ANCHOR);
     // Обычная операция того же типа.
     let mut stmt = conn.prepare(&format!(
         "SELECT t.id FROM transactions t
@@ -527,6 +532,10 @@ pub(crate) fn save_entries(
         match decision {
             WriteDecision::Link(candidate, automatic) => {
                 link(conn, candidate, t, source_payee, &import_id, automatic)?;
+                if let Some(review) = &review {
+                    out.statement_ids
+                        .push((review.lines[i], candidate.id.clone()));
+                }
                 out.linked += 1;
                 continue;
             }
@@ -534,6 +543,9 @@ pub(crate) fn save_entries(
             WriteDecision::Add => {}
         }
         let id = transactions::create(conn, t)?;
+        if let Some(review) = &review {
+            out.statement_ids.push((review.lines[i], id.clone()));
+        }
         let assign_batch = match exclusions.get(i).copied().flatten() {
             Some(ImportedExclusion::Individual) => {
                 "UPDATE transactions SET import_id = ?2, spending_excluded = 1 WHERE id = ?1"
@@ -713,23 +725,27 @@ pub fn history(conn: &Connection, limit: i64) -> Result<Vec<Batch>> {
 /// чтобы следующая выписка за тот же период не вернула удалённое. Разбитый чек
 /// — одна строка банка. Вызывается до удаления.
 pub(crate) fn remember_deleted(conn: &Connection, filter: &str, param: &str) -> Result<()> {
+    let anchor = crate::bank_analytics::ANCHOR;
     conn.execute(
         &format!(
             "INSERT INTO import_deleted (id, account_id, kind, bank_date, bank_amount, bank_payee,
-                                         to_account_id, deleted_at)
+                                         to_account_id, deleted_at, source_stamp)
              SELECT lower(hex(randomblob(16))), account_id, kind, bank_date, bank_amount, bank_payee,
-                    to_account_id, ?2
+                    to_account_id, ?2, source_stamp
              FROM (SELECT k.account_id, k.kind, k.bank_date, k.bank_amount, k.bank_payee,
-                          CASE WHEN k.kind = 'transfer' THEN t.to_account_id END AS to_account_id
+                          CASE WHEN k.kind = 'transfer' THEN t.to_account_id END AS to_account_id,
+                          b.source_stamp
                    FROM import_keys k JOIN transactions t ON t.id = k.transaction_id
+                   LEFT JOIN bank_legs b ON b.transaction_id = {anchor} AND b.account_id = k.account_id
                    WHERE {filter}
                    GROUP BY coalesce(t.split_id, t.id)
                    UNION ALL
                    SELECT l.account_id, l.kind, l.bank_date, l.bank_amount, l.bank_payee,
                           CASE WHEN t.type = 'transfer' THEN
                             CASE WHEN t.account_id = l.account_id THEN t.to_account_id ELSE t.account_id END
-                          END
+                          END, b.source_stamp
                    FROM import_links l JOIN transactions t ON t.id = l.transaction_id
+                   LEFT JOIN bank_legs b ON b.transaction_id = {anchor} AND b.account_id = l.account_id
                    WHERE {filter}
                    GROUP BY coalesce(t.split_id, t.id), l.account_id, l.kind,
                             l.bank_date, l.bank_amount, l.bank_payee)"
@@ -755,6 +771,10 @@ pub fn undo(conn: &Connection, import_id: &str) -> Result<usize> {
         Some(Some(_)) => return invalid("этот импорт уже отменён"),
         Some(None) => {}
     }
+    conn.execute(
+        "DELETE FROM bank_leg_versions WHERE import_id = ?1",
+        [import_id],
+    )?;
     unconvert(conn, import_id)?;
     unmerge(conn, import_id)?;
     conn.execute(
@@ -954,6 +974,7 @@ pub fn accept(conn: &Connection, id: &str) -> Result<String> {
         };
         let source = imported_payee(conn, &s.new_id, &bank)?;
         link(conn, &old, &bank, source.as_deref(), &s.import_id, false)?;
+        crate::bank_analytics::move_to(conn, &s.new_id, &s.old_id)?;
         // Что успели прикрепить к строке выписки, переходит к ручной записи.
         carry_attached(conn, &s.new_id, &s.old_id)?;
         conn.execute(
@@ -1030,6 +1051,7 @@ pub fn accept(conn: &Connection, id: &str) -> Result<String> {
     for side_id in [out_id, into_id] {
         remember_side(conn, &transfer, side_id)?;
         carry_attached(conn, side_id, &transfer)?;
+        crate::bank_analytics::move_to(conn, side_id, &transfer)?;
     }
     conn.execute(
         "DELETE FROM transactions WHERE id IN (?1, ?2)",
@@ -1110,6 +1132,21 @@ pub(crate) fn carry_matches(conn: &Connection, old: &[String], new: &[String]) -
                 "UPDATE OR IGNORE import_suggestions SET old_id = ?2 WHERE old_id = ?1",
                 params![o, anchor],
             )?;
+        }
+        // У чека один источник. Временное сосуществование старых и новых
+        // частей не должно подставить старый id при выборе нового владельца.
+        if let Some(anchor) = new.iter().min() {
+            crate::bank_inclusion::move_to(conn, o, anchor, None)?;
+            conn.execute(
+                "UPDATE bank_leg_versions SET transaction_id = ?2 WHERE transaction_id = ?1",
+                params![o, anchor],
+            )?;
+            let (from, to): (String, String) = conn.query_row(
+                "SELECT old.account_id, new.account_id FROM transactions old, transactions new WHERE old.id=?1 AND new.id=?2",
+                params![o, anchor],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            crate::bank_inclusion::change_account(conn, anchor, &from, &to)?;
         }
     }
     Ok(())
@@ -1217,6 +1254,7 @@ pub(crate) fn convert_to_transfer(
             params![id, b],
         )?;
         carry_attached(conn, b, id)?;
+        crate::bank_analytics::move_to(conn, b, id)?;
         conn.execute("DELETE FROM transactions WHERE id = ?1", [b])?;
     }
     t.note = (!notes.is_empty()).then(|| notes.join("; "));
@@ -1264,6 +1302,18 @@ fn restore_update(conn: &Connection, import_id: &str, id: &str) -> Result<()> {
         params![import_id, id],
     )?;
     // Теги, пришедшие со второй стороной, уходят вместе с ней.
+    // После возврата исходной записи у неё может остаться только своя
+    // сторона банка. Вторая уже возвращена своей операции либо отменена.
+    conn.execute(
+        "DELETE FROM bank_leg_versions WHERE transaction_id = ?1
+         AND account_id <> (SELECT account_id FROM transactions WHERE id = ?1)",
+        [id],
+    )?;
+    conn.execute(
+        "DELETE FROM operation_inclusion WHERE transaction_id = ?1
+         AND account_id <> (SELECT account_id FROM transactions WHERE id = ?1)",
+        [id],
+    )?;
     conn.execute(
         "DELETE FROM transaction_tags WHERE transaction_id = ?1
            AND tag_id NOT IN (SELECT value FROM json_each(?2))",
@@ -1338,6 +1388,7 @@ fn restore_absorb(conn: &Connection, import_id: &str, side: &str) -> Result<()> 
     }
     // Ключ этой стороны больше не нужен у перевода.
     if let Some(into) = into {
+        crate::bank_analytics::restore_account_side(conn, &into, side)?;
         conn.execute(
             "DELETE FROM import_links WHERE transaction_id = ?1 AND import_id = ?2",
             params![into, import_id],
@@ -1451,6 +1502,7 @@ fn unmerge(conn: &Connection, import_id: &str) -> Result<()> {
                 ),
                 params![transfer, side],
             )?;
+            crate::bank_analytics::restore_account_side(conn, &transfer, side)?;
             conn.execute(
                 "INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id)
                  SELECT ?1, value FROM json_each(?2) WHERE value IN (SELECT id FROM tags)",
@@ -2208,6 +2260,26 @@ mod tests {
         .unwrap());
         assert_eq!(undo(c, &first).unwrap(), 1);
         assert_eq!(count(c), 0);
+    }
+
+    #[test]
+    fn operation_inclusion_survives_unmerging_import_into_manual_side() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let (from, to, _, batch, transfer) = merged(db.conn(), true);
+        crate::bank_inclusion::set(db.conn_mut(), &transfer, Some(&from), Some(false)).unwrap();
+        crate::bank_inclusion::set(db.conn_mut(), &transfer, Some(&to), Some(true)).unwrap();
+        undo(db.conn(), &batch).unwrap();
+        let remaining = transactions::list(db.conn(), &Default::default()).unwrap();
+        assert_eq!(remaining.total, 1);
+        assert_eq!(remaining.items[0].account_id, from);
+        assert_eq!(remaining.items[0].inclusion_override, Some(false));
+        assert_eq!(
+            transactions::sum_filter(db.conn(), &Default::default())
+                .unwrap()
+                .expense,
+            0
+        );
+        assert_eq!((bal(db.conn(), &from), bal(db.conn(), &to)), (-500_000, 0));
     }
 
     #[test]

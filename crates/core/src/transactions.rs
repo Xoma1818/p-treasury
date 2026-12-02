@@ -68,8 +68,14 @@ pub struct Txn {
     pub spending_excluded: bool,
     /// Итоговое правило с учётом категории, её родителя и покупки для возврата.
     pub spending_excluded_effective: bool,
+    /// Участие исходной стороны в обычной аналитике до отбора типа операции.
+    pub effective_included: bool,
+    pub inclusion_override: Option<bool>,
+    pub to_inclusion_override: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counted_share: Option<CountedShare>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank_legs: Option<Vec<crate::bank_analytics::DisplayLeg>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -291,6 +297,13 @@ fn update_fields(
         }
         crate::events::ensure_exists(conn, event)?;
     }
+    let account_change = old.kind == input.kind
+        && (old.account_id != input.account_id || old.to_account_id != c.to_account_id);
+    // Внутри импорта транзакция уже открыта. Ручная правка смены счёта
+    // сохраняет реквизиты и правило аналитики одним коммитом.
+    let tx = (account_change && conn.is_autocommit())
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     crate::refunds::purchase_edited(
         conn,
         id,
@@ -322,6 +335,15 @@ fn update_fields(
             event_id
         ],
     )?;
+    if account_change {
+        crate::bank_inclusion::change_account(conn, id, &old.account_id, &input.account_id)?;
+        if let (Some(old), Some(new)) = (&old.to_account_id, &c.to_account_id) {
+            crate::bank_inclusion::change_account(conn, id, old, new)?;
+        }
+    }
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -501,6 +523,8 @@ pub struct Filter {
     /// распределённый расход попадает в список, если подходит хотя бы одна часть.
     /// В результате остаётся исходная операция с исходной суммой и датой.
     pub counted: bool,
+    /// Включить исходные банковские стороны при отборе по датам и счёту.
+    pub bank_mode: bool,
     /// Расшифровка факта конкретного бюджета, с его валютой и исключениями.
     pub budget_month: Option<String>,
     /// Р3 «Крупные»: сумма не меньше этой, в минимальных единицах основной валюты.
@@ -534,7 +558,10 @@ const SELECT: &str =
              WHERE tt.transaction_id = t.id ORDER BY g.name)),
         t.refund, t.refund_of, t.count_date, a.currency_code,
         t.spending_excluded AND t.refund_of IS NULL,
-        t.id IN (SELECT id FROM spending_excluded_transactions)
+        t.id IN (SELECT id FROM spending_excluded_transactions),
+        CASE WHEN t.type = 'transfer' THEN coalesce(o.included, 1)
+             ELSE t.id NOT IN (SELECT id FROM analytics_excluded_transactions) END,
+        o.included, dest_rule.included
  FROM transactions t
  JOIN accounts a ON a.id = t.account_id
  JOIN currencies ca ON ca.code = a.currency_code
@@ -542,7 +569,11 @@ const SELECT: &str =
  LEFT JOIN currencies ct ON ct.code = ta.currency_code
  LEFT JOIN categories c ON c.id = t.category_id
  LEFT JOIN categories p ON p.id = c.parent_id
- LEFT JOIN events e ON e.id = t.event_id";
+ LEFT JOIN events e ON e.id = t.event_id
+ LEFT JOIN operation_inclusion o ON o.transaction_id=CASE WHEN t.split_id IS NULL THEN t.id
+     ELSE (SELECT min(part.id) FROM transactions part WHERE part.split_id=t.split_id) END
+     AND o.account_id=t.account_id
+ LEFT JOIN operation_inclusion dest_rule ON dest_rule.transaction_id=t.id AND dest_rule.account_id=t.to_account_id";
 
 fn map(r: &rusqlite::Row) -> rusqlite::Result<Txn> {
     Ok(Txn {
@@ -578,7 +609,11 @@ fn map(r: &rusqlite::Row) -> rusqlite::Result<Txn> {
         currency_code: r.get(26)?,
         spending_excluded: r.get(27)?,
         spending_excluded_effective: r.get(28)?,
+        effective_included: r.get(29)?,
+        inclusion_override: r.get(30)?,
+        to_inclusion_override: r.get(31)?,
         counted_share: None,
+        bank_legs: None,
     })
 }
 
@@ -589,12 +624,13 @@ pub fn get(conn: &Connection, id: &str) -> Result<Txn> {
 }
 
 /// Условие WHERE и его параметры для фильтра.
-fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
+pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
     let mut wh = vec!["t.status = 'cleared'".to_string()];
-    if f.counted {
-        wh.push("t.id NOT IN (SELECT id FROM spending_excluded_transactions)".into());
+    let counted = f.counted && !f.bank_mode;
+    if counted {
+        wh.push("t.id NOT IN (SELECT id FROM analytics_excluded_transactions)".into());
     }
-    if f.counted && f.budget_month.is_some() {
+    if counted && f.budget_month.is_some() {
         wh.push(crate::budgets::ACTUAL_SCOPE.to_string());
     }
     let mut args: Vec<Value> = Vec::new();
@@ -606,7 +642,7 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
         let p = arg(serde_json::json!(ids).to_string().into());
         wh.push(format!("t.id IN (SELECT value FROM json_each({p}))"));
     }
-    let (ty, dt) = if f.counted {
+    let (ty, dt) = if counted {
         (
             "(CASE WHEN t.refund = 1 THEN 'expense' ELSE t.type END)",
             "(CASE WHEN t.refund = 1 THEN COALESCE(t.count_date, t.date) ELSE t.date END)",
@@ -618,7 +654,27 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
         .into_iter()
         .filter_map(|(op, date)| date.as_ref().map(|date| (op, arg(date.clone().into()))))
         .collect();
-    if !date_bounds.is_empty() {
+    if f.bank_mode && (!date_bounds.is_empty() || f.account_id.is_some()) {
+        // Видны и обычные операции, и обе реальные стороны выписки, даже
+        // когда даты списания и зачисления одного перевода различаются.
+        let mut ledger_scope = Vec::new();
+        let mut bank_scope = Vec::new();
+        for (op, p) in &date_bounds {
+            ledger_scope.push(format!("t.date {op} {p}"));
+            bank_scope.push(format!("b.bank_date {op} {p}"));
+        }
+        if let Some(account) = &f.account_id {
+            let p = arg(account.clone().into());
+            ledger_scope.push(format!("(t.account_id = {p} OR t.to_account_id = {p})"));
+            bank_scope.push(format!("b.account_id = {p}"));
+        }
+        wh.push(format!(
+            "(({}) OR EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id = {} AND {}))",
+            ledger_scope.join(" AND "),
+            crate::bank_analytics::ANCHOR,
+            bank_scope.join(" AND ")
+        ));
+    } else if !date_bounds.is_empty() {
         let date_filter = |column: &str| {
             date_bounds
                 .iter()
@@ -627,7 +683,7 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
                 .join(" AND ")
         };
         let original_date = date_filter(dt);
-        if f.counted {
+        if counted {
             let part_date = date_filter("p.date");
             // Один исходный ID может иметь несколько подходящих частей. IN
             // проверяет принадлежность без размножения строк при пагинации.
@@ -642,7 +698,7 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
             wh.push(original_date);
         }
     }
-    if let Some(a) = &f.account_id {
+    if let Some(a) = f.account_id.as_ref().filter(|_| !f.bank_mode) {
         let p = arg(a.clone().into());
         wh.push(format!("(t.account_id = {p} OR t.to_account_id = {p})"));
     }
@@ -751,7 +807,13 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
 /// Список операций по фильтру, новые сверху.
 pub fn list(conn: &Connection, f: &Filter) -> Result<Page> {
     let mut page = list_page(conn, f)?;
-    if f.counted && (f.budget_month.is_some() || f.date_from.is_some() || f.date_to.is_some()) {
+    if f.bank_mode {
+        crate::bank_analytics::describe(conn, &mut page.items)?;
+    }
+    if !f.bank_mode
+        && f.counted
+        && (f.budget_month.is_some() || f.date_from.is_some() || f.date_to.is_some())
+    {
         attach_period_shares(conn, &mut page.items, f)?;
     }
     Ok(page)
@@ -1030,7 +1092,7 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
     // набор исключений строится один раз для всего запроса.
     let selection = serde_json::to_string(ids).expect("массив строк");
     let mut stmt = conn.prepare(
-        "SELECT CASE WHEN t.id IN (SELECT id FROM spending_excluded_transactions) THEN 'excluded'
+        "SELECT CASE WHEN t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
                      WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
                 CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
          FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -1084,7 +1146,7 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
         return Ok(out);
     }
     let mut stmt = conn.prepare(&format!(
-        "SELECT CASE WHEN t.id IN (SELECT id FROM spending_excluded_transactions) THEN 'excluded'
+        "SELECT CASE WHEN t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
                      WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
                     CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
              FROM transactions t
@@ -1112,7 +1174,7 @@ pub fn sum_filter_with_transfers(
     args.push(f.account_id.clone().map_or(Value::Null, Value::Text));
     let mut stmt = conn.prepare(&format!(
         "WITH moves AS (
-             SELECT t.date, t.account_id, t.to_account_id, t.amount, t.to_amount,
+             SELECT t.id, t.date, t.account_id, t.to_account_id, t.amount, t.to_amount,
                     a.currency_code AS src_currency, dest.currency_code AS dest_currency
              FROM transactions t
              JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
@@ -1121,9 +1183,13 @@ pub fn sum_filter_with_transfers(
              WHERE t.type = 'transfer' AND t.debt_id IS NULL
                AND a.type <> 'debt' AND dest.type <> 'debt' AND {where_sql}
          )
-         SELECT 'expense', date, amount, src_currency FROM moves WHERE ?{scope} IS NULL OR account_id = ?{scope}
+         SELECT 'expense', date, amount, src_currency FROM moves
+         WHERE (?{scope} IS NULL OR account_id = ?{scope})
+           AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.account_id AND o.included=0)
          UNION ALL
-         SELECT 'income', date, to_amount, dest_currency FROM moves WHERE ?{scope} IS NULL OR to_account_id = ?{scope}"
+         SELECT 'income', date, to_amount, dest_currency FROM moves
+         WHERE (?{scope} IS NULL OR to_account_id = ?{scope})
+           AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.to_account_id AND o.included=0)"
     ))?;
     // Один перевод даёт до двух сумм, но уже входит в count как одна запись.
     add_rows(
@@ -1289,6 +1355,263 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn operation_inclusion_is_shared_without_rewriting_statement_or_balances() {
+        use crate::{bank_analytics as bank, bank_inclusion, refunds};
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let buy = create(
+            c,
+            &txn("expense", "2026-10-20", &f.card, 2400, Some(&f.lunch)),
+        )
+        .unwrap();
+        let salary = create(
+            c,
+            &txn("income", "2026-10-20", &f.card, 7800, Some(&f.salary)),
+        )
+        .unwrap();
+        let refund = refunds::create(
+            c,
+            &refunds::RefundInput {
+                of: buy.clone(),
+                date: "2026-11-01".into(),
+                account_id: None,
+                amount: 450,
+                in_purchase_month: true,
+                note: None,
+            },
+        )
+        .unwrap();
+        let statement = bank::BankLeg {
+            account_id: f.card.clone(),
+            date: "2026-10-20".into(),
+            signed_amount: -2400,
+            category: "Покупки".into(),
+            in_analytics: Some(false),
+            source_stamp: None,
+        };
+        for batch in ["first", "second"] {
+            c.execute("INSERT INTO import_batches(id,created_at,origin,file_name) VALUES (?1,'2026-12-02','manual','пример.csv')",[batch]).unwrap();
+        }
+        bank::save_leg(c, &buy, &statement, "first").unwrap();
+        categories::set_spending_excluded(c, &f.food, true).unwrap();
+        // Исключается категория или та же операция старого формата.
+        set_spending_excluded(c, &buy, true).unwrap();
+        let any = Filter::default();
+        let check = |c: &Connection, income, expense, bank_income, bank_expense| {
+            let regular = sum_filter(c, &any).unwrap();
+            let period = sum_filter(
+                c,
+                &Filter {
+                    counted: true,
+                    ..Filter::default()
+                },
+            )
+            .unwrap();
+            let bank = bank::sums(c, &any, false).unwrap();
+            assert_eq!(
+                (regular.count, regular.income, regular.expense),
+                (3, income, expense)
+            );
+            assert_eq!((period.income, period.expense), (income, expense));
+            assert_eq!(
+                (bank.sums.count, bank.sums.income, bank.sums.expense),
+                (3, bank_income, bank_expense)
+            );
+            assert_eq!(accounts::balance(c, &f.card, None).unwrap(), 10_005_850);
+        };
+        check(c, 7800, 0, 0, 0);
+        bank_inclusion::set(c, &buy, None, Some(true)).unwrap();
+        bank_inclusion::set(c, &salary, None, Some(true)).unwrap();
+        check(c, 7800, 1950, 7800, 1950);
+        let mut undo = crate::undo::Journal::default();
+        undo.record(c, "Ручной выбор", |conn| {
+            bank_inclusion::set(conn, &salary, None, Some(false))
+        })
+        .unwrap();
+        check(c, 0, 1950, 0, 1950);
+        undo.undo(c).unwrap();
+        check(c, 7800, 1950, 7800, 1950);
+        undo.redo(c).unwrap();
+        bank_inclusion::set(c, &refund, None, Some(false)).unwrap();
+        check(c, 0, 2400, 0, 2400);
+        bank_inclusion::set(c, &buy, None, Some(false)).unwrap();
+        bank_inclusion::set(c, &refund, None, Some(true)).unwrap();
+        check(c, 0, 0, 0, 0);
+        bank::save_leg(
+            c,
+            &buy,
+            &bank::BankLeg {
+                in_analytics: Some(true),
+                ..statement
+            },
+            "second",
+        )
+        .unwrap();
+        check(c, 0, 0, 0, 0);
+        bank_inclusion::set(c, &buy, None, None).unwrap();
+        bank_inclusion::set(c, &salary, None, None).unwrap();
+        check(c, 7800, 0, 0, 1950);
+        assert_eq!(get(c, &refund).unwrap().date, "2026-11-01");
+        assert_eq!(get(c, &buy).unwrap().inclusion_override, None);
+    }
+
+    #[test]
+    fn operation_inclusion_one_sided_statement_turns_on_missing_side_only_when_requested() {
+        use crate::{bank_analytics as bank, bank_inclusion};
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let id = create(c, &transfer(&f.card, &f.cash, 620, None)).unwrap();
+        c.execute("INSERT INTO import_batches(id,created_at,origin,file_name) VALUES ('one','2026-10-20','manual','учебная.csv')",[]).unwrap();
+        let debit = bank::BankLeg {
+            account_id: f.card.clone(),
+            date: "2026-10-21".into(),
+            signed_amount: -620,
+            category: "Переводы".into(),
+            in_analytics: Some(true),
+            source_stamp: None,
+        };
+        bank::save_leg(c, &id, &debit, "one").unwrap();
+        let destination = Filter {
+            account_id: Some(f.cash.clone()),
+            bank_mode: true,
+            date_from: Some("2026-10-20".into()),
+            date_to: Some("2026-10-20".into()),
+            ..Default::default()
+        };
+        let check = |c: &Connection, expected| {
+            let page = list(c, &destination).unwrap();
+            assert_eq!(page.total, 1);
+            let sides = page.items[0].bank_legs.as_ref().unwrap();
+            assert_eq!(sides.len(), 2);
+            let credit = sides
+                .iter()
+                .find(|leg| leg.leg.account_id == f.cash)
+                .unwrap();
+            assert!(credit.is_manual);
+            assert_eq!(credit.effective_included, expected != 0);
+            let totals = bank::sums(c, &destination, true).unwrap();
+            assert_eq!(
+                (totals.source_rows, totals.sums.income, totals.sums.expense),
+                (0, expected, 0)
+            );
+            assert_eq!(bank::sums(c, &destination, false).unwrap().sums.income, 0);
+            let all = bank::sums(c, &Filter::default(), true).unwrap();
+            assert_eq!(
+                (all.source_rows, all.sums.income, all.sums.expense),
+                (1, expected, 620)
+            );
+        };
+        check(c, 0);
+        bank_inclusion::set(c, &id, Some(&f.cash), Some(true)).unwrap();
+        check(c, 620);
+        bank_inclusion::set(c, &id, Some(&f.cash), None).unwrap();
+        check(c, 0);
+
+        let mut input = txn("expense", "2026-10-21", &f.card, 500, Some(&f.food));
+        let purchase = create(c, &input).unwrap();
+        bank::save_leg(
+            c,
+            &purchase,
+            &bank::BankLeg {
+                signed_amount: -500,
+                category: "Еда".into(),
+                ..debit
+            },
+            "one",
+        )
+        .unwrap();
+        bank_inclusion::set(c, &purchase, None, Some(true)).unwrap();
+        input.account_id = f.cash;
+        update(c, &purchase, &input).unwrap();
+        let moved = bank::sums(
+            c,
+            &Filter {
+                payment_ids: Some(vec![purchase]),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (moved.source_rows, moved.manual_rows, moved.sums.expense),
+            (1, 0, 500)
+        );
+    }
+
+    #[test]
+    fn operation_inclusion_follows_manual_account_edit_and_undo() {
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let mut purchase = txn("expense", "2026-10-20", &f.card, 1900, Some(&f.food));
+        let id = create(c, &purchase).unwrap();
+        crate::bank_inclusion::set(c, &id, None, Some(false)).unwrap();
+        let check = |c: &Connection, account: &str| {
+            let row = get(c, &id).unwrap();
+            assert_eq!(row.account_id, account);
+            assert_eq!(row.inclusion_override, Some(false));
+            assert_eq!(sum_filter(c, &Filter::default()).unwrap().expense, 0);
+        };
+        let mut undo = crate::undo::Journal::default();
+        purchase.account_id = f.cash.clone();
+        undo.record(c, "Исправлен счёт", |conn| {
+            update(conn, &id, &purchase)
+        })
+        .unwrap();
+        check(c, &f.cash);
+        undo.undo(c).unwrap();
+        check(c, &f.card);
+        undo.redo(c).unwrap();
+        check(c, &f.cash);
+        // Старая сторона больше не влияет на ручную запись.
+        assert!(crate::bank_inclusion::set(c, &id, Some(&f.card), Some(true)).is_err());
+    }
+
+    #[test]
+    fn operation_inclusion_scopes_transfer_sides_and_rolls_back_group_on_failure() {
+        use crate::{bank_analytics, bank_inclusion};
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let id = create(c, &transfer(&f.card, &f.cash, 900, None)).unwrap();
+        let check = |c: &Connection, inc, exp, bank_inc, bank_exp| {
+            for transfers in [true, false] {
+                let normal = sum_filter_with_transfers(c, &Filter::default(), transfers).unwrap();
+                let bank = bank_analytics::sums(c, &Filter::default(), transfers).unwrap();
+                assert_eq!(
+                    (normal.count, normal.income, normal.expense),
+                    if transfers { (1, inc, exp) } else { (1, 0, 0) }
+                );
+                assert_eq!(
+                    (bank.sums.count, bank.sums.income, bank.sums.expense),
+                    if transfers {
+                        (1, bank_inc, bank_exp)
+                    } else {
+                        (1, 0, 0)
+                    }
+                );
+            }
+            assert_eq!(accounts::balance(c, &f.card, None).unwrap(), 9_999_100);
+            assert_eq!(accounts::balance(c, &f.cash, None).unwrap(), 900);
+        };
+        check(c, 900, 900, 0, 0);
+        bank_inclusion::set(c, &id, None, Some(true)).unwrap();
+        bank_inclusion::set(c, &id, Some(&f.card), Some(false)).unwrap();
+        check(c, 900, 0, 900, 0);
+        assert!(bank_inclusion::set(c, &id, Some(&f.usd), Some(false)).is_err());
+        assert!(bank_inclusion::set(c, "удалённая операция", None, Some(false)).is_err());
+        let row = get(c, &id).unwrap();
+        assert!(!row.effective_included);
+        assert_eq!(row.to_inclusion_override, Some(true));
+        bank_inclusion::set(c, &id, None, None).unwrap();
+        // Ошибка на второй стороне не должна оставить изменение первой.
+        c.execute_batch("CREATE TEMP TRIGGER fail_second BEFORE INSERT ON operation_inclusion
+            WHEN EXISTS (SELECT 1 FROM operation_inclusion) BEGIN SELECT RAISE(ABORT,'учебный отказ'); END").unwrap();
+        assert!(bank_inclusion::set(c, &id, None, Some(false)).is_err());
+        check(c, 900, 900, 0, 0);
+        assert_eq!(get(c, &id).unwrap().inclusion_override, None);
+        assert_eq!(get(c, &id).unwrap().to_inclusion_override, None);
     }
 
     #[test]

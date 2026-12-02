@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Key } from "webdriverio";
-import { choose, click, money, openSection, openSettings, setDate, start, stop, waitText } from "./app.mjs";
+import { choose, click, clickControl, money, openSection, openSettings, setDate, start, stop, waitText } from "./app.mjs";
 
 const dialog = '(//*[@role="dialog"])[last()]';
 const byTest = name => `[data-testid="${name}"]`;
@@ -211,7 +211,14 @@ test("Повтор аренды: выписка и план связываютс
   // И из уже сопоставленного платежа открывается существующая серия.
   await openSection(browser, "Операции");
   await click(browser, "Всё время");
-  await browser.$(`//*[@data-testid="txn-row"]//td[@class="date" and normalize-space()="${date}"]`).click();
+  // Сводка над таблицей появляется после запроса и сдвигает строки.
+  await waitText(browser, byTest("txn-count"), /Показано 2 из 2/);
+  await browser.$(byTest("txn-flow-summary")).waitForDisplayed();
+  const paymentDate = await browser.$(`//*[@data-testid="txn-row" and contains(., "${title}")]//td[@class="date" and normalize-space()="${date}"]`);
+  await clickControl(browser, paymentDate, "Проведённый платёж аренды");
+  const edit = browser.$('[role="dialog"][aria-label="Операция"]');
+  await edit.waitForDisplayed();
+  assert.equal(await edit.$('[name="date"]').getValue(), today);
   await waitText(browser, byTest("txn-plan-repeat"), /Открыть запланированный повтор/);
   await browser.$(byTest("txn-plan-repeat")).click();
   await waitText(browser, dialog + "//h2", /^Напоминание$/);

@@ -166,7 +166,25 @@ export interface TxnInput {
   note: string | null;
 }
 
+export interface BankLeg {
+  isTransfer: boolean;
+  accountId: string;
+  date: string;
+  signedAmount: number;
+  category: string;
+  inAnalytics: boolean | null;
+  inclusionOverride: boolean | null;
+  effectiveIncluded: boolean;
+  isManual: boolean;
+  refundPurchaseDate: string | null;
+  refundPurchaseIncluded: boolean | null;
+}
+
 export interface Txn {
+  bankLegs?: BankLeg[];
+  inclusionOverride: boolean | null;
+  toInclusionOverride: boolean | null;
+  effectiveIncluded: boolean;
   id: string;
   type: TxnType;
   date: string;
@@ -238,6 +256,7 @@ export interface Payoff {
 }
 
 export interface TxnFilter {
+  bankMode?: boolean;
   /** Ключ получателя в сравнении периодов. Пустая строка означает «Без получателя». */
   comparePayee?: string;
   /** Исходные списания, вошедшие в выбранную серию регулярных платежей. */
@@ -1480,6 +1499,9 @@ export interface ImportRow {
 }
 
 export interface ImportPreview {
+  plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string }[];
+  needsFallbackAccount?: boolean;
+  analyticsRows?: number;
   fileDigest: string;
   rows: ImportRow[];
   matches?: Record<number, MatchSide[]>;
@@ -1772,6 +1794,7 @@ export interface ScanResult {
 
 /** Итог импорта (вручную или из папки). */
 export interface ImportSaved {
+  analyticsRows?: number;
   importId: string;
   added: number;
   /** Строки, сами связанные с записанными вручную операциями. */
@@ -1885,6 +1908,12 @@ export interface Sums {
   /** Доходы − расходы. */
   total: number;
   missingRates: string[];
+}
+
+export interface BankSums extends Sums {
+  sourceRows: number;
+  countedRows: number;
+  manualRows: number;
 }
 
 /** Результат массового действия (Г2). */
@@ -2105,6 +2134,8 @@ export const api = {
   getTransaction: (id: string) => invoke<Txn>("get_transaction", { id }),
   setTransactionSpendingExcluded: (id: string, excluded: boolean) =>
     invoke<void>("set_transaction_spending_excluded", { id, excluded }),
+  setBankOperationIncluded: (id: string, accountId: string | null, included: boolean | null) =>
+    invoke<void>("set_bank_operation_included", { id, accountId, included }),
   createTransaction: (input: TxnInput, eventId: string | null = null) => invoke<string>("create_transaction", { input, eventId }),
   moveTransaction: (id: string, date: string) => invoke<void>("move_transaction", { id, date }),
   splitExpense: (input: SplitInput, reminder?: ReminderPaymentCreation) =>
@@ -2366,6 +2397,7 @@ export const api = {
   setTransactionSpread: (id: string, months: number | null) => invoke<void>("set_transaction_spread", { id, months }),
   sumSelected: (ids: string[]) => invoke<Sums>("sum_selected", { ids }),
   sumFiltered: (filter: TxnFilter, includeOwnTransfers = false) => invoke<Sums>("sum_filtered", { filter, includeOwnTransfers }),
+  bankSums: (filter: TxnFilter, includeTransfers: boolean) => invoke<BankSums>("bank_sums", { filter, includeTransfers }),
   bulkSetCategory: (ids: string[], categoryId: string) => invoke<BulkResult>("bulk_set_category", { ids, categoryId }),
   bulkSetPayee: (ids: string[], payee: string | null) => invoke<BulkResult>("bulk_set_payee", { ids, payee }),
   bulkSetAccount: (ids: string[], accountId: string) => invoke<BulkResult>("bulk_set_account", { ids, accountId }),

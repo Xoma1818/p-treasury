@@ -95,3 +95,19 @@
 .statement-review-summary p, .statement-revisit { margin: 0; flex-basis: 100%; }
 .statement-revisit { display: grid; gap: 4px; min-width: 0; }
 .statement-revisit select { max-width: 100%; }
+.import-account-plan {
+  flex-basis: 100%;
+}
+.import-account-plan ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+.import-account-plan li {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+}

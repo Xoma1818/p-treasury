@@ -23,3 +23,14 @@
 .flow-summary dd { margin: 3px 0 0; font-size: 1.25em; font-weight: 600; font-variant-numeric: tabular-nums; }
 .home-period .transfer-totals { flex: 1 1 100%; min-width: 0; }
 .home-period .flow-summary { margin: 0; }
+
+.bank-scope {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 8px 12px;
+}
+.bank-scope label { display: grid; gap: 4px; min-width: 0; color: var(--muted); }
+.bank-scope input, .bank-scope select { width: auto; max-width: 100%; }
+.bank-coverage { margin: 5px 0 12px; }

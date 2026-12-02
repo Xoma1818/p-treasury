@@ -27,6 +27,8 @@ export interface TxnJump {
   subscription?: Pick<Subscription, "key" | "currencyCode">;
   /** Только способ расчёта сводки. Состав строк журнала не меняется. */
   includeOwnTransfers?: boolean;
+  bankMode?: boolean;
+  bankWithoutTransfers?: boolean;
   accountId?: string;
   categoryId?: string;
   dateFrom?: string;

@@ -84,7 +84,7 @@ export function AccountSelect({
 }: {
   id?: string;
   name: string;
-  accounts: Account[];
+  accounts: Pick<Account, "id" | "name" | "currencySymbol" | "archived">[];
   value: string;
   onChange: (id: string) => void;
   placeholder?: string;

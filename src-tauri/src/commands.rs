@@ -675,6 +675,23 @@ pub fn update_transaction(state: State<AppState>, id: String, input: TxnInput) -
 }
 
 #[tauri::command(async)]
+pub fn set_bank_operation_included(
+    state: State<AppState>,
+    id: String,
+    account_id: Option<String>,
+    included: Option<bool>,
+) -> CmdResult<()> {
+    let label = match included {
+        Some(true) => "Операция учитывается в аналитике",
+        Some(false) => "Операция исключена из аналитики",
+        None => "Возвращены исходные правила учёта",
+    };
+    with_undo(&state, label, |c| {
+        budget_core::bank_inclusion::set(c, &id, account_id.as_deref(), included)
+    })
+}
+
+#[tauri::command(async)]
 pub fn set_transaction_spending_excluded(
     state: State<AppState>,
     id: String,
@@ -2813,6 +2830,17 @@ pub fn set_transaction_spread(
 #[tauri::command(async)]
 pub fn sum_selected(state: State<AppState>, ids: Vec<String>) -> CmdResult<Sums> {
     with_db(&state, |db| transactions::sum_ids(db.conn(), &ids))
+}
+
+#[tauri::command(async)]
+pub fn bank_sums(
+    state: State<AppState>,
+    filter: Filter,
+    include_transfers: bool,
+) -> CmdResult<budget_core::bank_analytics::BankSums> {
+    with_db(&state, |db| {
+        budget_core::bank_analytics::sums(db.conn(), &filter, include_transfers)
+    })
 }
 
 #[tauri::command(async)]

@@ -95,7 +95,7 @@ fn spends(conn: &Connection, from: &str, to: &str) -> Result<Vec<Spend>> {
                 cur.minor_units, t.split_id,
                 EXISTS (SELECT 1 FROM import_keys k WHERE k.transaction_id = t.id)
                   OR EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id = t.id),
-                t.id IN (SELECT id FROM spending_excluded_transactions)
+                t.id IN (SELECT id FROM analytics_excluded_transactions)
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          JOIN currencies cur ON cur.code = a.currency_code

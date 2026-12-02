@@ -31,6 +31,7 @@ export function SpendingRuleDialog({ target, categories, onClose }: {
     <Modal title={category ? "Учёт категории" : receipt ? "Учёт чека" : txn?.refund ? "Учёт возврата" : "Учёт траты"} onClose={onClose} dismissDisabled={save.busy}>
       <div className="form">
         <strong>{subject}</strong>
+        {txn?.inclusionOverride != null && <p>В журнале для этой операции вручную {txn.inclusionOverride ? "включён" : "выключен"} учёт. Чтобы снова использовать правила расходов, нажмите рядом с операцией «По умолчанию».</p>}
         {inherited && <p>Действует исключение категории {source ? `«${source.name}»` : "верхнего уровня"}. Его можно изменить в разделе «Категории».</p>}
         {!inheritedOnly && <p>
           {inherited ? "После снятия отдельного исключения продолжит действовать правило категории." :

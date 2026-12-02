@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ListMinus } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, ListMinus, RotateCcw } from "lucide-react";
 import { api, type Txn } from "../lib/api";
+import type { JournalFilter } from "../lib/journalFilters";
 import { useAction } from "../lib/useAction";
+import { operationInclusion } from "../lib/operationInclusion";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
 import { formatDate } from "../lib/dates";
 import { receiptTitle, rowIds, type TxnRow } from "../lib/receipt";
@@ -24,6 +26,31 @@ export interface TableSelection {
 }
 
 const OVERVIEW_COLS: Col[] = ["date", "what", "account", "amount"];
+function BankRowNote({ items, view }: { items: Txn[]; view: JournalFilter }) {
+  const notes = new Set<string>();
+  for (const txn of items) {
+    for (const leg of txn.bankLegs ?? []) {
+      if (view.accountId && leg.accountId !== view.accountId) continue;
+      if ((view.dateFrom && leg.date < view.dateFrom) || (view.dateTo && leg.date > view.dateTo)) continue;
+      const category = leg.category || "Без категории";
+      const account = !view.accountId && (txn.bankLegs?.length ?? 0) > 1
+        ? (leg.accountId === txn.toAccountId ? txn.toAccountName : txn.accountName) : null;
+      const explicit = leg.inclusionOverride === true ? "учёт включён вручную"
+        : leg.inclusionOverride === false ? "учёт выключен вручную" : null;
+      const sourceRule = leg.isManual ? "нет строки выписки"
+        : leg.inAnalytics === null ? "нет отметки «Учёт в аналитике»"
+        : !leg.inAnalytics ? "выключен учёт в аналитике" : null;
+      const purchase = leg.refundPurchaseDate ? "Возврат к покупке от " + formatDate(leg.refundPurchaseDate) : null;
+      const excludedPurchase = leg.effectiveIncluded && leg.refundPurchaseIncluded === false ? "Покупка исключена из итогов" : null;
+      const transfer = leg.isTransfer && view.bankWithoutTransfers ? "перевод вне итога" : null;
+      notes.add([leg.isManual ? "Вручную" : "По выписке", account, category, explicit ?? sourceRule, purchase, excludedPurchase, transfer].filter(Boolean).join(" · "));
+    }
+  }
+  return <div className="sub" data-testid="txn-bank-note">{notes.size
+    ? Array.from(notes, text => <div key={text}>{text}</div>)
+    : "Вне итога · нет банковской строки в выборке"}</div>;
+}
+
 const canSetSpendingRule = (t: Txn) => t.refund ? !t.refundOf : t.type === "expense";
 const ruleName = (t: Txn) => t.splitId ? "Учёт чека" : t.refund ? "Учёт возврата" : "Учёт траты";
 
@@ -43,6 +70,8 @@ export function TxnTable({
   onSort,
   partial,
   isBudgetPeriod = false,
+  bankView,
+  analytics,
 }: {
   items: Txn[];
   compact?: boolean | "overview";
@@ -55,6 +84,12 @@ export function TxnTable({
   /** Загружены не все операции по фильтру: итоги групп — только по показанным. */
   partial?: boolean;
   isBudgetPeriod?: boolean;
+  bankView?: JournalFilter;
+  analytics?: {
+    accountId?: string;
+    busy: boolean;
+    set: (txnId: string, included: boolean | null, focus: HTMLElement) => void;
+  };
 }) {
   const open = useUi((s) => s.openTxnForm);
   const showTransactions = useUi((s) => s.showTransactions);
@@ -124,9 +159,19 @@ export function TxnTable({
     const movable = draggable && canMove(t);
     const selected = selection ? isRowSelected(selection.sel, { key: r.key, ids: rowIds(r) }) : false;
     const isOpen = r.kind === "receipt" && expanded.has(r.key);
-    const excluded = r.kind === "receipt" ? r.parts.some((p) => p.spendingExcludedEffective) : t.spendingExcludedEffective;
-    const spendingLabel = r.kind === "receipt" && !t.spendingExcluded ? "Есть исключённые позиции" : "Вне расходов";
+    const parts = r.kind === "receipt" ? r.parts : [t];
+    const excluded = parts.some(p => !p.effectiveIncluded);
+    const spendingLabel = r.kind === "receipt" && parts.some(p => p.effectiveIncluded) ? "Есть исключённые позиции"
+      : t.type === "expense" || t.refund ? "Вне расходов" : "Вне итогов";
     const ruleTitle = ruleName(t);
+    const inclusion = analytics && operationInclusion(parts, !!bankView, analytics.accountId);
+    const toggleTitle = inclusion?.pressed === true ? "Не учитывать в аналитике" : "Учитывать в аналитике";
+    const scopeHint = r.kind === "receipt" ? "Настройка действует на весь чек."
+      : t.type === "transfer" ? (analytics?.accountId ? "Настройка действует на выбранный счёт." : "Настройка действует на обе стороны перевода.") : "";
+    const refundDate = bankView && t.bankLegs?.find(leg => leg.refundPurchaseDate)?.refundPurchaseDate;
+    const ruleHint = refundDate ? `При включении возврат уменьшает траты за ${formatDate(refundDate)}, если покупка учтена.`
+      : !bankView && (t.type === "adjustment" || (t.type === "transfer" && t.debtId)) ? "В обычном учёте Kazna это движение остатка."
+      : "Даты и остатки на счетах сохраняются.";
     const main = (
       <tr
         key={r.key}
@@ -203,14 +248,14 @@ export function TxnTable({
                         {overviewPayee || describe(t)}
                       </>
                     )}
-                    {selection && canSetSpendingRule(t) ? (
+                    {selection && !bankView && !inclusion?.hasOverride && canSetSpendingRule(t) ? (
                       <button type="button" className={excluded ? "spending-action tag-chip" : "spending-action icon-btn small"} aria-label={ruleTitle} title={ruleTitle}
                         onClick={(e) => { e.stopPropagation(); setSpendingRule(t); }}>
                         {excluded ? spendingLabel : <ListMinus size={15} aria-hidden="true" />}
                       </button>
-                    ) : excluded && <span className="tag-chip">{spendingLabel}</span>}
+                    ) : !bankView && excluded && t.type !== "transfer" && <span className="tag-chip">{spendingLabel}</span>}
                     {t.refund && (
-                      <span className="event-tag" title={t.spendingExcludedEffective ? "Вне расходов" : t.countDate ? "Учтён в месяце покупки" : "Учтён в месяце возврата"} data-testid="txn-refund-tag">
+                      <span className="event-tag" title={bankView ? "Возврат покупки" : excluded ? "Вне расходов" : t.countDate ? "Учтён в месяце покупки" : "Учтён в месяце возврата"} data-testid="txn-refund-tag">
                         возврат
                       </span>
                     )}
@@ -233,6 +278,18 @@ export function TxnTable({
                   {overviewPayee && r.kind === "txn" && <div className="sub">{describe(t)}</div>}
                   {!compact && r.kind === "txn" && subLine(t, cols) && <div className="sub">{subLine(t, cols)}</div>}
                   {!compact && r.kind === "receipt" && <div className="sub">{r.parts.map((p) => p.categoryName).join(", ")}</div>}
+                  {bankView && <BankRowNote items={parts} view={bankView} />}
+                  {analytics && inclusion?.hasOverride && (
+                    <button type="button" className="link txn-rule-reset" data-testid="txn-analytics-reset"
+                      aria-label="Вернуть исходные правила учёта операции" aria-disabled={analytics.busy}
+                      title={"Вернуть правила из выписки и настройки Kazna. " + scopeHint}
+                      onClick={event => {
+                        event.stopPropagation();
+                        if (analytics.busy || event.detail > 1) return;
+                        const button = event.currentTarget.closest("tr")?.querySelector<HTMLElement>('[data-testid="txn-analytics-toggle"]');
+                        if (button) { button.focus(); analytics.set(t.id, null, button); }
+                      }}><RotateCcw size={12} aria-hidden="true" /> По умолчанию</button>
+                  )}
                 </td>
               );
             case "payee":
@@ -253,6 +310,20 @@ export function TxnTable({
               );
           }
         })}
+        {analytics && inclusion && <td className="txn-inclusion-cell">
+          <button type="button" className="icon-btn txn-inclusion" data-testid="txn-analytics-toggle"
+            aria-label="Учитывать операцию в аналитике" aria-pressed={inclusion.pressed}
+            aria-disabled={analytics.busy || !inclusion.available}
+            title={[toggleTitle + ".", scopeHint, ruleHint].filter(Boolean).join(" ")}
+            onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
+            onClick={event => {
+              event.stopPropagation();
+              if (!analytics.busy && inclusion.available && event.detail <= 1) analytics.set(t.id, inclusion.pressed !== true, event.currentTarget);
+            }}>
+            {inclusion.pressed === "mixed" ? <CircleMinus aria-hidden="true" size={17} /> :
+              inclusion.pressed ? <CircleDot aria-hidden="true" size={17} /> : <Ban aria-hidden="true" size={17} />}
+          </button>
+        </td>}
       </tr>
     );
     if (!isOpen || r.kind !== "receipt") return main;
@@ -267,7 +338,7 @@ export function TxnTable({
                 <div className="main">
                   <LookMark look={lookOf(p.categoryId, catMap)} size={20} />
                   <button type="button" className="link" onClick={(e) => { e.stopPropagation(); open({ mode: "edit", txn: p }); }}>{p.categoryName}</button>
-                  {p.spendingExcludedEffective && <span className="tag-chip">Вне расходов</span>}
+                  {!bankView && !p.effectiveIncluded && <span className="tag-chip">Вне расходов</span>}
                 </div>
                 {!compact && p.note && p.note !== t.note && <div className="sub">{p.note}</div>}
               </td>
@@ -280,6 +351,7 @@ export function TxnTable({
               <td key={c} />
             ),
           )}
+          {analytics && <td />}
         </tr>
       )),
     ];
@@ -317,6 +389,7 @@ export function TxnTable({
                   </th>
                 );
               })}
+              {analytics && <th scope="col" className="txn-inclusion-cell">Учёт</th>}
             </tr>
           </thead>
         )}
@@ -324,14 +397,14 @@ export function TxnTable({
           <tbody key={g.key} data-testid={g.label ? "txn-group" : undefined}>
             {g.label && (
               <tr className="group-row">
-                <td colSpan={cols.length + (selection ? 1 : 0)}>
+                <td colSpan={cols.length + (selection ? 1 : 0) + (analytics ? 1 : 0)}>
                   <span className="group-label" data-testid="txn-group-label">
                     {view.group === "category" && <LookMark look={lookOf(g.key, catMap)} size={20} />}
                     {g.label}
                   </span>
                   <span className="muted group-count">{g.rows.length}</span>
-                  {g.total && g.total.amount !== 0 && (
-                    <span className="group-total" title={partial ? "Итог по загруженным операциям; «Показать ещё» загрузит остальные" : undefined}>
+                  {!bankView && g.total && g.total.amount !== 0 && (
+                    <span className="group-total" title={partial ? "Итог загруженных операций без своих переводов. «Показать ещё» загрузит остальные." : "Итог группы по операциям целиком, без своих переводов."}>
                       {g.rows.some((r) => r.kind === "txn" ? r.txn.countedShare : r.parts.some((p) => p.countedShare)) && "По операциям целиком · "}
                       {partial && <span className="muted group-partial">по загруженным </span>}
                       <Money amount={g.total.amount} symbol={g.total.symbol} currencyCode={g.total.currencyCode} minorUnits={g.total.minorUnits} signed />
@@ -368,7 +441,7 @@ function describe(t: Txn): string {
 
 function PeriodShare({ t, isBudget }: { t: Txn; isBudget: boolean }) {
   const share = t.countedShare;
-  if (!share || t.spendingExcludedEffective) return null;
+  if (!share || !t.effectiveIncluded) return null;
   return <div className="sub" data-testid={isBudget ? "txn-budget-share" : "txn-period-share"}>
     {isBudget ? "В бюджете за период" : "Учтено за период"} · <BaseMoney amount={share.budgetAmount} currencyCode={share.budgetCurrency} />
     {share.budgetCurrency !== t.currencyCode && <> (доля покупки · <Money amount={share.amount} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} />)</>}

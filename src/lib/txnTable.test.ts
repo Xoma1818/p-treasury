@@ -3,7 +3,7 @@ import type { Txn } from "./api";
 import { clickSort, DEFAULT_TABLE, groupRows, isDefaultTable, moveCol, orderedRows, parseTable, sortParam, toggleCol } from "./txnTable";
 
 const t = (id: string, p: Partial<Txn>): Txn =>
-  ({ id, type: "expense", date: "2026-11-01", accountId: "a1", accountName: "Карта", currencySymbol: "₽", currencyCode: "RUB", minorUnits: 2, amount: 100, categoryId: "c1", categoryName: "Еда", ...p }) as Txn;
+  ({ id, type: "expense", date: "2026-11-01", accountId: "a1", accountName: "Карта", currencySymbol: "₽", currencyCode: "RUB", minorUnits: 2, amount: 100, categoryId: "c1", categoryName: "Еда", effectiveIncluded: true, ...p }) as Txn;
 
 describe("Г8: таблица операций", () => {
   it("разбирает сохранённое и возвращает обязательные столбцы", () => {
@@ -61,11 +61,11 @@ describe("Г8: таблица операций", () => {
 
   it("в группе видны исключённые строки, но в итог попадают только учитываемые позиции и возвраты", () => {
     const rows = [
-      t("excluded-usd", { spendingExcludedEffective: true, currencyCode: "USD", currencySymbol: "$", amount: 455 }),
+      t("excluded-usd", { effectiveIncluded: false, currencyCode: "USD", currencySymbol: "$", amount: 455 }),
       t("part-1", { splitId: "receipt", amount: 250 }),
-      t("part-2", { splitId: "receipt", amount: 120, spendingExcludedEffective: true }),
+      t("part-2", { splitId: "receipt", amount: 120, effectiveIncluded: false }),
       t("refund", { type: "income", refund: true, amount: 40 }),
-      t("excluded-refund", { type: "income", refund: true, amount: 35, spendingExcludedEffective: true }),
+      t("excluded-refund", { type: "income", refund: true, amount: 35, effectiveIncluded: false }),
       t("transfer", { type: "transfer", amount: 100000 }),
     ];
     const [group] = groupRows(rows, "day");

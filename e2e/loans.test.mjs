@@ -214,6 +214,7 @@ test("плановые досрочки дают прогноз, «а что е�
   await click(browser, "+ Досрочное погашение");
   await fill(browser, "early-amount-0", "10000");
   await choose(browser, "early-freq-0", "раз в месяц");
+  await waitText(browser, '[data-testid="cmp-delta"]', /Экономия на процентах/);
   await click(browser, "Сохранить досрочки");
   await waitText(browser, '[data-testid="forecast-savings"]', /\d/);
   const snapshot = await browser.executeAsync((done) => {
@@ -221,9 +222,13 @@ test("плановые досрочки дают прогноз, «а что е�
     invoke("list_debts").then((debts) => {
       const { id } = debts.find((d) => d.counterparty === "Банк");
       return Promise.all([invoke("get_debt", { id }), invoke("debt_forecast", { id })]);
-    }).then(([{ card }, forecast]) => done({ from: forecast.from, balance: card.outstanding, principal: card.principal }), (error) => done({ error: String(error) }));
+    }).then(([{ card, plannedEarly }, forecast]) => done({
+      from: forecast.from, balance: card.outstanding, principal: card.principal,
+      planned: plannedEarly.map(({ amount, frequency }) => ({ amount, frequency })),
+    }), (error) => done({ error: String(error) }));
   });
   assert.ifError(snapshot.error);
+  assert.deepEqual(snapshot.planned, [{ amount: 1_000_000, frequency: "monthly" }]);
   assert.deepEqual([snapshot.principal, snapshot.balance], [30_000_000, 25_000_000]);
   const readout = '[data-testid="forecast"] [data-testid="loan-chart-readout"]';
   assert.equal(await (await browser.$(readout + " time")).getAttribute("datetime"), snapshot.from);

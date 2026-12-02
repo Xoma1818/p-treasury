@@ -340,6 +340,60 @@ mod tests {
     }
 
     #[test]
+    fn operation_inclusion_follows_rebuilt_receipt_and_undo() {
+        let mut db = Storage::open_in_memory().unwrap();
+        categories::seed_defaults(db.conn()).unwrap();
+        let card = accounts::create(db.conn(), &input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let food = cat(db.conn(), "Магазины");
+        let drug = cat(db.conn(), "Лекарства");
+        let mut data = receipt(&card, &[(&food, 2_000), (&drug, 500)], 2_500);
+        let split = create(db.conn_mut(), &data).unwrap();
+        let part = visible_part(db.conn(), &split);
+        crate::bank_inclusion::set(db.conn_mut(), &part, None, Some(true)).unwrap();
+        let verify = |c: &Connection, total| {
+            let items = transactions::list(c, &Default::default()).unwrap().items;
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().all(|p| p.inclusion_override == Some(true)));
+            let bank = crate::bank_analytics::sums(c, &Default::default(), false).unwrap();
+            assert_eq!((bank.manual_rows, bank.sums.expense), (1, total));
+            assert_eq!(
+                transactions::sum_filter(c, &Default::default())
+                    .unwrap()
+                    .expense,
+                total
+            );
+            assert_eq!(accounts::balance(c, &card, None).unwrap(), 100_000 - total);
+        };
+        verify(db.conn(), 2_500);
+        let mut undo = crate::undo::Journal::default();
+        data.parts[0].amount += 500;
+        data.total += 500;
+        undo.record(db.conn_mut(), "Изменение чека", |c| {
+            update(c, &split, &data)
+        })
+        .unwrap();
+        verify(db.conn(), 3_000);
+        undo.undo(db.conn()).unwrap();
+        verify(db.conn(), 2_500);
+        undo.redo(db.conn()).unwrap();
+        verify(db.conn(), 3_000);
+        crate::bank_inclusion::set(db.conn_mut(), &split, None, Some(false)).unwrap();
+        assert_eq!(
+            transactions::sum_filter(db.conn(), &Default::default())
+                .unwrap()
+                .expense,
+            0
+        );
+        assert_eq!(
+            crate::bank_analytics::sums(db.conn(), &Default::default(), false)
+                .unwrap()
+                .sums
+                .expense,
+            0
+        );
+    }
+
+    #[test]
     fn spending_exclusion_survives_receipt_rebuild_and_undo() {
         let mut db = Storage::open_in_memory().unwrap();
         categories::seed_defaults(db.conn()).unwrap();

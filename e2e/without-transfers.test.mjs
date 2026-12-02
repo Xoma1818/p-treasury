@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { click, fill, money, openSection, save, start, stop, waitText } from "./app.mjs";
+import { click, clickControl, fill, money, openSection, save, start, stop, waitText } from "./app.mjs";
 
 const id = name => `[data-testid="${name}"]`;
 
@@ -15,7 +15,7 @@ async function checkWithoutTransfers(browser, dir) {
     assert.equal(reply.error, undefined, cmd + ": " + reply.error);
     return reply.value;
   };
-  const press = name => browser.$(id(name)).click();
+  const press = async name => clickControl(browser, await browser.$(id(name)), name);
   const shown = (name, pattern) => waitText(browser, id(name), pattern);
   const count = n => shown("txn-count", new RegExp(`Показано ${n} из ${n}\\b`));
   const amount = (name, value) => shown(name, new RegExp(`(?<![\\d.,])${money(value + " ₽").source}`));
@@ -24,10 +24,10 @@ async function checkWithoutTransfers(browser, dir) {
     await amount("txn-flow-expense", expense);
     await amount("txn-flow-net", net);
   };
-  const journalSwitch = "txn-include-own-transfers";
-  const homeSwitch = "home-include-own-transfers";
-  const journalMode = active => browser.$(id(journalSwitch) + `[aria-checked="${active}"]`).waitForExist();
-  const homeMode = active => browser.$(id(homeSwitch) + `[aria-checked="${active}"]`).waitForExist();
+  const journalSwitch = "txn-without-own-transfers";
+  const homeSwitch = "home-without-own-transfers";
+  const journalMode = includeOwn => browser.$(id(journalSwitch) + `[aria-checked="${!includeOwn}"]`).waitForExist();
+  const homeMode = includeOwn => browser.$(id(homeSwitch) + `[aria-checked="${!includeOwn}"]`).waitForExist();
 
   await browser.$('[name="baseCurrency"]').waitForDisplayed({ timeout: 15000 });
   const names = ["Первая карта", "Вторая карта"];
