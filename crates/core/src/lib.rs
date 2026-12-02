@@ -10,6 +10,7 @@ pub mod auto_import;
 pub mod backups;
 pub mod bank_analytics;
 pub mod bank_import;
+pub mod bank_inclusion;
 pub mod budget_alerts;
 pub mod budget_groups;
 pub mod budgets;

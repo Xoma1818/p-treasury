@@ -299,8 +299,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       {bankMode
         ? <BankSwitch screen="home" transfers checked={bankWithoutTransfers} disabled={bankOptions.isPending}
             onChange={on => bankOptions.mutate({ key: "home_bank_without_transfers", on })} />
-        : <TransferTotalsSwitch checked={includeOwnTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-include-own-transfers"
-            onChange={enabled => transferMode.mutate(enabled)} />}
+        : <TransferTotalsSwitch checked={!includeOwnTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-without-own-transfers"
+            onChange={without => transferMode.mutate(!without)} />}
       {bankMode && <div className="bank-scope" role="group" aria-label="Банковская выборка">
         <label>Счёт<select data-testid="home-bank-account" value={bankAccount} onChange={e => setBankAccount(e.target.value)}>
           <option value="">Все счета</option>

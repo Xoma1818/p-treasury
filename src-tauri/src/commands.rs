@@ -675,6 +675,23 @@ pub fn update_transaction(state: State<AppState>, id: String, input: TxnInput) -
 }
 
 #[tauri::command(async)]
+pub fn set_bank_operation_included(
+    state: State<AppState>,
+    id: String,
+    account_id: Option<String>,
+    included: Option<bool>,
+) -> CmdResult<()> {
+    let label = match included {
+        Some(true) => "Операция учитывается в аналитике",
+        Some(false) => "Операция исключена из аналитики",
+        None => "Возвращены исходные правила учёта",
+    };
+    with_undo(&state, label, |c| {
+        budget_core::bank_inclusion::set(c, &id, account_id.as_deref(), included)
+    })
+}
+
+#[tauri::command(async)]
 pub fn set_transaction_spending_excluded(
     state: State<AppState>,
     id: String,

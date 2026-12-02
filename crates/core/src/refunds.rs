@@ -189,11 +189,11 @@ pub fn create(conn: &Connection, input: &RefundInput) -> Result<String> {
 }
 
 pub fn update(conn: &Connection, id: &str, input: &RefundInput) -> Result<()> {
-    let of: Option<String> = conn
+    let (of, old_account): (Option<String>, String) = conn
         .query_row(
-            "SELECT refund_of FROM transactions WHERE id = ?1 AND refund = 1",
+            "SELECT refund_of, account_id FROM transactions WHERE id = ?1 AND refund = 1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
         .ok_or(Error::NotFound("возврат"))?;
@@ -205,6 +205,9 @@ pub fn update(conn: &Connection, id: &str, input: &RefundInput) -> Result<()> {
         count_date,
         ..
     } = check(conn, input, Some(id))?;
+    let tx = (old_account != account && conn.is_autocommit())
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     conn.execute(
         "UPDATE transactions SET date = ?2, account_id = ?3, amount = ?4, note = ?5,
                 count_date = ?6, updated_at = ?7
@@ -219,6 +222,10 @@ pub fn update(conn: &Connection, id: &str, input: &RefundInput) -> Result<()> {
             time::now_utc()
         ],
     )?;
+    crate::bank_inclusion::change_account(conn, id, &old_account, &account)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(())
 }
 

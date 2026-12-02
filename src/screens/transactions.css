@@ -54,6 +54,34 @@
   vertical-align: middle;
 }
 
+.txn-table .txn-inclusion-cell {
+  inline-size: 1%;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.txn-table .txn-inclusion {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 9px;
+  background: var(--fill);
+}
+
+.txn-table .txn-inclusion[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--fill));
+}
+
+.txn-table .txn-inclusion:hover { background: var(--hover); }
+.txn-table .txn-inclusion[aria-disabled="true"] { cursor: default; }
+.txn-table .txn-rule-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 0;
+  font-size: .85em;
+}
+
 @media (hover: hover) {
   .txn-table tr:not(:hover):not(:focus-within) .spending-action.icon-btn {
     opacity: 0;

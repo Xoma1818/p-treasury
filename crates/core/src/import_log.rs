@@ -1136,10 +1136,17 @@ pub(crate) fn carry_matches(conn: &Connection, old: &[String], new: &[String]) -
         // У чека один источник. Временное сосуществование старых и новых
         // частей не должно подставить старый id при выборе нового владельца.
         if let Some(anchor) = new.iter().min() {
+            crate::bank_inclusion::move_to(conn, o, anchor, None)?;
             conn.execute(
                 "UPDATE bank_leg_versions SET transaction_id = ?2 WHERE transaction_id = ?1",
                 params![o, anchor],
             )?;
+            let (from, to): (String, String) = conn.query_row(
+                "SELECT old.account_id, new.account_id FROM transactions old, transactions new WHERE old.id=?1 AND new.id=?2",
+                params![o, anchor],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            crate::bank_inclusion::change_account(conn, anchor, &from, &to)?;
         }
     }
     Ok(())
@@ -1299,6 +1306,11 @@ fn restore_update(conn: &Connection, import_id: &str, id: &str) -> Result<()> {
     // сторона банка. Вторая уже возвращена своей операции либо отменена.
     conn.execute(
         "DELETE FROM bank_leg_versions WHERE transaction_id = ?1
+         AND account_id <> (SELECT account_id FROM transactions WHERE id = ?1)",
+        [id],
+    )?;
+    conn.execute(
+        "DELETE FROM operation_inclusion WHERE transaction_id = ?1
          AND account_id <> (SELECT account_id FROM transactions WHERE id = ?1)",
         [id],
     )?;
@@ -2248,6 +2260,26 @@ mod tests {
         .unwrap());
         assert_eq!(undo(c, &first).unwrap(), 1);
         assert_eq!(count(c), 0);
+    }
+
+    #[test]
+    fn operation_inclusion_survives_unmerging_import_into_manual_side() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let (from, to, _, batch, transfer) = merged(db.conn(), true);
+        crate::bank_inclusion::set(db.conn_mut(), &transfer, Some(&from), Some(false)).unwrap();
+        crate::bank_inclusion::set(db.conn_mut(), &transfer, Some(&to), Some(true)).unwrap();
+        undo(db.conn(), &batch).unwrap();
+        let remaining = transactions::list(db.conn(), &Default::default()).unwrap();
+        assert_eq!(remaining.total, 1);
+        assert_eq!(remaining.items[0].account_id, from);
+        assert_eq!(remaining.items[0].inclusion_override, Some(false));
+        assert_eq!(
+            transactions::sum_filter(db.conn(), &Default::default())
+                .unwrap()
+                .expense,
+            0
+        );
+        assert_eq!((bal(db.conn(), &from), bal(db.conn(), &to)), (-500_000, 0));
     }
 
     #[test]

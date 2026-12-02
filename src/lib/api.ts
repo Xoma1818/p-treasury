@@ -173,10 +173,18 @@ export interface BankLeg {
   signedAmount: number;
   category: string;
   inAnalytics: boolean | null;
+  inclusionOverride: boolean | null;
+  effectiveIncluded: boolean;
+  isManual: boolean;
+  refundPurchaseDate: string | null;
+  refundPurchaseIncluded: boolean | null;
 }
 
 export interface Txn {
   bankLegs?: BankLeg[];
+  inclusionOverride: boolean | null;
+  toInclusionOverride: boolean | null;
+  effectiveIncluded: boolean;
   id: string;
   type: TxnType;
   date: string;
@@ -1905,6 +1913,7 @@ export interface Sums {
 export interface BankSums extends Sums {
   sourceRows: number;
   countedRows: number;
+  manualRows: number;
 }
 
 /** Результат массового действия (Г2). */
@@ -2125,6 +2134,8 @@ export const api = {
   getTransaction: (id: string) => invoke<Txn>("get_transaction", { id }),
   setTransactionSpendingExcluded: (id: string, excluded: boolean) =>
     invoke<void>("set_transaction_spending_excluded", { id, excluded }),
+  setBankOperationIncluded: (id: string, accountId: string | null, included: boolean | null) =>
+    invoke<void>("set_bank_operation_included", { id, accountId, included }),
   createTransaction: (input: TxnInput, eventId: string | null = null) => invoke<string>("create_transaction", { input, eventId }),
   moveTransaction: (id: string, date: string) => invoke<void>("move_transaction", { id, date }),
   splitExpense: (input: SplitInput, reminder?: ReminderPaymentCreation) =>

@@ -24,10 +24,10 @@ async function checkWithoutTransfers(browser, dir) {
     await amount("txn-flow-expense", expense);
     await amount("txn-flow-net", net);
   };
-  const journalSwitch = "txn-include-own-transfers";
-  const homeSwitch = "home-include-own-transfers";
-  const journalMode = active => browser.$(id(journalSwitch) + `[aria-checked="${active}"]`).waitForExist();
-  const homeMode = active => browser.$(id(homeSwitch) + `[aria-checked="${active}"]`).waitForExist();
+  const journalSwitch = "txn-without-own-transfers";
+  const homeSwitch = "home-without-own-transfers";
+  const journalMode = includeOwn => browser.$(id(journalSwitch) + `[aria-checked="${!includeOwn}"]`).waitForExist();
+  const homeMode = includeOwn => browser.$(id(homeSwitch) + `[aria-checked="${!includeOwn}"]`).waitForExist();
 
   await browser.$('[name="baseCurrency"]').waitForDisplayed({ timeout: 15000 });
   const names = ["Первая карта", "Вторая карта"];

@@ -93,7 +93,7 @@ pub fn last_payday(conn: &Connection, on: NaiveDate) -> Result<Option<NaiveDate>
     let base = currencies::base_currency(conn)?;
     let from = on - Duration::days(PAYDAY_LOOK_BACK);
     let mut stmt = conn.prepare_cached(
-        "SELECT t.date, t.amount, a.currency_code FROM transactions t
+        "SELECT t.date, t.amount, a.currency_code FROM counted_transactions t
            JOIN accounts a ON a.id = t.account_id
           WHERE t.type = 'income' AND t.status = 'cleared' AND t.refund = 0
             AND t.debt_id IS NULL AND t.date >= ?1 AND t.date <= ?2",

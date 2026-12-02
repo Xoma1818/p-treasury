@@ -92,6 +92,24 @@ test("Счета из выписки и банковские итоги на Г�
     await field("txn-bank-without-transfers").click();
     await totals("txn", "600", "175,30", "+424,70");
     await count();
+    const purchase = browser.$('//tr[@data-testid="txn-row"][.//*[@data-testid="txn-bank-note" and contains(., "Продукты")]]');
+    const includePurchase = purchase.$('[data-testid="txn-analytics-toggle"]');
+    const report = () => invoke("period_summary", { from: today, to: today });
+    const budget = () => invoke("get_budget", { month: today.slice(0, 7) });
+    const originalReport = await report();
+    const originalBudget = await budget();
+    assert.equal(await includePurchase.getAttribute("aria-pressed"), "true");
+    await includePurchase.click();
+    await totals("txn", "600", "50", "+550");
+    await count();
+    assert.equal(await includePurchase.getAttribute("aria-pressed"), "false");
+    assert.equal((await report()).expense, originalReport.expense - 12530);
+    assert.equal((await budget()).actualExpense, originalBudget.actualExpense - 12530);
+    assert.deepEqual(await accounts(), imported);
+    await purchase.$('[data-testid="txn-analytics-reset"]').click();
+    await totals("txn", "600", "175,30", "+424,70");
+    assert.deepEqual(await report(), originalReport);
+    assert.deepEqual(await budget(), originalBudget);
     assert.deepEqual(await accounts(), imported);
   } finally {
     await stop(browser);

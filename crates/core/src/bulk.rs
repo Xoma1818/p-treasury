@@ -174,6 +174,9 @@ pub fn set_account(conn: &mut Connection, ids: &[String], account_id: &str) -> R
             "UPDATE transactions SET account_id = ?2, updated_at = ?3 WHERE id = ?1",
             params![r.id, account_id, now],
         )?;
+        // with_whole_receipts добавил все части, включая min(id), на котором
+        // хранится общее правило чека. У остальных частей переносить нечего.
+        crate::bank_inclusion::change_account(&tx, &r.id, &r.account_id, account_id)?;
         res.changed += 1;
     }
     tx.commit()?;
@@ -419,6 +422,63 @@ mod tests {
             .unwrap();
         assert_eq!(left, 1);
         let _ = &f.card;
+    }
+
+    #[test]
+    fn operation_inclusion_survives_bulk_account_move_for_selected_row_and_receipt() {
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let food = cat(c, "Магазины", "expense");
+        let drug = cat(c, "Лекарства", "expense");
+        let input: ReceiptInput = serde_json::from_value(serde_json::json!({
+            "date":"2026-10-06","accountId":f.card,"total":3000,
+            "parts":[{"categoryId":food,"amount":2000},{"categoryId":drug,"amount":1000}]
+        }))
+        .unwrap();
+        let split = receipts::create(c, &input).unwrap();
+        let parts = receipts::get(c, &split).unwrap().parts;
+        let non_anchor = parts.iter().map(|p| &p.id).max().unwrap();
+        let standalone = &f.ids[0];
+        crate::bank_inclusion::set(c, standalone, None, Some(false)).unwrap();
+        crate::bank_inclusion::set(c, non_anchor, None, Some(true)).unwrap();
+        let selected = [standalone.clone(), non_anchor.clone()];
+        let mut journal = Journal::default();
+        let check = |c: &Connection, account: &str| {
+            let single = transactions::get(c, standalone).unwrap();
+            assert_eq!(single.account_id, account);
+            assert_eq!(single.inclusion_override, Some(false));
+            let mut ids = vec![standalone.clone()];
+            for part in &parts {
+                let row = transactions::get(c, &part.id).unwrap();
+                assert_eq!(row.account_id, account);
+                assert_eq!(row.inclusion_override, Some(true));
+                ids.push(part.id.clone());
+            }
+            let filter = transactions::Filter {
+                payment_ids: Some(ids),
+                ..Default::default()
+            };
+            let ordinary = transactions::sum_filter(c, &filter).unwrap();
+            let bank = crate::bank_analytics::sums(c, &filter, true).unwrap();
+            assert_eq!(
+                (
+                    ordinary.count,
+                    ordinary.expense,
+                    bank.manual_rows,
+                    bank.sums.expense
+                ),
+                (3, 3000, 1, 3000)
+            );
+        };
+        let result = journal
+            .record(c, "Счёт", |db| set_account(db, &selected, &f.cash))
+            .unwrap();
+        assert_eq!((result.changed, result.skipped), (3, 0));
+        check(c, &f.cash);
+        journal.undo(c).unwrap();
+        check(c, &f.card);
+        journal.redo(c).unwrap();
+        check(c, &f.cash);
     }
 
     #[test]

@@ -14,9 +14,9 @@ export function TransferTotalsSwitch({ checked, onChange, testId, disabled, busy
   return (
     <button type="button" className="btn small transfer-totals-switch" role="switch" aria-checked={checked}
       disabled={disabled} aria-busy={busy || undefined} aria-disabled={busy || undefined} data-testid={testId}
-      title="Прибавить к итогам переводы между своими счетами. Переводы другим людям и от них учитываются в обоих режимах."
+      title="Убрать из итогов переводы между своими счетами. Переводы другим людям и от них учитываются. Все строки остаются в журнале."
       onClick={() => { if (!busy) onChange(!checked); }}>
-      <span className="switch" aria-hidden="true" /> Свои переводы в итогах
+      <span className="switch" aria-hidden="true" /> Без переводов
     </button>
   );
 }
@@ -59,9 +59,12 @@ export function TransferTotals({ filter, includeOwnTransfers = false, bankWithou
         <div><dt>{turnover ? "Расходы + исходящие переводы" : "Расходы"}</dt><dd data-testid={screen + "-flow-expense"}><BaseMoney amount={expense} currencyCode={baseCurrency} /></dd></div>
         {(screen === "txn" || bank) && <div><dt>Разница</dt><dd data-testid={screen + "-flow-net"}><BaseMoney amount={total} currencyCode={baseCurrency} signed /></dd></div>}
       </dl>
-      {bank && <p className="hint bank-coverage" data-testid={screen + "-bank-coverage"}>{bank.sourceRows
-        ? `В итог вошло строк выписки: ${bank.countedRows} из ${bank.sourceRows}. Учитываем отметку банка и вашу категорию из файла.`
-        : "В этой выборке нет данных банковской аналитики. Для прежних операций повторно загрузите выписку Т-Банка с графой «Учёт в аналитике»."}</p>}
+      {bank && <p className="hint bank-coverage" data-testid={screen + "-bank-coverage"}>
+        {bank.sourceRows > 0 && `Строк выписки в выборке — ${bank.sourceRows}, из них учтено отдельной суммой — ${bank.countedRows}. `}
+        {bank.manualRows > 0 && `Строк вне выписки, учтённых отдельной суммой, — ${bank.manualRows}. `}
+        {!bank.sourceRows && !bank.manualRows && "В этой выборке нет отдельных сумм. "}
+        Учтённый возврат по покупке уменьшает траты на дату покупки. В журнале он виден на дату зачисления.
+      </p>}
       {missingRates.length > 0 && <p className="warn">Итоги неполные. Добавьте курсы для {missingRates.join(", ")}.</p>}
     </div>
   );

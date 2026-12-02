@@ -29,7 +29,18 @@ pub struct DisplayLeg {
     #[serde(flatten)]
     pub leg: BankLeg,
     pub is_transfer: bool,
+    pub inclusion_override: Option<bool>,
+    pub effective_included: bool,
+    pub is_manual: bool,
+    /// День банковской покупки. Сама строка возврата остаётся на дате зачисления.
+    pub refund_purchase_date: Option<String>,
+    pub refund_purchase_included: Option<bool>,
 }
+
+// Ручной возврат без строки выписки явно привязан к покупке в форме возврата.
+// Для банковского импорта подбор покупки сам по себе не подтверждает учёт.
+const INCLUDED: &str = "COALESCE(b.inclusion_override, b.in_analytics,
+    b.is_manual AND t.refund_of IS NOT NULL AND t.import_id IS NULL)";
 
 fn is_transfer(category: &str) -> bool {
     matches!(
@@ -53,7 +64,23 @@ fn read_leg(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<BankLeg>
 pub(crate) const ANCHOR: &str = "CASE WHEN t.split_id IS NULL THEN t.id ELSE
     (SELECT min(part.id) FROM transactions part WHERE part.split_id = t.split_id) END";
 
-fn anchor_id(conn: &Connection, id: &str) -> Result<String> {
+/// У отредактированной покупки счёт в журнале может уже отличаться от счёта
+/// списания в выписке. Если кандидатов несколько, нужна однозначная сторона.
+fn refund_purchases() -> String {
+    format!(
+        "WITH purchases AS (
+        SELECT t.id, b.transaction_id AS anchor,
+               COALESCE(MAX(CASE WHEN b.account_id = t.account_id THEN b.account_id END),
+                        CASE WHEN count(*) = 1 THEN min(b.account_id) END) AS account_id
+        FROM transactions t JOIN bank_analytics_legs b ON b.transaction_id = {ANCHOR}
+        WHERE t.id IN (SELECT refund_of FROM transactions WHERE refund_of IS NOT NULL)
+          AND b.signed_amount < 0
+        GROUP BY t.id, b.transaction_id
+    )"
+    )
+}
+
+pub(crate) fn anchor_id(conn: &Connection, id: &str) -> Result<String> {
     conn.prepare_cached(&format!(
         "SELECT {ANCHOR} FROM transactions t WHERE t.id = ?1 OR t.split_id = ?1 LIMIT 1"
     ))?
@@ -117,7 +144,7 @@ pub(crate) fn move_to(conn: &Connection, from: &str, to: &str) -> Result<()> {
         "UPDATE bank_leg_versions SET transaction_id = ?2 WHERE transaction_id = ?1",
         params![from, anchor],
     )?;
-    Ok(())
+    crate::bank_inclusion::move_to(conn, from, &anchor, None)
 }
 
 pub(crate) fn restore_account_side(conn: &Connection, transfer: &str, side: &str) -> Result<()> {
@@ -126,7 +153,7 @@ pub(crate) fn restore_account_side(conn: &Connection, transfer: &str, side: &str
          AND account_id = (SELECT account_id FROM transactions WHERE id = ?2)",
         params![transfer, side],
     )?;
-    Ok(())
+    crate::bank_inclusion::restore_account_side(conn, transfer, side)
 }
 
 pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
@@ -135,19 +162,34 @@ pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
     }
     let ids: Vec<_> = items.iter().map(|t| &t.id).collect();
     let mut query = conn.prepare(&format!(
-        "SELECT t.id, b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp
-         FROM transactions t JOIN bank_legs b ON b.transaction_id = {ANCHOR}
-         WHERE t.id IN (SELECT value FROM json_each(?1)) ORDER BY b.revision"
+        "{} SELECT t.id, b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
+                b.inclusion_override, {INCLUDED}, b.is_manual, COALESCE(purchase.bank_date, p.date),
+                CASE WHEN p.id IS NOT NULL THEN COALESCE(purchase.inclusion_override, purchase.in_analytics, 0) END
+         FROM transactions t JOIN bank_analytics_legs b ON b.transaction_id = {ANCHOR}
+         LEFT JOIN transactions p ON p.id = t.refund_of
+         LEFT JOIN purchases origin ON origin.id = p.id
+         LEFT JOIN bank_analytics_legs purchase ON purchase.transaction_id = origin.anchor AND purchase.account_id = origin.account_id
+         WHERE t.id IN (SELECT value FROM json_each(?1)) ORDER BY b.revision, b.account_id",
+        refund_purchases()
     ))?;
     let mut by_id: HashMap<String, Vec<DisplayLeg>> = HashMap::new();
     for row in query.query_map([serde_json::json!(ids).to_string()], |r| {
-        Ok((r.get::<_, String>(0)?, read_leg(r, 1)?))
+        let leg = read_leg(r, 1)?;
+        Ok((
+            r.get::<_, String>(0)?,
+            DisplayLeg {
+                is_transfer: is_transfer(&leg.category),
+                leg,
+                inclusion_override: r.get(7)?,
+                effective_included: r.get(8)?,
+                is_manual: r.get(9)?,
+                refund_purchase_date: r.get(10)?,
+                refund_purchase_included: r.get(11)?,
+            },
+        ))
     })? {
         let (id, leg) = row?;
-        by_id.entry(id).or_default().push(DisplayLeg {
-            is_transfer: is_transfer(&leg.category),
-            leg,
-        });
+        by_id.entry(id).or_default().push(leg);
     }
     for item in items {
         item.bank_legs = Some(by_id.remove(&item.id).unwrap_or_default());
@@ -162,6 +204,24 @@ pub struct BankSums {
     pub sums: Sums,
     pub source_rows: usize,
     pub counted_rows: usize,
+    pub manual_rows: usize,
+}
+
+/// Привязка идёт от возврата к исходному списанию независимо от фильтров
+/// журнала. Остаток возвращён в валюте покупки, до пересчёта по её курсу.
+fn purchase_refunds(conn: &Connection) -> Result<HashMap<(String, String), i64>> {
+    let mut query = conn.prepare_cached(&format!(
+        "{} SELECT p.anchor, p.account_id, SUM(b.signed_amount)
+         FROM transactions t JOIN purchases p ON p.id = t.refund_of
+         JOIN bank_analytics_legs b ON b.transaction_id = t.id
+         JOIN accounts credited ON credited.id = b.account_id
+         JOIN accounts debited ON debited.id = p.account_id AND debited.currency_code = credited.currency_code
+         WHERE t.refund_of IS NOT NULL AND t.status = 'cleared' AND b.signed_amount > 0 AND {INCLUDED}
+         GROUP BY p.anchor, p.account_id",
+        refund_purchases()
+    ))?;
+    let rows = query.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Result<BankSums> {
@@ -190,6 +250,7 @@ pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Resu
         },
         source_rows: 0,
         counted_rows: 0,
+        manual_rows: 0,
     };
     let mut scope = String::new();
     for (clause, value) in [
@@ -202,23 +263,39 @@ pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Resu
             scope.push_str(&format!(" AND {clause} ?{}", args.len()));
         }
     }
+    let refunds = purchase_refunds(conn)?;
     let mut query = conn.prepare(&format!(
-        "SELECT b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp, a.currency_code
-         FROM bank_legs b JOIN accounts a ON a.id = b.account_id
+        "SELECT b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
+                a.currency_code, b.transaction_id, {INCLUDED}, b.is_manual, t.refund_of IS NOT NULL
+         FROM bank_analytics_legs b JOIN transactions t ON t.id = b.transaction_id
+         JOIN accounts a ON a.id = b.account_id
          WHERE b.transaction_id IN (SELECT {ANCHOR} {matched}) {scope}"
     ))?;
     let rows = query.query_map(params_from_iter(&args), |r| {
-        Ok((read_leg(r, 0)?, r.get::<_, String>(6)?))
+        Ok((
+            read_leg(r, 0)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, bool>(8)?,
+            r.get::<_, bool>(9)?,
+            r.get::<_, bool>(10)?,
+        ))
     })?;
     for row in rows {
-        let (leg, currency) = row?;
-        out.source_rows += 1;
-        if leg.in_analytics != Some(true) || (!include_transfers && is_transfer(&leg.category)) {
+        let (leg, currency, id, included, manual, refund) = row?;
+        out.source_rows += usize::from(!manual);
+        if !included || refund || (!include_transfers && is_transfer(&leg.category)) {
             continue;
+        }
+        let mut signed_amount = leg.signed_amount;
+        if signed_amount < 0 {
+            if let Some(returned) = refunds.get(&(id, leg.account_id)) {
+                signed_amount = (signed_amount + returned).min(0);
+            }
         }
         let Some(amount) = currencies::convert(
             conn,
-            leg.signed_amount,
+            signed_amount,
             &currency,
             &out.sums.base_currency,
             &leg.date,
@@ -229,7 +306,8 @@ pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Resu
             }
             continue;
         };
-        out.counted_rows += 1;
+        out.counted_rows += usize::from(!manual);
+        out.manual_rows += usize::from(manual);
         if amount < 0 {
             out.sums.expense = out
                 .sums
@@ -307,6 +385,149 @@ mod tests {
             in_analytics: flag,
             source_stamp: None,
         }
+    }
+
+    #[test]
+    fn confirmed_refunds_reduce_selected_purchase_at_purchase_rate_and_keep_credit_dates() {
+        use crate::refunds::{self, RefundInput};
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        categories::seed_defaults(c).unwrap();
+        let a = accounts::create(c, &input("Учебная карта", "debit", "USD", 0)).unwrap();
+        let b = accounts::create(c, &input("Учебный резерв", "savings", "USD", 0)).unwrap();
+        batch(c, "statement");
+        let purchase = add(c, &a, None, "expense", 4200);
+        save_leg(
+            c,
+            &purchase,
+            &BankLeg {
+                date: "2026-12-02".into(),
+                ..leg(&a, -4200, "Учебная покупка", Some(true))
+            },
+            "statement",
+        )
+        .unwrap();
+        let refund = |amount| {
+            refunds::create(
+                c,
+                &RefundInput {
+                    of: purchase.clone(),
+                    date: "2026-12-10".into(),
+                    account_id: Some(b.clone()),
+                    amount,
+                    in_purchase_month: false,
+                    note: None,
+                },
+            )
+            .unwrap()
+        };
+        let confirmed = refund(300);
+        let uncertain = refund(200);
+        let manual = refund(100);
+        for (id, amount, included) in [(&confirmed, 300, true), (&uncertain, 200, false)] {
+            let credit = BankLeg {
+                date: "2026-12-10".into(),
+                ..leg(&b, amount, "Возвраты", Some(included))
+            };
+            save_leg(c, id, &credit, "statement").unwrap();
+        }
+        currencies::set_rate(c, "2026-12-02", "USD", "RUB", "80").unwrap();
+        currencies::set_rate(c, "2026-12-10", "USD", "RUB", "90").unwrap();
+        let day = |d: &str| Filter {
+            bank_mode: true,
+            date_from: Some(d.into()),
+            date_to: Some(d.into()),
+            ..Default::default()
+        };
+        let buy_day = day("2026-12-02");
+        let credit_day = day("2026-12-10");
+        let totals = |f: &Filter, transfers| {
+            let result = sums(c, f, transfers).unwrap().sums;
+            (result.income, result.expense)
+        };
+        for transfers in [false, true] {
+            assert_eq!(totals(&buy_day, transfers), (0, 3800 * 80));
+            assert_eq!(totals(&credit_day, transfers), (0, 0));
+        }
+        let rows = transactions::list(c, &credit_day).unwrap().items;
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert_eq!(row.date, "2026-12-10");
+            let leg = &row.bank_legs.as_ref().unwrap()[0];
+            assert_eq!(leg.refund_purchase_date.as_deref(), Some("2026-12-02"));
+            assert_eq!(leg.refund_purchase_included, Some(true));
+            assert_eq!(leg.effective_included, row.id != uncertain);
+            assert_eq!(leg.is_manual, row.id == manual);
+        }
+        let selected = |id: &str| Filter {
+            payment_ids: Some(vec![id.into()]),
+            ..Default::default()
+        };
+        assert_eq!(totals(&selected(&purchase), true), (0, 3800 * 80));
+        assert_eq!(totals(&selected(&confirmed), true), (0, 0));
+        let account = |id: &str| Filter {
+            account_id: Some(id.into()),
+            ..Default::default()
+        };
+        assert_eq!(totals(&account(&a), true), (0, 3800));
+        assert_eq!(totals(&account(&b), true), (0, 0));
+        c.execute(
+            "INSERT INTO operation_inclusion(transaction_id,account_id,included) VALUES (?1,?2,1)",
+            params![uncertain, b],
+        )
+        .unwrap();
+        assert_eq!(totals(&buy_day, true), (0, 3600 * 80));
+        c.execute(
+            "INSERT INTO operation_inclusion(transaction_id,account_id,included) VALUES (?1,?2,0)",
+            params![purchase, a],
+        )
+        .unwrap();
+        assert_eq!(totals(&Filter::default(), true), (0, 0));
+        let excluded = transactions::list(c, &credit_day).unwrap();
+        assert!(excluded
+            .items
+            .iter()
+            .all(|t| t.bank_legs.as_ref().unwrap()[0].refund_purchase_included == Some(false)));
+        assert_eq!(accounts::balance(c, &a, None).unwrap(), -4200);
+        assert_eq!(accounts::balance(c, &b, Some("2026-12-01")).unwrap(), 0);
+        assert_eq!(accounts::balance(c, &b, Some("2026-12-10")).unwrap(), 600);
+        // После правки счёта в журнале оригинальное списание остаётся на стороне выписки.
+        let category = transactions::get(c, &purchase).unwrap().category_id;
+        transactions::update(
+            c,
+            &purchase,
+            &TxnInput {
+                kind: "expense".into(),
+                date: "2026-12-01".into(),
+                account_id: b.clone(),
+                amount: 4200,
+                category_id: category,
+                payee: None,
+                note: None,
+                to_account_id: None,
+                to_amount: None,
+            },
+        )
+        .unwrap();
+        c.execute(
+            "DELETE FROM operation_inclusion WHERE transaction_id=?1",
+            [&purchase],
+        )
+        .unwrap();
+        assert_eq!(totals(&account(&a), true), (0, 3600));
+        assert_eq!(totals(&account(&b), true), (0, 0));
+
+        // После удаления покупки исходная связь очищается. Выписка учитывает
+        // оставшиеся зачисления с их банковской отметкой или ручным выбором.
+        transactions::delete(c, &purchase).unwrap();
+        assert_eq!(totals(&credit_day, true), (500 * 90, 0));
+        assert_eq!(totals(&buy_day, true), (0, 0));
+        let rows = transactions::list(c, &credit_day).unwrap().items;
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.refund && r.refund_of.is_none()));
+        assert_eq!(accounts::balance(c, &b, None).unwrap(), 600);
+        let normal = transactions::sum_ids(c, &[confirmed, uncertain, manual]).unwrap();
+        assert_eq!((normal.income, normal.expense), (0, -600 * 90));
     }
 
     #[test]
@@ -524,6 +745,32 @@ mod tests {
             assert_eq!(sums(c, &chosen, false).unwrap().sums.expense, 250);
         }
         assert_eq!(accounts::balance(c, &a, None).unwrap(), -300);
+        // Корректировки каждой части относятся к одной банковской покупке.
+        // После правки чека в журнале фактическое списание банка всё ещё 250.
+        for (i, part) in transactions::list(c, &filter)
+            .unwrap()
+            .items
+            .iter()
+            .enumerate()
+        {
+            crate::refunds::create(
+                c,
+                &crate::refunds::RefundInput {
+                    of: part.id.clone(),
+                    date: "2026-12-10".into(),
+                    account_id: None,
+                    amount: part.amount,
+                    in_purchase_month: false,
+                    note: None,
+                },
+            )
+            .unwrap();
+            let result = sums(c, &filter, true).unwrap().sums;
+            assert_eq!(
+                (result.income, result.expense),
+                (0, if i == 0 { 100 } else { 0 })
+            );
+        }
     }
 
     #[test]

@@ -172,7 +172,7 @@ pub fn list(conn: &Connection, today: &str) -> Result<Vec<Event>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut spent = conn.prepare(
-        "SELECT t.amount, a.currency_code, t.date, t.id IN (SELECT id FROM spending_excluded_transactions)
+        "SELECT t.amount, a.currency_code, t.date, t.id IN (SELECT id FROM analytics_excluded_transactions)
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.event_id = ?1 AND t.type = 'expense' AND t.status = 'cleared'",
