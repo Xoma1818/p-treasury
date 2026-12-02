@@ -1246,7 +1246,7 @@ pub(crate) fn parse_with_transfers(
                         .unwrap_or_else(|| {
                             // Запомненный общий счёт не является выбором брокерского счёта или копилки.
                             if self_id.is_some() || groups[i] == Some("own") {
-                                remembered_side.as_deref().and_then(by_id).or(self_acc)
+                                remembered_side.as_deref().map(by_id).unwrap_or(self_acc)
                             } else {
                                 None
                             }
@@ -2987,7 +2987,7 @@ mod tests {
         csv_import::import_with(db.conn_mut(), &path, false, Some(&card), Some(&savings)).unwrap();
         write_transfer_statement(&path, "*1111", &["-500,00", "-500,00"]);
         let p = csv_import::preview(db.conn(), &path, Some(&card)).unwrap();
-        let choices = [(p.rows[0].line, savings), (p.rows[1].line, other)].into();
+        let choices = [(p.rows[0].line, savings), (p.rows[1].line, other.clone())].into();
         let p = csv_import::preview_with_transfers(db.conn(), &path, Some(&card), None, &choices)
             .unwrap();
         assert_eq!((p.valid, p.duplicates), (1, 1));
@@ -3009,6 +3009,16 @@ mod tests {
         assert_eq!(
             (repeat.valid, repeat.duplicates, repeat.to_transfers),
             (0, 2, 0)
+        );
+        accounts::set_archived(db.conn(), &other, true).unwrap();
+        let repeat = csv_import::preview(db.conn(), &path, Some(&card)).unwrap();
+        assert_eq!(
+            (
+                repeat.valid,
+                repeat.duplicates,
+                repeat.needs_transfer_choice
+            ),
+            (0, 2, false)
         );
     }
 
