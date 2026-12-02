@@ -1116,18 +1116,28 @@ fn save_reviewed_rows(
     let mut unpaired_own = Vec::new();
     let mut back = Vec::new();
     let mut converts = Vec::new();
+    let mut matched_transfer_sides = Vec::new();
     let mut legs_by_line = BTreeMap::new();
     let mut statement_ids = Vec::new();
-    for (i, p) in parsed.into_iter().enumerate() {
+    for (i, mut p) in parsed.into_iter().enumerate() {
         if !p.bank_legs.is_empty() {
             legs_by_line.insert(p.row.line, p.bank_legs);
             if let Some((_, id)) = p.repeat_source {
+                // Точное совпадение с уже записанным вручную переводом впервые
+                // получает исходные описания строк на обеих известных сторонах.
+                if p.row.kind == "Перевод" && !p.transfer_sides.is_empty() {
+                    matched_transfer_sides.push((
+                        p.row.line,
+                        id.clone(),
+                        std::mem::take(&mut p.transfer_sides),
+                    ));
+                }
                 statement_ids.push((p.row.line, id));
             }
         }
         let Some(input) = p.input else { continue };
         if let Some(c) = p.convert {
-            converts.push((p.row.line, c, input));
+            converts.push((p.row.line, c, input, p.transfer_sides));
             continue;
         }
         match refunds.iter().find(|r| r.index == i) {
@@ -1163,6 +1173,18 @@ fn save_reviewed_rows(
             }),
         },
     )?;
+    for (line, id, sides) in matched_transfer_sides {
+        if let Some(leg) = legs_by_line.get(&line).and_then(|legs| legs.first()) {
+            import_log::save_transfer_sides(
+                conn,
+                &saved.import_id,
+                &id,
+                &leg.date,
+                leg.signed_amount.abs(),
+                &sides,
+            )?;
+        }
+    }
     statement_ids.append(&mut saved.statement_ids);
     let refund_count = back.len();
     for (line, t, refund, raw) in back {
@@ -1209,9 +1231,12 @@ fn save_reviewed_rows(
         )?;
     }
     // Свежая выписка: записанная расходом или доходом строка — перевод своих денег.
-    for (line, (id, absorb), t) in converts {
+    for (line, (id, absorb), t, sides) in converts {
+        let date = t.date.clone();
+        let amount = t.amount;
         import_log::convert_to_transfer(conn, &saved.import_id, &id, t, absorb.as_deref())
             .map_err(|e| Error::Validation(format!("строка {line}: {e}")))?;
+        import_log::save_transfer_sides(conn, &saved.import_id, &id, &date, amount, &sides)?;
         statement_ids.push((line, id));
         saved.converted += 1;
     }

@@ -649,7 +649,11 @@ fn transfer_category(category: &str) -> bool {
 /// У 0.47 есть только день операции. Новые выписки позволяют различить
 /// одинаковые оплаты в разное время, даже при выгрузке части дня.
 #[derive(Default)]
-struct StatementTimes(HashMap<String, HashMap<String, String>>);
+struct StatementTimes {
+    stamps: HashMap<String, HashMap<String, String>>,
+    /// У ручного перевода исходного описания банка до первого сопоставления нет.
+    transfer_payees: HashMap<String, HashMap<String, String>>,
+}
 
 impl StatementTimes {
     fn load(conn: &Connection, ops: &[Op]) -> Result<Self> {
@@ -661,14 +665,45 @@ impl StatementTimes {
                  UNION ALL SELECT account_id,id,source_stamp FROM import_deleted WHERE source_stamp IS NOT NULL")?;
             for one in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
                 let (account, source, stamp) = one?;
-                index.0.entry(account).or_default().insert(source, stamp);
+                index
+                    .stamps
+                    .entry(account)
+                    .or_default()
+                    .insert(source, stamp);
             }
+        }
+        let mut names = conn.prepare(
+            "SELECT k.transaction_id,k.account_id,k.bank_payee FROM import_keys k
+             JOIN transactions t ON t.id=k.transaction_id AND t.type='transfer'
+             WHERE k.kind IN ('income','expense')
+             UNION ALL SELECT id,account_id,bank_payee FROM import_deleted
+               WHERE kind='transfer' AND bank_payee<>''
+             UNION ALL SELECT l.transaction_id,l.account_id,l.bank_payee FROM import_links l
+             JOIN transactions t ON t.id=l.transaction_id AND t.type='transfer'",
+        )?;
+        for row in names.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))? {
+            let (id, account, name) = row?;
+            let raw = name
+                .strip_prefix(crate::import_log::RAW_LINK_PREFIX)
+                .unwrap_or(&name);
+            index
+                .transfer_payees
+                .entry(id)
+                .or_default()
+                .insert(account, raw.into());
         }
         Ok(index)
     }
 
+    fn transfer_payee(&self, id: &str, account: &str) -> Option<&str> {
+        self.transfer_payees
+            .get(id)?
+            .get(account)
+            .map(String::as_str)
+    }
+
     fn rank(&self, account: &str, id: &str, stamp: Option<&str>) -> Option<u8> {
-        match stamp.zip(self.0.get(account).and_then(|ids| ids.get(id))) {
+        match stamp.zip(self.stamps.get(account).and_then(|ids| ids.get(id))) {
             Some((wanted, known)) => (wanted == known).then_some(0),
             None => Some(1),
         }
@@ -685,13 +720,19 @@ fn transfer_repeat(
     plain: &TxnInput,
     raw: &str,
     known: &StatementTimes,
-    stamps: &[(&str, Option<&str>)],
+    stamps: &[(&str, Option<&str>, &str)],
     seen: &mut HashSet<RepeatSource>,
 ) -> Result<Option<RepeatSource>> {
     let to = t.to_account_id.as_deref().unwrap_or("");
     // Для зачисления из другой выписки to_parsed уже определил исходящий счёт.
     let rank = |id: &str| {
-        stamps.iter().try_fold(0, |rank, (account, stamp)| {
+        stamps.iter().try_fold(0, |rank, (account, stamp, payee)| {
+            if known
+                .transfer_payee(id, account)
+                .is_some_and(|raw| raw != *payee)
+            {
+                return None;
+            }
             known.rank(account, id, *stamp).map(|side| rank + side)
         })
     };
@@ -1090,6 +1131,7 @@ fn known_transfer_sides(
     ops: &[Op],
     accounts: &[Option<&Account>],
     amounts: &[Option<i64>],
+    times: &StatementTimes,
     overrides: &crate::csv_import::TransferOverrides,
     own: impl Fn(usize) -> bool,
 ) -> Result<HashMap<usize, (String, String)>> {
@@ -1124,10 +1166,10 @@ fn known_transfer_sides(
         let Some(sides) = by_stamp.get_mut(&key) else {
             continue;
         };
-        if let Some(pos) = sides
-            .iter()
-            .rposition(|(_, other)| overrides.get(&op.line).is_none_or(|id| id == other))
-        {
+        if let Some(pos) = sides.iter().rposition(|(id, other)| {
+            times.transfer_payee(id, &account.id) == Some(op.payee.as_str())
+                && overrides.get(&op.line).is_none_or(|id| id == other)
+        }) {
             found.insert(i, sides.swap_remove(pos));
         }
     }
@@ -1242,9 +1284,8 @@ pub(crate) fn parse_with_transfers(
                 .filter(|amount| *amount > 0)
         })
         .collect();
-    let known = known_transfer_sides(conn, ops, &accs, &amounts, overrides, |i| {
-        own(i) && groups[i] != Some("externalOwn")
-    })?;
+    let times = StatementTimes::load(conn, ops)?;
+    let known = known_transfer_sides(conn, ops, &accs, &amounts, &times, overrides, own)?;
     // При повторном импорте личный выбор «Доход / расход» у известной строки
     // остаётся в силе, в том числе если новая выписка содержит встречную сторону.
     let mut keep_separate = HashSet::new();
@@ -1319,7 +1360,6 @@ pub(crate) fn parse_with_transfers(
         planned_accounts: discovery.planned,
         ..Default::default()
     };
-    let times = StatementTimes::load(conn, ops)?;
     let mut transfer_seen = HashSet::new();
     let mut previous_seen = HashMap::new();
     let mut previous = conn.prepare_cached(
@@ -1587,6 +1627,7 @@ pub(crate) fn parse_with_transfers(
                                 (
                                     accs[side].expect("validated account").id.as_str(),
                                     ops[side].source_stamp.as_deref(),
+                                    ops[side].payee.as_str(),
                                 )
                             })
                             .collect();
@@ -1718,7 +1759,7 @@ pub(crate) fn parse_with_transfers(
             }
         }
         let mut transfer_sides = Vec::new();
-        if input.as_ref().is_some_and(|input| input.kind == "transfer") {
+        if transfer.is_some() && (input.is_some() || row.duplicate) {
             for side in std::iter::once(i).chain(pair.get(&i).copied()) {
                 transfer_sides.push(crate::import_log::BankSide {
                     account_id: accs[side].expect("validated transfer account").id.clone(),
@@ -3381,7 +3422,7 @@ mod tests {
     }
 
     #[test]
-    fn external_self_payment_does_not_repeat_an_internal_pair_in_the_same_second() {
+    fn same_second_transfers_require_the_original_statement_description() {
         use crate::csv_import;
         let mut db = Storage::open_in_memory().unwrap();
         crate::categories::seed_defaults(db.conn()).unwrap();
@@ -3407,28 +3448,63 @@ mod tests {
                 .added,
             1
         );
-        std::fs::write(
-            &path,
-            format!("{header}{}", row("Карта А", "-100", "Себе в другой банк")),
-        )
-        .unwrap();
-        let p = csv_import::preview(db.conn(), &path, None).unwrap();
-        assert_eq!(
-            (p.valid, p.duplicates, p.rows[0].unpaired_own_transfer),
-            (1, 0, true)
+        let b = accounts::list(db.conn(), false)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Карта Б")
+            .unwrap();
+        remember_self(db.conn(), Bank::Tbank, Some(&b.id)).unwrap();
+        let names = [
+            "Себе в другой банк",
+            "Пополнение брокерского счёта",
+            "Инвесткопилка",
+            "Перевод между своими картами",
+        ];
+        for name in names {
+            std::fs::write(&path, format!("{header}{}", row("Карта А", "-100", name))).unwrap();
+            let p = csv_import::preview(db.conn(), &path, None).unwrap();
+            assert_eq!(
+                (p.valid, p.duplicates, p.rows[0].unpaired_own_transfer),
+                (1, 0, true),
+                "{name}"
+            );
+            assert_eq!(
+                csv_import::import(db.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                1
+            );
+            assert_eq!(
+                csv_import::import(db.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                0
+            );
+        }
+        // Новая полная пара по тем же двум счетам также сохраняет обе свои стороны.
+        let pair = format!(
+            "{header}{}{}",
+            row("Карта А", "-100", "Перевод между своими счетами"),
+            row("Карта Б", "100", "Перевод между своими счетами")
         );
+        std::fs::write(&path, pair).unwrap();
         assert_eq!(
             csv_import::import(db.conn_mut(), &path, false, None)
                 .unwrap()
                 .added,
             1
         );
-        assert_eq!(
-            csv_import::import(db.conn_mut(), &path, false, None)
-                .unwrap()
-                .added,
-            0
-        );
+        for name in ["Перевод между своими счетами", "Между своими счетами"]
+        {
+            for (account, amount) in [("Карта А", "-100"), ("Карта Б", "100")] {
+                std::fs::write(&path, format!("{header}{}", row(account, amount, name))).unwrap();
+                let p = csv_import::preview(db.conn(), &path, None).unwrap();
+                assert_eq!(
+                    (p.valid, p.duplicates, p.rows[0].kind.as_str()),
+                    (0, 1, "Перевод")
+                );
+            }
+        }
         let accounts = accounts::list(db.conn(), false).unwrap();
         assert_eq!(
             accounts
@@ -3436,7 +3512,7 @@ mod tests {
                 .find(|a| a.name == "Карта А")
                 .unwrap()
                 .balance,
-            -20_000
+            -60_000
         );
     }
 

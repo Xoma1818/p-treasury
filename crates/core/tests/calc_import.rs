@@ -836,10 +836,26 @@ fn own_transfer_from_two_statements_is_not_expense() {
     assert_eq!(import(&mut b, &out).added, 0);
     assert_eq!(import(&mut b, &inc).added, 0);
     assert_eq!(count(b.db.conn()), 1);
-    // Отмена одной выписки: перевод распадается, вторая сторона возвращается доходом.
+    // После отмены списания остаётся известное зачисление на свой счёт.
     budget_core::import_log::undo(b.db.conn(), &a.import_id).unwrap();
     let s = reports::period_summary(b.db.conn(), "2026-10-01", "2026-10-31").unwrap();
-    assert_eq!((s.income, s.expense), (500_000, 0));
+    assert_eq!((s.income, s.expense), (0, 0));
+    let remaining = budget_core::transactions::list(b.db.conn(), &Default::default()).unwrap();
+    assert_eq!(remaining.total, 1);
+    let credit = &remaining.items[0];
+    assert!(credit.unpaired_own_transfer);
+    assert_eq!(
+        (&credit.account_id, credit.kind.as_str(), credit.amount),
+        (&b.other, "income", 500_000)
+    );
+    assert_eq!(
+        budget_core::accounts::balance(b.db.conn(), &b.card, None).unwrap(),
+        10_000_000
+    );
+    assert_eq!(
+        budget_core::accounts::balance(b.db.conn(), &b.other, None).unwrap(),
+        5_500_000
+    );
     budget_core::import_log::undo(b.db.conn(), &z.import_id).unwrap();
     assert_eq!(snapshot(b.db.conn()), before);
 }

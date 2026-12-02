@@ -440,6 +440,26 @@ pub(crate) struct BankSide {
     pub(crate) payee: String,
 }
 
+pub(crate) fn save_transfer_sides(
+    conn: &Connection,
+    import_id: &str,
+    id: &str,
+    date: &str,
+    amount: i64,
+    sides: &[BankSide],
+) -> Result<()> {
+    for side in sides {
+        conn.execute(
+            "INSERT INTO import_links
+                (transaction_id, account_id, import_id, kind, bank_date, bank_amount, bank_payee, auto)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+             ON CONFLICT(transaction_id,account_id) DO NOTHING",
+            params![id, side.account_id, import_id, side.kind, date, amount, side.payee],
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) struct BankReview<'a> {
     pub(crate) lines: &'a [usize],
     pub(crate) decisions: &'a BankImportDecisions,
@@ -601,13 +621,8 @@ pub(crate) fn save_entries(
             params![id, t.account_id, t.kind, t.date, t.amount, raw],
         )?;
         out.added += 1;
-        for side in transfer_sides.get(i).into_iter().flatten() {
-            conn.execute(
-                "INSERT INTO import_links
-                   (transaction_id, account_id, import_id, kind, bank_date, bank_amount, bank_payee, auto)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-                params![id, side.account_id, import_id, side.kind, t.date, t.amount, side.payee],
-            )?;
+        if let Some(sides) = transfer_sides.get(i) {
+            save_transfer_sides(conn, &import_id, &id, &t.date, t.amount, sides)?;
         }
         if let Some(Some(key)) = purchase_keys.get(i) {
             conn.execute(
