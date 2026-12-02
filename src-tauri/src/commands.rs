@@ -586,9 +586,11 @@ pub fn set_category_spending_excluded(
     id: String,
     excluded: bool,
 ) -> CmdResult<()> {
-    with_undo(&state, "Учёт категории в расходах", |c| {
-        categories::set_spending_excluded(c, &id, excluded)
-    })
+    with_undo(
+        &state,
+        "Учёт категории в расходах",
+        |c| categories::set_spending_excluded(c, &id, excluded),
+    )
 }
 
 #[tauri::command(async)]

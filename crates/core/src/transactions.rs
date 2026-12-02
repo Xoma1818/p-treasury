@@ -991,12 +991,15 @@ pub struct Sums {
     pub missing_rates: Vec<String>,
 }
 
+type SumRow = (String, String, i64, String);
+
 fn add_rows(
     conn: &Connection,
     out: &mut Sums,
-    rows: impl IntoIterator<Item = (String, String, i64, String)>,
+    rows: impl IntoIterator<Item = rusqlite::Result<SumRow>>,
 ) -> Result<()> {
-    for (kind, date, amount, cur) in rows {
+    for row in rows {
+        let (kind, date, amount, cur) = row?;
         out.count += 1;
         if !matches!(kind.as_str(), "expense" | "income") {
             continue;
@@ -1012,7 +1015,7 @@ fn add_rows(
     Ok(())
 }
 
-fn sum_row(r: &rusqlite::Row) -> rusqlite::Result<(String, String, i64, String)> {
+fn sum_row(r: &rusqlite::Row) -> rusqlite::Result<SumRow> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
 }
 
@@ -1022,23 +1025,17 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
         base_currency: crate::currencies::base_currency(conn)?,
         ..Default::default()
     };
-    let mut unique: Vec<&String> = ids.iter().collect();
-    unique.sort();
-    unique.dedup();
-    for chunk in unique.chunks(500) {
-        let marks = vec!["?"; chunk.len()].join(", ");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT CASE WHEN t.id IN (SELECT id FROM spending_excluded_transactions) THEN 'excluded'
-                         WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
-                    CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
-             FROM transactions t
-             JOIN accounts a ON a.id = t.account_id WHERE t.id IN ({marks})"
-        ))?;
-        let rows = stmt
-            .query_map(params_from_iter(chunk.iter()), sum_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        add_rows(conn, &mut out, rows)?;
-    }
+    // Один параметр для любого размера выделения. IN не удваивает повторы;
+    // набор исключений строится один раз для всего запроса.
+    let selection = serde_json::to_string(ids).expect("массив строк");
+    let mut stmt = conn.prepare(
+        "SELECT CASE WHEN t.id IN (SELECT id FROM spending_excluded_transactions) THEN 'excluded'
+                     WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
+                CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.id IN (SELECT value FROM json_each(?1))",
+    )?;
+    add_rows(conn, &mut out, stmt.query_map([selection], sum_row)?)?;
     Ok(out)
 }
 
@@ -1077,12 +1074,10 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
                AND (?{to} IS NULL OR p.date <= ?{to})"
         ))?;
         let mut count = 0;
-        let rows = stmt
-            .query_map(params_from_iter(args.iter()), |r| {
-                count = r.get(4)?;
-                sum_row(r)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            count = r.get(4)?;
+            sum_row(r)
+        })?;
         add_rows(conn, &mut out, rows)?;
         out.count = count;
         return Ok(out);
@@ -1095,9 +1090,7 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
          JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
          LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}"
     ))?;
-    let rows = stmt
-        .query_map(params_from_iter(args.iter()), sum_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = stmt.query_map(params_from_iter(args.iter()), sum_row)?;
     add_rows(conn, &mut out, rows)?;
     Ok(out)
 }
@@ -2151,7 +2144,18 @@ mod tests {
         )
         .unwrap();
         let t = create(c, &transfer(&f.card, &f.cash, 100_000, None)).unwrap();
-        let s = sum_ids(c, &[a.clone(), b.clone(), d.clone(), t, a.clone()]).unwrap();
+        let s = sum_ids(
+            c,
+            &[
+                a.clone(),
+                b.clone(),
+                d.clone(),
+                t,
+                a.clone(),
+                "unknown".into(),
+            ],
+        )
+        .unwrap();
         assert_eq!(
             (s.count, s.expense, s.income, s.total),
             (4, 1_000_000 + 900_000, 500_000, 500_000 - 1_900_000)

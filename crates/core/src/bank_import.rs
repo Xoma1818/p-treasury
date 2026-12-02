@@ -1044,7 +1044,7 @@ pub(crate) fn to_parsed(
                     });
                     let in_db = || match &cat {
                         Cat::Found(id, ..) => {
-                            crate::csv_import::purchase_for(conn, id, &as_purchase, None)
+                            crate::csv_import::purchase_for(conn, id, &as_purchase, None, None)
                                 .map(|p| p.is_some())
                                 .unwrap_or(false)
                         }
@@ -1190,7 +1190,11 @@ pub(crate) fn to_parsed(
                     .push((out.len(), crate::csv_import::NewCategory::top(kind, &name)));
             }
             if refund {
-                extra.refunds.push((out.len(), None));
+                extra.refunds.push(crate::csv_import::RefundRow {
+                    index: out.len(),
+                    budget_date: None,
+                    excluded: None,
+                });
             }
         }
         out.push(Parsed {
@@ -1362,7 +1366,7 @@ fn mark_repeats(
         }
     }
     extra.categories.retain(|(i, _)| parsed[*i].input.is_some());
-    extra.refunds.retain(|(i, _)| parsed[*i].input.is_some());
+    extra.refunds.retain(|r| parsed[r.index].input.is_some());
     Ok(())
 }
 
