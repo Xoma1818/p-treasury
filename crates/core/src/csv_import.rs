@@ -30,6 +30,8 @@ pub enum BankImportDecision {
 }
 
 pub type BankImportDecisions = BTreeMap<usize, BankImportDecision>;
+/// Выбор в пределах конкретной выписки: строка → второй счёт; пустая строка → доход или расход.
+pub type TransferOverrides = BTreeMap<usize, String>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +60,8 @@ pub struct Row {
     /// Строка уже загружена расходом или доходом, а это перевод своих денег:
     /// загрузка сделает ту запись переводом (заметки и теги остаются).
     pub to_transfer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_group: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +101,7 @@ pub(crate) enum ImportedExclusion {
 }
 
 pub(crate) struct Parsed {
+    pub(crate) transfer_sides: Vec<import_log::BankSide>,
     pub(crate) row: Row,
     pub(crate) input: Option<TxnInput>,
     pub(crate) spending_exclusion: Option<ImportedExclusion>,
@@ -566,6 +571,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             error: None,
             duplicate: false,
             to_transfer: false,
+            transfer_group: None,
             linked_to: None,
             category_source: None,
             source_note: None,
@@ -843,6 +849,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             other => other,
         };
         out.push(Parsed {
+            transfer_sides: Vec::new(),
             row,
             input,
             spending_exclusion,
@@ -1089,6 +1096,7 @@ fn save_reviewed_rows(
     let mut lines = Vec::new();
     let mut exclusions = Vec::new();
     let mut purchase_keys = Vec::new();
+    let mut transfer_sides = Vec::new();
     let mut back = Vec::new();
     let mut converts = Vec::new();
     for (i, p) in parsed.into_iter().enumerate() {
@@ -1102,6 +1110,7 @@ fn save_reviewed_rows(
             None => {
                 plain.0.push(input);
                 plain.1.push(p.raw_payee);
+                transfer_sides.push(p.transfer_sides);
                 exclusions.push(p.spending_exclusion);
                 purchase_keys.push(p.purchase_key);
                 lines.push(p.row.line);
@@ -1116,6 +1125,7 @@ fn save_reviewed_rows(
         import_log::ImportEntries {
             inputs: &plain.0,
             raws: &plain.1,
+            transfer_sides: &transfer_sides,
             exclusions: &exclusions,
             purchase_keys: &purchase_keys,
             skipped,
@@ -1183,13 +1193,18 @@ fn parse_any(
     path: &Path,
     account_id: Option<&str>,
     self_id: Option<&str>,
+    overrides: &TransferOverrides,
 ) -> Result<Parsed3> {
     if let Some((bank, ops)) = bank_import::read(path)? {
         if ops.is_empty() {
             return invalid("в выписке нет проведённых операций");
         }
-        let (parsed, extra) = bank_import::to_parsed(conn, bank, &ops, account_id, self_id)?;
+        let (parsed, extra) =
+            bank_import::parse_with_transfers(conn, bank, &ops, account_id, self_id, overrides)?;
         return Ok((parsed, extra, Some((bank, ops))));
+    }
+    if !overrides.is_empty() {
+        return invalid("выбор своих переводов относится к банковской выписке");
     }
     let is_csv = path
         .extension()
@@ -1215,9 +1230,19 @@ pub fn preview_with(
     account_id: Option<&str>,
     self_id: Option<&str>,
 ) -> Result<Preview> {
+    preview_with_transfers(conn, path, account_id, self_id, &BTreeMap::new())
+}
+
+pub fn preview_with_transfers(
+    conn: &Connection,
+    path: &Path,
+    account_id: Option<&str>,
+    self_id: Option<&str>,
+    overrides: &TransferOverrides,
+) -> Result<Preview> {
     preview_parsed(
         conn,
-        parse_any(conn, path, account_id, self_id)?,
+        parse_any(conn, path, account_id, self_id, overrides)?,
         account_id,
         self_id,
     )
@@ -1281,8 +1306,11 @@ fn describe_plan(
         None => None,
     };
     let (self_transfers, self_account_id) = match bank {
-        Some((b, ops)) => (
-            ops.iter().filter(|o| bank_import::own_transfer(o)).count(),
+        Some((b, _)) => (
+            parsed
+                .iter()
+                .filter(|p| p.row.transfer_group.is_some_and(|group| group != "other"))
+                .count(),
             bank_import::self_account(conn, *b, self_id)?,
         ),
         None => (0, None),
@@ -1382,14 +1410,47 @@ pub fn import_with_decisions(
     expected_plan: Option<&str>,
     decisions: &BankImportDecisions,
 ) -> Result<import_log::Saved> {
+    import_reviewed(
+        conn,
+        path,
+        skip_errors,
+        account_id,
+        self_id,
+        BankReview {
+            expected_plan,
+            decisions,
+            overrides: &BTreeMap::new(),
+        },
+    )
+}
+
+pub struct BankReview<'a> {
+    pub expected_plan: Option<&'a str>,
+    pub decisions: &'a BankImportDecisions,
+    pub overrides: &'a TransferOverrides,
+}
+
+pub fn import_reviewed(
+    conn: &mut Connection,
+    path: &Path,
+    skip_errors: bool,
+    account_id: Option<&str>,
+    self_id: Option<&str>,
+    review: BankReview<'_>,
+) -> Result<import_log::Saved> {
+    let BankReview {
+        expected_plan,
+        decisions,
+        overrides,
+    } = review;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let data = parse_any(&tx, path, account_id, self_id)?;
+    let data = parse_any(&tx, path, account_id, self_id, overrides)?;
     if let Some(expected) = expected_plan {
         let review = describe_plan(&tx, &data, account_id, self_id)?;
         if review.bank_plan_digest.as_deref() != Some(expected) {
             return invalid("совпадения или настройки импорта изменились. Проверьте выписку снова");
         }
-    } else if !decisions.is_empty() {
+    } else if !decisions.is_empty() || !overrides.is_empty() {
         return invalid("сначала проверьте выписку в предпросмотре");
     }
     let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, decisions)?;
@@ -1446,6 +1507,9 @@ fn apply_parsed(
     });
     // Недостающие категории — в той же транзакции, что и операции.
     create_categories(conn, &mut parsed, &extra.categories)?;
+    if let (Some((bank, ops)), Some(id)) = (&bank, account_id) {
+        bank_import::remember(conn, *bank, ops, &parsed, id)?;
+    }
     let skipped = parsed.iter().filter(|p| p.row.duplicate).count();
     let name = path
         .file_name()
@@ -1461,9 +1525,6 @@ fn apply_parsed(
         skipped,
         decisions,
     )?;
-    if let (Some((bank, ops)), Some(id)) = (&bank, account_id) {
-        bank_import::remember(conn, *bank, ops, id)?;
-    }
     if let (Some((bank, _)), Some(id)) = (&bank, self_id) {
         bank_import::remember_self(conn, *bank, Some(id).filter(|id| !id.is_empty()))?;
     }

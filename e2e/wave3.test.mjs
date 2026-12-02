@@ -552,32 +552,38 @@ test("тонкие настройки: суммы кодом валюты, не�
   await browser.$('[data-testid="fine-reset"]').waitForExist({ reverse: true, timeout: 5000 });
 });
 
-test("значок и цвет категории: в дереве, у подкатегории и в операциях (Р22, 0.32)", async () => {
-  const row = (n) => `//ul[contains(@class,"tree")]/li[.//span[@class="name" and normalize-space()="${n}"]]`;
+test("значок и цвет категории: автоматически, вручную и без значка", async () => {
+  const row = (n) => `//*[@data-testid="category-item" and @data-name="${n}"]`;
   const edit = (n) => browser.execute((x) => document.evaluate(x, document, null, 9, null).singleNodeValue.click(), `${row(n)}//button[normalize-space()="Изменить"]`);
+  const mark = (icon, color) => `//*[@data-testid="cat-mark" and @data-icon="${icon}" and @data-color="${color}"]`;
+  const custom = mark("car", "sky");
   await openSection(browser, "Категории");
-  await browser.$(row("Питание")).waitForExist({ timeout: 5000 });
+  await browser.$(row("Питание") + mark("shopping-cart", "olive")).waitForExist();
   try {
     await edit("Питание");
-    await tap('[data-testid="icon-pick"] [data-icon="shopping-cart"]');
+    await tap('[data-testid="icon-pick"] [data-icon="car"]');
     await tap('[data-testid="color-pick"] [data-color="sky"]');
     await save(browser);
-    await browser.$(`${row("Питание")}//*[@data-testid="cat-mark"]`).waitForExist({ timeout: 5000 });
-    // Подкатегория без своего значка берёт родительский.
-    await browser.$(`${row("Магазины")}//*[@data-testid="cat-mark"]`).waitForExist({ timeout: 5000 });
+    await browser.$(row("Питание") + custom).waitForExist();
+    await browser.$(row("Магазины") + custom).waitForExist();
     await openSection(browser, "Операции");
-    await browser.$('//tr[.//div[@class="main" and contains(normalize-space(), "Магазины")]]//*[@data-testid="cat-mark"]').waitForExist({ timeout: 8000 });
+    await browser.$('//tr[.//div[@class="main" and contains(normalize-space(), "Магазины")]]' + custom).waitForExist();
+    await openSection(browser, "Категории");
+    await edit("Питание");
+    await tap('[data-testid="icon-pick"] [data-icon="none"]');
+    await save(browser);
+    await browser.$(`${row("Магазины")}//*[@data-testid="cat-mark"]`).waitForExist({ reverse: true });
+    await browser.keys(["Control", "z"]);
+    await browser.$(row("Магазины") + custom).waitForExist();
   } finally {
     await openSection(browser, "Категории");
     await browser.$(row("Питание")).waitForExist({ timeout: 5000 });
-    if (await browser.$(`${row("Питание")}//*[@data-testid="cat-mark"]`).isExisting()) {
-      await edit("Питание");
-      await tap('[data-testid="icon-pick"] button[title="Без значка"]');
-      await tap('[data-testid="color-pick"] button[title="Без цвета"]');
-      await save(browser);
-    }
+    await edit("Питание");
+    await tap('[data-testid="icon-pick"] [data-icon="auto"]');
+    await tap('[data-testid="color-pick"] [data-color="auto"]');
+    await save(browser);
   }
-  await browser.$(`${row("Питание")}//*[@data-testid="cat-mark"]`).waitForExist({ reverse: true, timeout: 5000 });
+  await browser.$(row("Питание") + mark("shopping-cart", "olive")).waitForExist();
 });
 
 test("готовые фильтры, «Найти похожие», слои дня и вид «Год» (Р3, Р5, Р6, Р7, 0.33)", async () => {

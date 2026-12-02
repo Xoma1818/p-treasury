@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 const tile = '[data-testid="report-expense"]';
-const sum = '[data-testid="sel-sum"]';
+const sum = '[data-testid="txn-flow-expense"]';
 const share = '[data-testid="txn-period-share"]';
 const back = '[data-testid="back-to-report"]';
 const count = '[data-testid="txn-count"]';

@@ -362,7 +362,7 @@ pub fn create(conn: &Connection, input: &CategoryInput) -> Result<String> {
     Ok(id)
 }
 
-/// Р22: значок и цвет категории. `None` — как у родителя (или без значка).
+/// Сохраняет ручной выбор. При `None` интерфейс подбирает оформление, а `icon="none"` скрывает значок.
 pub fn set_look(
     conn: &Connection,
     id: &str,

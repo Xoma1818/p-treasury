@@ -93,4 +93,15 @@
 
 .cat-report .bar-fill { transition: none; }
 .cat-report.signed-values .cat-row { grid-template-columns: minmax(0, 1fr) auto; }
+.reports-overview .cat-name > .cat-link { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .reports-overview .cat-report:not(.signed-values) .cat-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 5px 8px;
+  }
+  .reports-overview .cat-report:not(.signed-values) .cat-bar {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
 .chart g[tabindex]:focus-visible .hit { stroke: var(--text); stroke-width: 2; }

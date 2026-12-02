@@ -11,7 +11,9 @@ import { Hint } from "./Hint";
 import { ChartStatus, MissingChartRates } from "./ChartStatus";
 import { homeShares, shareUnavailable } from "../lib/categoryShares";
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
-import { useCategoryMap } from "./CategoryMark";
+import { CategoryBadge, useCategoryMap } from "./CategoryMark";
+import { RingDividers } from "./RingDividers";
+import "./categoryLegend.css";
 import "./chartMotion.css";
 import type { ChartFrame } from "./monthlyChartMotion";
 
@@ -183,10 +185,11 @@ export function TrendCard({ period }: { period: Period }) {
   const categoryQuery = useQuery({ queryKey: ["byCategory", "expense", period.start, period.end], queryFn: () => api.reportByCategory("expense", period.start, period.end) });
   const cats = categoryQuery.data;
   const fallback = cats && shareUnavailable(cats);
-  const parts = cats && !fallback ? homeShares(cats).map((part, i) => ({
-    ...part,
-    color: part.id === "rest" ? "var(--muted)" : colorVar(lookOf(cats.items[i].categoryId, categoryMap).color ?? CATEGORY_COLORS[i]),
-  })) : [];
+  const parts = cats && !fallback ? homeShares(cats).map((part, i) => {
+    const rest = part.id === "rest";
+    const look = lookOf(rest ? null : cats.items[i].categoryId, categoryMap);
+    return { ...part, look, color: rest ? "var(--muted)" : colorVar(look.color ?? CATEGORY_COLORS[i]) };
+  }) : [];
   let acc = 0;
   return (
     <div className="columns trend-row">
@@ -205,7 +208,11 @@ export function TrendCard({ period }: { period: Period }) {
         {cats && cats.items.length === 0 && <p className="muted">{cats.missingRates.length ? "Нет расходов с известным курсом." : "В этом месяце расходов пока нет."}</p>}
         {cats && cats.items.length > 0 && fallback && <>
           <p className="muted">{fallback}</p>
-          <ul className="donut-legend">{cats.items.map(c => <li key={c.categoryId}><span className="name">{c.name}</span><M amount={c.amount} currencyCode={cats.baseCurrency} /></li>)}</ul>
+          <ul className="category-legend">
+            {cats.items.map(c => <li key={c.categoryId}>
+              <CategoryBadge look={lookOf(c.categoryId, categoryMap)} name={c.name} amount={<M amount={c.amount} currencyCode={cats.baseCurrency} />} />
+            </li>)}
+          </ul>
           <p>Итого: <M amount={cats.total} currencyCode={cats.baseCurrency} /></p>
         </>}
         {cats && parts.length > 0 && (
@@ -231,19 +238,19 @@ export function TrendCard({ period }: { period: Period }) {
                   acc += pct;
                   return seg;
                 })}
+                <RingDividers amounts={parts.map(p => p.amount)} total={cats.total} center={70} inner={45} outer={63} startAngle={0} />
               </svg>
               <div className="ring-center">
                 <b><M amount={cats.total} currencyCode={cats.baseCurrency} /></b>
                 <span>{monthTitle(period.month).toLowerCase()}</span>
               </div>
             </div>
-            <ul className="donut-legend">
+            <ul className="category-legend">
               {parts.map((p) => (
                 <li key={p.id}>
-                  <i style={{ background: p.color }} />
-                  <span className="name">{p.name}</span>
-                  <span className="muted">{Math.round((p.amount / cats.total) * 100)} %</span>
-                  <M amount={p.amount} currencyCode={cats.baseCurrency} />
+                  {(!p.look.icon || !p.look.color) && <i className="category-legend-key" aria-hidden="true" style={{ background: p.color }} />}
+                  <CategoryBadge look={p.look} name={p.name} amount={<M amount={p.amount} currencyCode={cats.baseCurrency} />} />
+                  <span className="category-legend-share">{Math.round((p.amount / cats.total) * 100)} %</span>
                 </li>
               ))}
             </ul>

@@ -6,6 +6,7 @@ import { api, type Template, type TxnExtra, type TxnInput, type TxnType } from "
 import { monthTitle, shiftMonth, today } from "../lib/dates";
 import { receiptProblem, receiptRemainder, spreadParts } from "../lib/receipt";
 import { amountToInput, formatAmount, HIDDEN_AMOUNT, parseAmount } from "../lib/money";
+import { transferAmounts } from "../lib/transferAmounts";
 import { useAccounts, useCategories } from "../lib/queries";
 import { useUi, type TxnFormState } from "../lib/store";
 import { useAction } from "../lib/useAction";
@@ -69,7 +70,11 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
 
   const [type, setType] = useState<TxnType>(editing?.type ?? (state.mode === "new" ? state.type : "expense"));
   const [amountDraft, setAmount] = useState<string | null>(null);
-  const [toAmount, setToAmount] = useState(amountText(editing?.toAmount, editing?.toMinorUnits ?? 2));
+  const [otherAmount, setOtherAmount] = useState(amountText(editing?.toAmount, editing?.toMinorUnits ?? 2));
+  const transferDraft = useRef<{
+    income: { account: string; amount: string };
+    expense: { account: string; amount: string };
+  } | null>(null);
   // Г9: настройка формы (поля без «Ещё», счёт и дата новой операции) — один раз на открытие.
   const [formPrefs] = useState(savedForm);
   const [date, setDate] = useState(editing?.date ?? ((state.mode === "new" ? state.date : undefined) || newTxnDate(formPrefs, today())));
@@ -160,23 +165,81 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
   }, [payee, type]);
 
   const from = accounts.find((a) => a.id === accountId);
-  const presetAmount = prefill?.amountCurrency && prefill.amountCurrency !== from?.currencyCode ? null : prefill?.amount;
-  const amount = amountDraft ?? amountText(editing?.amount ?? presetAmount, editing?.minorUnits ?? from?.minorUnits);
   const to = accounts.find((a) => a.id === toAccountId);
+  // При разметке поступления известна сумма зачисления; для расхода известна сумма списания.
+  const convertingIncome = type === "transfer" && editing?.type === "income";
+  const primaryAccount = convertingIncome ? to : from;
+  const otherAccount = convertingIncome ? from : to;
+  const presetAmount = prefill?.amountCurrency && prefill.amountCurrency !== from?.currencyCode ? null : prefill?.amount;
+  const amount = amountDraft ?? amountText(editing?.amount ?? presetAmount, editing?.minorUnits ?? primaryAccount?.minorUnits);
   const crossCurrency = type === "transfer" && from && to && from.currencyCode !== to.currencyCode;
-  const minor = from?.minorUnits ?? 2;
-  const amountValue = parseAmount(amount, minor);
-  const toAmountValue = parseAmount(toAmount, to?.minorUnits ?? 2);
+  const minor = primaryAccount?.minorUnits ?? 2;
+  const { primary: amountValue, debit, credit } = transferAmounts({
+    amount, otherAmount, minor, otherMinor: otherAccount?.minorUnits ?? 2,
+    creditFirst: convertingIncome, crossCurrency: Boolean(crossCurrency),
+  });
+
+  function changeType(next: TxnType) {
+    if (next === type) return;
+    privacy.conceal();
+    if (editing?.type === "transfer") {
+      // Односторонняя запись сохраняет фактическую сторону перевода.
+      // При возврате на вкладку восстанавливаем и вторую сторону черновика.
+      if (type === "transfer") {
+        transferDraft.current = {
+          expense: { account: accountId, amount },
+          income: { account: toAccountId, amount: crossCurrency ? otherAmount : amount },
+        };
+      } else if ((type === "expense" || type === "income") && transferDraft.current) {
+        transferDraft.current[type] = { account: accountId, amount };
+      }
+      const legs = transferDraft.current;
+      if (legs && next === "transfer") {
+        setAccountId(legs.expense.account);
+        setAmount(legs.expense.amount);
+        setToAccountId(legs.income.account);
+        setOtherAmount(legs.income.amount);
+      } else if (legs && (next === "expense" || next === "income")) {
+        setAccountId(legs[next].account);
+        setAmount(legs[next].amount);
+      }
+    } else if (editing?.type === "income" || editing?.type === "expense") {
+      if (next === "transfer") {
+        if (amountDraft === null && from && from.currencyCode !== editing.currencyCode) setAmount("");
+        setOtherAmount("");
+        setToAccountId(editing.type === "income" ? accountId : "");
+        if (editing.type === "income") setAccountId("");
+      } else if (type === "transfer") {
+        if (convertingIncome) setAccountId(toAccountId);
+        setToAccountId("");
+        setOtherAmount("");
+      }
+    }
+    setType(next);
+  }
+
+  function changeAccount(id: string, leg: "from" | "to") {
+    const previous = leg === "from" ? from : to;
+    const next = accounts.find(a => a.id === id);
+    if (type === "transfer" && (editing?.type === "income" || editing?.type === "expense")
+      && previous?.currencyCode !== next?.currencyCode) {
+      // Смена валюты требует нового числа только на изменившейся стороне.
+      if (leg === (convertingIncome ? "to" : "from")) setAmount("");
+      else setOtherAmount("");
+    }
+    if (leg === "from") setAccountId(id);
+    else setToAccountId(id);
+  }
 
   const rate = useMemo(() => {
-    if (!crossCurrency || !amountValue || !toAmountValue || amountValue <= 0 || toAmountValue <= 0) return null;
+    if (!crossCurrency || !debit || !credit || debit <= 0 || credit <= 0) return null;
     // Курс показываем в ту сторону, где он больше 1: «1 $ = 92,00 ₽».
-    const a = amountValue / 10 ** minor;
-    const b = toAmountValue / 10 ** (to?.minorUnits ?? 2);
+    const a = debit / 10 ** from.minorUnits;
+    const b = credit / 10 ** to.minorUnits;
     return a >= b
       ? `1 ${to!.currencySymbol} = ${(a / b).toFixed(2).replace(".", ",")} ${from!.currencySymbol}`
       : `1 ${from!.currencySymbol} = ${(b / a).toFixed(2).replace(".", ",")} ${to!.currencySymbol}`;
-  }, [crossCurrency, amountValue, toAmountValue, minor, from, to]);
+  }, [crossCurrency, debit, credit, from, to]);
 
   // Подсказка применяется один раз на имя получателя: иначе ответ ядра, пришедший
   // позже, перетёр бы счёт или категорию, которые пользователь уже поменял руками.
@@ -320,6 +383,8 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
   const submit = () => {
     if (write.locked.current) return;
     if (splitId && !receiptLoaded.current) return save.setError("Дождитесь загрузки чека");
+    if (type === "transfer" && (!from || !to || from.id === to.id))
+      return save.setError("Выберите разные счета списания и зачисления");
     if (amountValue === null || amountValue <= 0) return save.setError("Введите сумму больше нуля");
     if (receiptParts) {
       const problem = receiptProblem(amountValue, receiptParts);
@@ -332,16 +397,17 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
       if (split.shares.some((f) => f.amount <= 0)) return save.setError("Доли должны быть больше нуля");
       if (split.mine < 0) return save.setError("Доли друзей больше общей суммы");
     }
-    if (crossCurrency && (toAmountValue === null || toAmountValue <= 0)) return save.setError("Введите сумму зачисления");
+    if (debit === null || debit <= 0) return save.setError("Введите сумму списания");
+    if (crossCurrency && (credit === null || credit <= 0)) return save.setError("Введите сумму зачисления");
     remove.setError(null);
     write.run("save", () => save.runAsync({
       type,
       date,
       accountId,
-      amount: amountValue,
+      amount: debit,
       categoryId: type === "transfer" || receiptParts ? null : categoryId || null,
       toAccountId: type === "transfer" ? toAccountId || null : null,
-      toAmount: type === "transfer" ? (crossCurrency ? toAmountValue : null) : null,
+      toAmount: crossCurrency ? credit : null,
       payee: payee || null,
       note: note || null,
     }).then(onClose));
@@ -376,7 +442,7 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
       type !== editing.type ||
       accountId !== editing.accountId ||
       (toAccountId || null) !== (editing.toAccountId ?? null) ||
-      toAmount !== amountText(editing.toAmount, editing.toMinorUnits ?? 2) ||
+      otherAmount !== amountText(editing.toAmount, editing.toMinorUnits ?? 2) ||
       (categoryId || null) !== (editing.categoryId ?? null) ||
       payee !== (editing.payee ?? "") ||
       note !== (editing.note ?? "") ||
@@ -421,7 +487,7 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
                   role="tab"
                   aria-selected={type === t}
                   className={type === t ? "tab active" : "tab"}
-                  onClick={() => { if (t !== type) privacy.conceal(); setType(t); }}
+                  onClick={() => changeType(t)}
                 >
                   {label}
                 </button>
@@ -429,24 +495,24 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
             </div>
             )}
             <div className="row">
-              <Field label={crossCurrency ? `Списано, ${from?.currencySymbol}` : receiptParts ? "Сумма чека" : "Сумма"}>
-                {(id) => <AmountInput id={id} name="amount" value={amount} onChange={setAmount} minorUnits={minor} concealed={privacy.concealed} autoFocus />}
+              <Field label={convertingIncome && to ? `Зачислено, ${to.currencySymbol}` : crossCurrency ? `Списано, ${from?.currencySymbol}` : receiptParts ? "Сумма чека" : "Сумма"}>
+                {(id) => <AmountInput id={id} name={convertingIncome ? "toAmount" : "amount"} value={amount} onChange={setAmount} minorUnits={minor} concealed={privacy.concealed} autoFocus />}
               </Field>
               <Field label="Дата">{(id) => <input id={id} name="date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />}</Field>
             </div>
             <Field label={type === "transfer" ? "Со счёта" : "Счёт"}>
-              {(id) => <AccountSelect key={hintRev} id={id} name="account" accounts={accounts} value={accountId} onChange={setAccountId} />}
+              {(id) => <AccountSelect key={hintRev} id={id} name="account" accounts={accounts} value={accountId} onChange={(id) => changeAccount(id, "from")} exclude={convertingIncome ? toAccountId : undefined} />}
             </Field>
             {type === "transfer" ? (
               <>
                 <Field label="На счёт">
                   {(id) => (
-                    <AccountSelect id={id} name="toAccount" accounts={accounts} value={toAccountId} onChange={setToAccountId} exclude={accountId} />
+                    <AccountSelect id={id} name="toAccount" accounts={accounts} value={toAccountId} onChange={(id) => changeAccount(id, "to")} exclude={accountId} />
                   )}
                 </Field>
                 {crossCurrency && (
-                  <Field label={`Зачислено, ${to?.currencySymbol}`} hint={!privacy.concealed && rate && <span data-testid="rate">Курс: {rate}</span>}>
-                    {(id) => <AmountInput id={id} name="toAmount" value={toAmount} onChange={setToAmount} minorUnits={to?.minorUnits} concealed={privacy.concealed} />}
+                  <Field label={`${convertingIncome ? "Списано" : "Зачислено"}, ${otherAccount?.currencySymbol}`} hint={!privacy.concealed && rate && <span data-testid="rate">Курс: {rate}</span>}>
+                    {(id) => <AmountInput id={id} name={convertingIncome ? "amount" : "toAmount"} value={otherAmount} onChange={setOtherAmount} minorUnits={otherAccount?.minorUnits} concealed={privacy.concealed} />}
                   </Field>
                 )}
               </>

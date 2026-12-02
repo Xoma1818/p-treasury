@@ -10,8 +10,8 @@ import { ScreenTitle } from "../components/SectionIcon";
 import "./secondaryScreens.css";
 import { CategoryRules, RulesCard } from "../components/Rules";
 import { TagsCard } from "../components/Tags";
-import { LookMark, useCategoryMap } from "../components/CategoryMark";
-import { CATEGORY_ICONS, isColor, lookOf, type CategoryColor } from "../lib/categoryLook";
+import { CategoryBadge, useCategoryMap } from "../components/CategoryMark";
+import { isColor, lookOf, resolveCategoryLook, type CategoryColor } from "../lib/categoryLook";
 import { LookPicker } from "../components/LookPicker";
 import { categoryGroup } from "../lib/directDrag";
 import { useMoveNotice } from "../components/MoveNotice";
@@ -62,8 +62,7 @@ export function Categories() {
               }) : {})}
             >
               <span className="name">
-                <LookMark look={lookOf(c.id, byId)} />
-                {c.name}
+                <CategoryBadge name={c.name} look={lookOf(c.id, byId)} />
                 {c.spendingExcludedEffective && <span className="tag-chip">Вне расходов</span>}
               </span>
               {c.transactionCount > 0 && (
@@ -131,9 +130,11 @@ function CategoryForm({ edit, all, onClose }: { edit: Edit; all: Category[]; onC
   const kind = current?.kind ?? (edit.mode === "new" ? edit.kind : "expense");
   const [name, setName] = useState(current?.name ?? "");
   const [parentId, setParentId] = useState(current?.parentId ?? (edit.mode === "new" ? edit.parentId : null) ?? "");
-  const [icon, setIcon] = useState<string | null>(current?.icon && CATEGORY_ICONS[current.icon] ? current.icon : null);
+  const [icon, setIcon] = useState<string | null>(current?.icon ?? null);
   const [color, setColor] = useState<CategoryColor | null>(isColor(current?.color) ? (current!.color as CategoryColor) : null);
   const look = { icon, color };
+  const byId = useCategoryMap();
+  const preview = resolveCategoryLook({ name, kind, parentId: parentId || null, ...look }, byId);
   const save = useAction(
     () => (current ? api.updateCategory(current.id, name, parentId || null, look) : api.createCategory({ name, kind, parentId: parentId || null }, look)),
     onClose,
@@ -156,7 +157,11 @@ function CategoryForm({ edit, all, onClose }: { edit: Edit; all: Category[]; onC
             </select>
           )}
         </Field>
-        <LookPicker icon={icon} color={color} onIcon={setIcon} onColor={setColor} inherited={!!parentId} />
+        <div className="category-look-preview" data-testid="category-look-preview">
+          <span className="muted small">Предпросмотр</span>
+          <CategoryBadge name={name.trim() || "Категория"} look={preview} />
+        </div>
+        <LookPicker category icon={icon} color={color} onIcon={setIcon} onColor={setColor} />
         {current && <CategoryRules categoryId={current.id} />}
         <ErrorText error={save.error} />
         <div className="actions">

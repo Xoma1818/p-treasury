@@ -41,7 +41,7 @@ test("Перевод, покупка и возврат: исключение в 
     await browser.$('[role="dialog"]').waitForExist({ reverse: true });
   };
   const purchaseRule = () => browser.$('//*[@data-testid="txn-row" and contains(., "Учебный обед")]//button[@aria-label="Учёт траты"]');
-  const sum = '[data-testid="sel-sum"]';
+  const sum = '[data-testid="txn-flow-expense"]';
   const openJournal = async () => {
     await openSection(browser, "Операции");
     await browser.$("button=Всё время").click();
@@ -51,7 +51,7 @@ test("Перевод, покупка и возврат: исключение в 
   await openJournal();
   await purchaseRule().click();
   await apply();
-  await waitText(browser, sum, money("расходы 170 ₽"));
+  await waitText(browser, sum, money("170 ₽"));
   await checkTotals(17000);
   await openSection(browser, "Главная");
   await waitText(browser, '[data-testid="explain-expense"]', money("170 ₽"));
@@ -60,7 +60,7 @@ test("Перевод, покупка и возврат: исключение в 
   await openJournal();
   await purchaseRule().click();
   await apply();
-  await waitText(browser, sum, money("расходы 770 ₽"));
+  await waitText(browser, sum, money("770 ₽"));
 
   await openSection(browser, "Категории");
   const categoryRule = () => browser.$(`[data-testid="category-item"][data-name="${food.name}"]`).$("button=Учёт расходов");
@@ -72,8 +72,8 @@ test("Перевод, покупка и возврат: исключение в 
   const filters = browser.$('[data-testid="filters-toggle"]');
   if (await filters.getAttribute("aria-expanded") !== "true") await filters.click();
   await browser.$('[name="filterType"]').selectByAttribute("value", "withoutTransfers");
-  await waitText(browser, sum, /Найдено 3/);
-  await waitText(browser, sum, money("расходы 170 ₽"));
+  await waitText(browser, '[data-testid="txn-count"]', /Показано 3 из 3/);
+  await waitText(browser, '[data-testid="txn-flow-expense"]', money("170 ₽"));
   await openSection(browser, "Категории");
   await categoryRule().click();
   await apply();

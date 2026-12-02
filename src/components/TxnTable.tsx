@@ -199,7 +199,7 @@ export function TxnTable({
                       </>
                     ) : (
                       <>
-                        {(t.type === "expense" || t.type === "income") && <LookMark look={lookOf(t.categoryId, catMap)} />}
+                        {(t.type === "expense" || t.type === "income") && <LookMark look={lookOf(t.categoryId, catMap)} size={20} />}
                         {overviewPayee || describe(t)}
                       </>
                     )}
@@ -265,7 +265,7 @@ export function TxnTable({
             c === "what" ? (
               <td key={c}>
                 <div className="main">
-                  <LookMark look={lookOf(p.categoryId, catMap)} />
+                  <LookMark look={lookOf(p.categoryId, catMap)} size={20} />
                   <button type="button" className="link" onClick={(e) => { e.stopPropagation(); open({ mode: "edit", txn: p }); }}>{p.categoryName}</button>
                   {p.spendingExcludedEffective && <span className="tag-chip">Вне расходов</span>}
                 </div>
@@ -325,7 +325,10 @@ export function TxnTable({
             {g.label && (
               <tr className="group-row">
                 <td colSpan={cols.length + (selection ? 1 : 0)}>
-                  <span className="group-label" data-testid="txn-group-label">{g.label}</span>
+                  <span className="group-label" data-testid="txn-group-label">
+                    {view.group === "category" && <LookMark look={lookOf(g.key, catMap)} size={20} />}
+                    {g.label}
+                  </span>
                   <span className="muted group-count">{g.rows.length}</span>
                   {g.total && g.total.amount !== 0 && (
                     <span className="group-total" title={partial ? "Итог по загруженным операциям; «Показать ещё» загрузит остальные" : undefined}>

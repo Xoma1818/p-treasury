@@ -3,8 +3,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { TrendCard } from "./Dashboard";
+import { RingDividers } from "./RingDividers";
 import { homeShares, shareUnavailable } from "../lib/categoryShares";
-import type { CategoryItem, CategoryReport } from "../lib/api";
+import type { Category, CategoryItem, CategoryReport } from "../lib/api";
 
 const period = { month: "2026-05", start: "2026-04-15", end: "2026-05-14" };
 const queryKey = ["byCategory", "expense", period.start, period.end];
@@ -66,10 +67,46 @@ it("сохраняет разные ID при совпадении имён и �
 
 it("показывает выбранный цвет категории в кольце и легенде, даже при одинаковых названиях", () => {
   const client = new QueryClient();
-  client.setQueryData(["categories", true], [{ id: "second", color: "rose" }]);
+  const category: Category = {
+    id: "second", name: "Остальное", kind: "expense", parentId: null, sortOrder: 1,
+    icon: "coffee", color: "rose", archived: true, transactionCount: 1, spendingExcluded: false, spendingExcludedEffective: false,
+  };
+  client.setQueryData(["categories", true], [category]);
   client.setQueryData(queryKey, report([item("first", 1200), item("second", 600), item("3", 300), item("4", 200), item("5", 100)]));
   const html = render(client);
   expect(html).toContain('stroke="var(--cat-rose)"');
-  expect(html).toContain('style="background:var(--cat-rose)"');
+  expect(html).toMatch(/<span(?=[^>]*data-testid="category-badge")(?=[^>]*data-color="rose")[^>]*>/);
+  expect(html).toContain('data-icon="coffee"');
   expect(html).toContain('stroke="var(--muted)"');
+});
+
+it("разделяет одинаковые цвета на границах реальных долей, включая стык начала и конца кольца", () => {
+  const client = new QueryClient();
+  client.setQueryData(["categories", true], [
+    { id: "a", name: "Жильё", kind: "expense", color: "mint" },
+    { id: "b", name: "Медицина", kind: "expense", color: "mint" },
+  ]);
+  client.setQueryData(queryKey, report([item("a", 90), item("b", 10)]));
+  const html = render(client);
+  expect(html.match(/stroke="var\(--cat-mint\)"/g)).toHaveLength(2);
+  expect(html).toContain('stroke-dasharray="90 10"');
+  expect(html).toContain('stroke-dasharray="10 90"');
+  expect(html).toContain('transform="rotate(0 70 70)"');
+  expect(html).toContain('transform="rotate(324 70 70)"');
+});
+
+it("границы пропускают клики и оставляют цвет даже у доли в одну миллионную", () => {
+  const dividers = (amounts: number[]) => renderToStaticMarkup(createElement(RingDividers, {
+    amounts, total: amounts.reduce((sum, n) => sum + n, 0), center: 90, inner: 44, outer: 70, startAngle: -90,
+  }));
+  expect(dividers([0, 100, 0])).toBe("");
+  const html = dividers([999999, 0, 1]);
+  expect(html).toContain('pointer-events="none"');
+  expect(html).toContain('transform="rotate(-90 90 90)"');
+  const widths = [...html.matchAll(/stroke-width="([^"]+)"/g)].map(match => Number(match[1]));
+  expect(widths).toHaveLength(2);
+  for (const width of widths) {
+    expect(width).toBeGreaterThan(0);
+    expect(width).toBeLessThan(2 * Math.PI * 44 / 1_000_000);
+  }
 });

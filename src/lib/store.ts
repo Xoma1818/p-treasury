@@ -25,6 +25,8 @@ export type TxnFormState =
 /** Фильтр перехода в «Операции»; без дат — за всё время. */
 export interface TxnJump {
   subscription?: Pick<Subscription, "key" | "currencyCode">;
+  /** Только способ расчёта сводки. Состав строк журнала не меняется. */
+  includeOwnTransfers?: boolean;
   accountId?: string;
   categoryId?: string;
   dateFrom?: string;

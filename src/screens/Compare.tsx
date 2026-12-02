@@ -4,6 +4,8 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { ExportButton, useExport } from "../components/DataTools";
 import { ErrorText } from "../components/Modal";
 import { BaseMoney as M } from "../components/Money";
+import { LookMark, useCategoryMap } from "../components/CategoryMark";
+import { lookOf } from "../lib/categoryLook";
 import { api, type CategoryKind, type CompareBy, type ComparePeriods, type CompareRow, type ReportPeriodKind } from "../lib/api";
 import { barWidth, formatChange, hasNewAmount, isBetter, splitRows } from "../lib/compare";
 import { shiftMonth, today } from "../lib/dates";
@@ -172,6 +174,7 @@ type Total = [number, number, number, number | null];
 
 function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRow[]; kind: CategoryKind; by: CompareBy; periods: ComparePeriods; total: Total; openOperations: (filter: TxnJump, source: string) => void }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const categories = useCategoryMap();
   if (c.length === 0) return <p className="muted">В обоих периодах операций нет.</p>;
   const groups = splitRows(c);
   const max = Math.max(...c.map((r) => Math.abs(r.diff)));
@@ -197,6 +200,7 @@ function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRo
     const tone = r.diff === 0 ? "" : isBetter(kind, r.diff) ? "better" : "worse";
     const newAmount = hasNewAmount(r);
     const w = barWidth(r.diff, max);
+    const mark = by === "category" && <LookMark look={lookOf(r.key, categories)} size={20} />;
     return (
       <li key={child ? `c-${r.key}` : r.key} className={child ? "cmp-row child" : "cmp-row"} data-testid={child ? "cmp-child" : "cmp-row"} data-name={r.name} data-presence={r.presence}>
         <span className="cat-name">
@@ -208,9 +212,10 @@ function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRo
             <span className="icon-gap" />
           )}
           {child ? (
-            <span>{r.name}</span>
+            <span>{mark}{r.name}</span>
           ) : (
             <button className="link cat-link" title="Операции периода 2" data-report-source={`compare-${by}-${r.key}`} onClick={() => go(r)}>
+              {mark}
               {r.name}
             </button>
           )}

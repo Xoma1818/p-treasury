@@ -2106,9 +2106,14 @@ pub fn import_preview(
     account_id: Option<String>,
     self_account_id: Option<String>,
     csv_mapping: Option<csv_import::profiles::CsvMapping>,
+    transfer_overrides: Option<csv_import::TransferOverrides>,
 ) -> CmdResult<StatementPreview> {
+    let transfer_overrides = transfer_overrides.unwrap_or_default();
     let (_dir, snapshot, file_digest) = statement_snapshot(Path::new(&path))?;
     if let Some(mapping) = csv_mapping {
+        if !transfer_overrides.is_empty() {
+            return Err("выбор своих переводов относится к банковской выписке".into());
+        }
         let account = account_id.as_deref().ok_or("выберите счёт для CSV")?;
         let preview = with_db(&state, |db| {
             csv_import::profiles::preview(db.conn(), &snapshot, account, &mapping)
@@ -2119,11 +2124,12 @@ pub fn import_preview(
         });
     }
     let preview = with_db(&state, |db| {
-        csv_import::preview_with(
+        csv_import::preview_with_transfers(
             db.conn(),
             &snapshot,
             account_id.as_deref(),
             self_account_id.as_deref(),
+            &transfer_overrides,
         )
     })?;
     let file_digest = match &preview.bank_plan_digest {
@@ -2147,8 +2153,13 @@ pub fn import_csv(
     self_account_id: Option<String>,
     csv_mapping: Option<csv_import::profiles::CsvImportOptions>,
     bank_decisions: Option<csv_import::BankImportDecisions>,
+    transfer_overrides: Option<csv_import::TransferOverrides>,
 ) -> CmdResult<import_log::Saved> {
+    let transfer_overrides = transfer_overrides.unwrap_or_default();
     if let Some(options) = csv_mapping {
+        if !transfer_overrides.is_empty() {
+            return Err("выбор своих переводов относится к банковской выписке".into());
+        }
         let account = account_id.as_deref().ok_or("выберите счёт для CSV")?;
         let (_dir, snapshot, raw) = statement_snapshot(Path::new(&path))?;
         if csv_preview_digest(&raw, &snapshot, account, &options.mapping)? != file_digest {
@@ -2165,14 +2176,17 @@ pub fn import_csv(
     let (_dir, snapshot) = verified_statement(Path::new(&path), raw_digest)?;
     let bank_decisions = bank_decisions.unwrap_or_default();
     with_undo(&state, "Импорт операций", |c| {
-        csv_import::import_with_decisions(
+        csv_import::import_reviewed(
             c,
             &snapshot,
             skip_errors,
             account_id.as_deref(),
             self_account_id.as_deref(),
-            bank_plan,
-            &bank_decisions,
+            csv_import::BankReview {
+                expected_plan: bank_plan,
+                decisions: &bank_decisions,
+                overrides: &transfer_overrides,
+            },
         )
     })
 }
@@ -2802,8 +2816,18 @@ pub fn sum_selected(state: State<AppState>, ids: Vec<String>) -> CmdResult<Sums>
 }
 
 #[tauri::command(async)]
-pub fn sum_filtered(state: State<AppState>, filter: Filter) -> CmdResult<Sums> {
-    with_db(&state, |db| transactions::sum_filter(db.conn(), &filter))
+pub fn sum_filtered(
+    state: State<AppState>,
+    filter: Filter,
+    include_own_transfers: Option<bool>,
+) -> CmdResult<Sums> {
+    with_db(&state, |db| {
+        transactions::sum_filter_with_transfers(
+            db.conn(),
+            &filter,
+            include_own_transfers.unwrap_or(false),
+        )
+    })
 }
 
 #[tauri::command(async)]

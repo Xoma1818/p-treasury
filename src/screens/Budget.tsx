@@ -19,6 +19,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, CornerDownRight } from "lucide-react";
 import { barLevel, usualLabel } from "../lib/budgetLevel";
 import { BudgetBar } from "../components/BudgetBar";
+import { LookMark, useCategoryMap } from "../components/CategoryMark";
+import { lookOf } from "../lib/categoryLook";
 import { MonthReviewDialog } from "../components/MonthReview";
 import { BudgetCoverDialog } from "../components/BudgetCoverDialog";
 import "./budgetOverview.css";
@@ -268,6 +270,7 @@ function Lines({ b, kind, minor, privacy }: { b: BudgetData; kind: CategoryKind;
     requestAnimationFrame(() => (opener.current?.isConnected ? opener.current : heading.current)?.focus());
   };
   const categories = useCategories().data ?? [];
+  const categoryMap = useCategoryMap();
   const showTransactions = useUi((s) => s.showTransactions);
   const lines = b.lines.filter((l) => l.kind === kind);
   const [newCat, setNewCat] = useState("");
@@ -359,6 +362,7 @@ function Lines({ b, kind, minor, privacy }: { b: BudgetData; kind: CategoryKind;
                   className={[l.over && !income && "over-row", focusCat === l.categoryId && "focus-row"].filter(Boolean).join(" ") || undefined}
                 >
                   <td className={l.parentId ? "child-name" : "main"}>
+                    <LookMark look={lookOf(l.categoryId, categoryMap)} size={20} />
                     {l.categoryName}
                     {notable.has(l.categoryId) && (
                       <span
@@ -661,6 +665,7 @@ function GroupsCard({ b, minor }: { b: BudgetData; minor: number }) {
 }
 
 function GroupsForm({ onClose }: { onClose: () => void }) {
+  const categoryMap = useCategoryMap();
   const groups = useQuery({ queryKey: ["budgetGroups"], queryFn: api.listBudgetGroups }).data ?? [];
   const categories = (useCategories().data ?? []).filter((c) => c.kind === "expense" && !c.parentId);
   const [name, setName] = useState("");
@@ -715,7 +720,7 @@ function GroupsForm({ onClose }: { onClose: () => void }) {
             <tbody>
               {categories.map((c) => (
                 <tr key={c.id} data-testid="group-category" data-category={c.name}>
-                  <td>{c.name}</td>
+                  <td><LookMark look={lookOf(c.id, categoryMap)} size={20} />{c.name}</td>
                   <td>
                     <select name="categoryGroup" aria-label={`Группа «${c.name}»`} value={groupOf(c.id)} onChange={(e) => assign.run(c.id, e.target.value || null)}>
                       <option value="">—</option>
@@ -745,6 +750,7 @@ function GroupsForm({ onClose }: { onClose: () => void }) {
 
 /** Р11: годовой вид — 12 месяцев в строку; щелчок по месяцу открывает его. */
 function YearView({ year, onYear, onMonth }: { year: number; onYear: (y: number) => void; onMonth: (m: string) => void }) {
+  const categoryMap = useCategoryMap();
   const q = useQuery({ queryKey: ["budgetYear", year], queryFn: () => api.budgetYear(year) });
   const y = q.data;
   const MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
@@ -787,7 +793,7 @@ function YearView({ year, onYear, onMonth }: { year: number; onYear: (y: number)
             <tbody>
               {y.rows.map((r) => (
                 <tr key={r.categoryId} data-testid="year-row" data-category={r.categoryName}>
-                  <td className={r.parentId ? "child-name" : "main"}>{r.categoryName}</td>
+                  <td className={r.parentId ? "child-name" : "main"}><LookMark look={lookOf(r.categoryId, categoryMap)} size={20} />{r.categoryName}</td>
                   {r.limits.map((l, i) => {
                     const a = r.actuals[i];
                     const over = r.kind === "expense" && l != null && a > l;

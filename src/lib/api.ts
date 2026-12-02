@@ -138,7 +138,7 @@ export interface Category {
   transactionCount: number;
   spendingExcluded: boolean;
   spendingExcludedEffective: boolean;
-  /** Р22: значок и цвет; null — как у родителя. */
+  /** null — автоматический вид с учётом родителя; icon="none" явно скрывает значок. */
   icon: string | null;
   color: string | null;
 }
@@ -1476,6 +1476,7 @@ export interface ImportRow {
   maybe: number;
   /** Уже загружена расходом или доходом, а это перевод своих денег: станет переводом. */
   toTransfer: boolean;
+  transferGroup?: "own" | "savings" | "broker" | "other";
 }
 
 export interface ImportPreview {
@@ -2274,8 +2275,8 @@ export const api = {
   exportComparison: (kind: CategoryKind, by: CompareBy, periods: ComparePeriods, path: string) =>
     invoke<void>("export_comparison", { kind, by, periods, path }),
   /** `selfAccountId`: второй счёт для переводов «Между своими счетами»; null — запомненный, "" — не переводить. */
-  importPreview: (path: string, accountId?: string | null, selfAccountId?: string | null, csvMapping?: CsvMapping | null) =>
-    invoke<ImportPreview>("import_preview", { path, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null }),
+  importPreview: (path: string, accountId?: string | null, selfAccountId?: string | null, csvMapping?: CsvMapping | null, transferOverrides?: Record<number, string>) =>
+    invoke<ImportPreview>("import_preview", { path, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, transferOverrides: transferOverrides ?? null }),
   importCsv: async (
     path: string,
     fileDigest: string,
@@ -2284,10 +2285,11 @@ export const api = {
     selfAccountId?: string | null,
     csvMapping?: CsvImportOptions | null,
     bankDecisions?: Record<number, BankImportDecision>,
+    transferOverrides?: Record<number, string>,
   ) => {
     // WebDriver-only scheduling hook; the result always comes from the real command.
     if (navigator.webdriver) await window.__ptBeforeImport?.();
-    return invoke<ImportSaved>("import_csv", { path, fileDigest, skipErrors, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, bankDecisions: bankDecisions ?? null });
+    return invoke<ImportSaved>("import_csv", { path, fileDigest, skipErrors, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, bankDecisions: bankDecisions ?? null, transferOverrides: transferOverrides ?? null });
   },
   inspectCsvProfile: (path: string, delimiter?: CsvDelimiter, encoding?: CsvEncoding) =>
     invoke<CsvSample>("inspect_csv_profile", { path, delimiter: delimiter ?? null, encoding: encoding ?? null }),
@@ -2363,7 +2365,7 @@ export const api = {
     invoke<void>("update_transaction_full", { id, input, extra, eventChange }),
   setTransactionSpread: (id: string, months: number | null) => invoke<void>("set_transaction_spread", { id, months }),
   sumSelected: (ids: string[]) => invoke<Sums>("sum_selected", { ids }),
-  sumFiltered: (filter: TxnFilter) => invoke<Sums>("sum_filtered", { filter }),
+  sumFiltered: (filter: TxnFilter, includeOwnTransfers = false) => invoke<Sums>("sum_filtered", { filter, includeOwnTransfers }),
   bulkSetCategory: (ids: string[], categoryId: string) => invoke<BulkResult>("bulk_set_category", { ids, categoryId }),
   bulkSetPayee: (ids: string[], payee: string | null) => invoke<BulkResult>("bulk_set_payee", { ids, payee }),
   bulkSetAccount: (ids: string[], accountId: string) => invoke<BulkResult>("bulk_set_account", { ids, accountId }),

@@ -997,10 +997,11 @@ fn add_rows(
     conn: &Connection,
     out: &mut Sums,
     rows: impl IntoIterator<Item = rusqlite::Result<SumRow>>,
-) -> Result<()> {
+) -> Result<i64> {
+    let mut count = 0;
     for row in rows {
         let (kind, date, amount, cur) = row?;
-        out.count += 1;
+        count += 1;
         if !matches!(kind.as_str(), "expense" | "income") {
             continue;
         }
@@ -1012,7 +1013,7 @@ fn add_rows(
         }
     }
     out.total = out.income - out.expense;
-    Ok(())
+    Ok(count)
 }
 
 fn sum_row(r: &rusqlite::Row) -> rusqlite::Result<SumRow> {
@@ -1035,7 +1036,7 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          WHERE t.id IN (SELECT value FROM json_each(?1))",
     )?;
-    add_rows(conn, &mut out, stmt.query_map([selection], sum_row)?)?;
+    out.count = add_rows(conn, &mut out, stmt.query_map([selection], sum_row)?)?;
     Ok(out)
 }
 
@@ -1091,7 +1092,45 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
          LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}"
     ))?;
     let rows = stmt.query_map(params_from_iter(args.iter()), sum_row)?;
-    add_rows(conn, &mut out, rows)?;
+    out.count = add_rows(conn, &mut out, rows)?;
+    Ok(out)
+}
+
+/// При сравнении с оборотом у каждой своей карты учитываем только её сторону
+/// перевода. Число найденных операций и обычные финансовые отчёты остаются прежними.
+pub fn sum_filter_with_transfers(
+    conn: &Connection,
+    f: &Filter,
+    include_own_transfers: bool,
+) -> Result<Sums> {
+    let mut out = sum_filter(conn, f)?;
+    if !include_own_transfers || (!f.types.is_empty() && !f.types.iter().any(|t| t == "transfer")) {
+        return Ok(out);
+    }
+    let (where_sql, mut args) = where_clause(conn, f)?;
+    let scope = args.len() + 1;
+    args.push(f.account_id.clone().map_or(Value::Null, Value::Text));
+    let mut stmt = conn.prepare(&format!(
+        "WITH moves AS (
+             SELECT t.date, t.account_id, t.to_account_id, t.amount, t.to_amount,
+                    a.currency_code AS src_currency, dest.currency_code AS dest_currency
+             FROM transactions t
+             JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
+             JOIN accounts dest ON dest.id = t.to_account_id
+             LEFT JOIN categories c ON c.id = t.category_id
+             WHERE t.type = 'transfer' AND t.debt_id IS NULL
+               AND a.type <> 'debt' AND dest.type <> 'debt' AND {where_sql}
+         )
+         SELECT 'expense', date, amount, src_currency FROM moves WHERE ?{scope} IS NULL OR account_id = ?{scope}
+         UNION ALL
+         SELECT 'income', date, to_amount, dest_currency FROM moves WHERE ?{scope} IS NULL OR to_account_id = ?{scope}"
+    ))?;
+    // Один перевод даёт до двух сумм, но уже входит в count как одна запись.
+    add_rows(
+        conn,
+        &mut out,
+        stmt.query_map(params_from_iter(args.iter()), sum_row)?,
+    )?;
     Ok(out)
 }
 
@@ -1250,6 +1289,83 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn turnover_preserves_rows_and_counts_only_the_selected_cards_side() {
+        let f = fx();
+        let c = f.db.conn();
+        create(
+            c,
+            &txn("income", "2026-10-20", &f.card, 11_000, Some(&f.salary)),
+        )
+        .unwrap();
+        create(
+            c,
+            &txn("expense", "2026-10-20", &f.cash, 2_000, Some(&f.food)),
+        )
+        .unwrap();
+        create(c, &transfer(&f.card, &f.cash, 8_000, None)).unwrap();
+        create(c, &transfer(&f.cash, &f.card, 3_000, None)).unwrap();
+        let excluded = create(
+            c,
+            &txn("expense", "2026-10-20", &f.card, 300, Some(&f.food)),
+        )
+        .unwrap();
+        set_spending_excluded(c, &excluded, true).unwrap();
+        for counted in [false, true] {
+            let filter = Filter {
+                date_from: Some("2026-10-01".into()),
+                date_to: Some("2026-10-31".into()),
+                counted,
+                ..Default::default()
+            };
+            let sum = |filter: &Filter, include| {
+                let s = sum_filter_with_transfers(c, filter, include).unwrap();
+                assert_eq!(s.count, list(c, filter).unwrap().total);
+                (s.income, s.expense, s.total)
+            };
+            assert_eq!(sum(&filter, false), (11_000, 2_000, 9_000));
+            assert_eq!(sum(&filter, true), (22_000, 13_000, 9_000));
+            let card = Filter {
+                account_id: Some(f.card.clone()),
+                ..filter.clone()
+            };
+            assert_eq!(sum(&card, true), (14_000, 8_000, 6_000));
+            let cash = Filter {
+                account_id: Some(f.cash.clone()),
+                ..filter.clone()
+            };
+            assert_eq!(sum(&cash, true), (8_000, 5_000, 3_000));
+            let expenses = Filter {
+                types: vec!["expense".into()],
+                ..filter
+            };
+            assert_eq!(sum(&expenses, true), sum(&expenses, false));
+        }
+    }
+
+    #[test]
+    fn turnover_converts_each_transfer_leg_in_its_own_currency() {
+        let f = fx();
+        let c = f.db.conn();
+        create(c, &transfer(&f.card, &f.usd, 900_000, Some(10_000))).unwrap();
+        let all = Filter::default();
+        let rub = Filter {
+            account_id: Some(f.card.clone()),
+            ..Default::default()
+        };
+        let usd = Filter {
+            account_id: Some(f.usd.clone()),
+            ..Default::default()
+        };
+        let sum = |filter: &Filter| sum_filter_with_transfers(c, filter, true).unwrap();
+        assert!(sum(&rub).missing_rates.is_empty());
+        assert_eq!(sum(&usd).missing_rates, ["USD"]);
+        currencies::set_rate(c, "2026-10-20", "USD", "RUB", "95").unwrap();
+        assert_eq!((sum(&all).income, sum(&all).expense), (950_000, 900_000));
+        assert_eq!((sum(&usd).income, sum(&usd).expense), (950_000, 0));
+        assert_eq!((sum(&rub).income, sum(&rub).expense), (0, 900_000));
     }
 
     #[test]

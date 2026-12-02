@@ -2670,6 +2670,11 @@ mod tests {
         // Проценты — расход, основной долг — перевод, в расходы не входит.
         let s = reports::period_summary(f.db.conn(), "2026-11-01", "2026-11-30").unwrap();
         assert_eq!(s.expense, 450_000);
+        // Служебный счёт кредита не является второй картой пользователя.
+        let turnover =
+            transactions::sum_filter_with_transfers(f.db.conn(), &Default::default(), true)
+                .unwrap();
+        assert_eq!((turnover.income, turnover.expense), (0, 450_000));
         let cats =
             reports::by_category(f.db.conn(), "expense", "2026-11-01", "2026-11-30").unwrap();
         assert_eq!(cats.items[0].name, "Проценты по кредитам");

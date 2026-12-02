@@ -13,7 +13,7 @@ const TITLE: Record<ExplainKind, string> = {
   balance: "Как посчитан общий баланс",
   income: "Из чего сложились доходы",
   expense: "Из чего сложились расходы",
-  saldo: "Как посчитано сальдо месяца",
+  saldo: "Как посчитан итог за период",
   free: "Как посчитан свободный остаток",
 };
 
@@ -164,7 +164,7 @@ function Saldo({ from, to, onClose }: { from: string; to: string; onClose: () =>
   if (!inc || !exp) return null;
   return (
     <>
-      <p className="muted">Сальдо — доходы минус расходы за месяц. Переводы между своими счетами и корректировки баланса в него не входят.</p>
+      <p className="muted">Доходы минус расходы с {formatDate(from)} по {formatDate(to)}. Переводы между своими счетами и корректировки баланса в итог не входят.</p>
       <table className="table explain-table">
         <tbody>
           <tr data-testid="explain-row">

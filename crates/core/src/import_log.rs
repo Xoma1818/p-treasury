@@ -74,6 +74,7 @@ pub struct Saved {
 struct Candidate {
     id: String,
     split_id: Option<String>,
+    transfer: bool,
 }
 
 /// По счёту: записи и целые чеки, уже учтённые при исключении точных повторов.
@@ -107,6 +108,7 @@ fn candidates(
                 Ok(Candidate {
                     id: row.get(0)?,
                     split_id: None,
+                    transfer: true,
                 })
             },
         )?;
@@ -130,6 +132,7 @@ fn candidates(
         out.push(Candidate {
             id: id?,
             split_id: None,
+            transfer: false,
         });
     }
     // Разбитый чек: сумма частей равна сумме строки.
@@ -146,6 +149,7 @@ fn candidates(
                 Ok(Candidate {
                     id: r.get(0)?,
                     split_id: r.get(1)?,
+                    transfer: false,
                 })
             },
         )? {
@@ -171,6 +175,7 @@ fn candidates(
         out.push(Candidate {
             id: id?,
             split_id: None,
+            transfer: true,
         });
     }
     if let Some(reserved) = reserved {
@@ -287,6 +292,7 @@ fn plan(
         .map(|(list, input)| {
             input.kind != "transfer"
                 && list.len() == 1
+                && !list[0].transfer
                 && claims[&candidate_key(input, &list[0])] == 1
         })
         .collect();
@@ -376,6 +382,7 @@ pub fn save_with_raw(
         ImportEntries {
             inputs,
             raws,
+            transfer_sides: &[],
             exclusions: &[],
             purchase_keys: &[],
             skipped,
@@ -387,12 +394,20 @@ pub fn save_with_raw(
 
 pub(crate) struct ImportEntries<'a> {
     pub(crate) inputs: &'a [TxnInput],
+    pub(crate) transfer_sides: &'a [Vec<BankSide>],
     pub(crate) raws: &'a [Option<String>],
     pub(crate) exclusions: &'a [Option<ImportedExclusion>],
     pub(crate) purchase_keys: &'a [Option<String>],
     pub(crate) skipped: usize,
     pub(crate) reserved: &'a ReservedSources,
     pub(crate) review: Option<BankReview<'a>>,
+}
+
+/// Исходная сторона банковского перевода. Выписка может содержать обе стороны.
+pub(crate) struct BankSide {
+    pub(crate) account_id: String,
+    pub(crate) kind: &'static str,
+    pub(crate) payee: String,
 }
 
 pub(crate) struct BankReview<'a> {
@@ -473,6 +488,7 @@ pub(crate) fn save_entries(
     let ImportEntries {
         inputs,
         raws,
+        transfer_sides,
         exclusions,
         purchase_keys,
         skipped,
@@ -540,6 +556,14 @@ pub(crate) fn save_entries(
             params![id, t.account_id, t.kind, t.date, t.amount, raw],
         )?;
         out.added += 1;
+        for side in transfer_sides.get(i).into_iter().flatten() {
+            conn.execute(
+                "INSERT INTO import_links
+                   (transaction_id, account_id, import_id, kind, bank_date, bank_amount, bank_payee, auto)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                params![id, side.account_id, import_id, side.kind, t.date, t.amount, side.payee],
+            )?;
+        }
         if let Some(Some(key)) = purchase_keys.get(i) {
             conn.execute(
                 "UPDATE import_keys SET source_purchase_key = ?2 WHERE transaction_id = ?1",
@@ -701,7 +725,10 @@ pub(crate) fn remember_deleted(conn: &Connection, filter: &str, param: &str) -> 
                    WHERE {filter}
                    GROUP BY coalesce(t.split_id, t.id)
                    UNION ALL
-                   SELECT l.account_id, l.kind, l.bank_date, l.bank_amount, l.bank_payee, NULL
+                   SELECT l.account_id, l.kind, l.bank_date, l.bank_amount, l.bank_payee,
+                          CASE WHEN t.type = 'transfer' THEN
+                            CASE WHEN t.account_id = l.account_id THEN t.to_account_id ELSE t.account_id END
+                          END
                    FROM import_links l JOIN transactions t ON t.id = l.transaction_id
                    WHERE {filter}
                    GROUP BY coalesce(t.split_id, t.id), l.account_id, l.kind,
@@ -923,6 +950,7 @@ pub fn accept(conn: &Connection, id: &str) -> Result<String> {
         let old = Candidate {
             id: s.old_id.clone(),
             split_id,
+            transfer: false,
         };
         let source = imported_payee(conn, &s.new_id, &bank)?;
         link(conn, &old, &bank, source.as_deref(), &s.import_id, false)?;
@@ -989,6 +1017,7 @@ pub fn accept(conn: &Connection, id: &str) -> Result<String> {
             let c = Candidate {
                 id: transfer.clone(),
                 split_id: None,
+                transfer: true,
             };
             let source = imported_payee(conn, side_id, input)?;
             link(conn, &c, input, source.as_deref(), &import_id, false)?;
@@ -1489,6 +1518,7 @@ mod tests {
                 ImportEntries {
                     inputs: &inputs,
                     raws: &[],
+                    transfer_sides: &[],
                     exclusions: &[],
                     purchase_keys: &[],
                     skipped: 0,
@@ -1566,6 +1596,7 @@ mod tests {
             ImportEntries {
                 inputs: &fresh,
                 raws: &[],
+                transfer_sides: &[],
                 exclusions: &[],
                 purchase_keys: &[],
                 skipped: 0,
@@ -1662,13 +1693,30 @@ mod tests {
             )
             .unwrap());
         }
-        let linked = save(
+        let linked = save_entries(
             c,
             Origin::Manual,
             "новая.csv",
             Some("Т-Банк"),
-            &[expense],
-            0,
+            ImportEntries {
+                inputs: &[expense],
+                raws: &[],
+                exclusions: &[],
+                purchase_keys: &[],
+                transfer_sides: &[],
+                skipped: 0,
+                reserved: &ReservedSources::new(),
+                review: Some(BankReview {
+                    lines: &[2],
+                    decisions: &[(
+                        2,
+                        BankImportDecision::Link {
+                            transaction_id: transfer.clone(),
+                        },
+                    )]
+                    .into(),
+                }),
+            },
         )
         .unwrap();
         assert_eq!(linked.linked, 1);
@@ -1852,7 +1900,13 @@ mod tests {
             ),
         ];
         let r = save(c, Origin::Manual, "t.csv", Some("Т-Банк"), &rows, 0).unwrap();
-        assert_eq!((r.added, r.linked), (0, 2));
+        assert_eq!((r.added, r.linked, r.suggested), (1, 1, 1));
+        let suggestion = suggestions(c)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.old.id == transfer)
+            .unwrap();
+        accept(c, &suggestion.id).unwrap();
         assert_eq!(count(c), before);
         let links: i64 = c
             .query_row("SELECT count(*) FROM import_links", [], |r| r.get(0))
