@@ -16,7 +16,7 @@ WITH excluded_categories(id) AS (
     SELECT child.id FROM categories child JOIN categories parent ON child.parent_id = parent.id
     WHERE parent.spending_excluded = 1
 ), excluded_rows(id) AS (
-    SELECT id FROM transactions WHERE spending_excluded = 1
+    SELECT id FROM transactions WHERE spending_excluded = 1 AND refund_of IS NULL
     UNION
     SELECT t.id FROM transactions t WHERE t.category_id IN (SELECT id FROM excluded_categories)
         AND (t.type = 'expense' OR t.refund = 1)
@@ -35,12 +35,14 @@ BEGIN
     UPDATE transactions SET spending_excluded = 0 WHERE id = NEW.id;
 END;
 
--- При удалении покупки существующий возврат остаётся самостоятельной записью.
--- Сохраняем ручную отметку до обнуления ссылки refund_of внешним ключом.
-CREATE TRIGGER keep_refund_spending_exclusion BEFORE DELETE ON transactions
-WHEN OLD.spending_excluded = 1 AND OLD.type = 'expense'
+-- При удалении покупки внешний ключ обнуляет refund_of. Возврат заранее
+-- хранит запасную отметку: пока связь существует, решает сама покупка.
+-- Маркер копируется при создании возврата и при переключении правила покупки.
+CREATE TRIGGER initialize_refund_spending_exclusion AFTER INSERT ON transactions
+WHEN NEW.refund_of IS NOT NULL AND NEW.spending_excluded = 0 AND
+     (SELECT spending_excluded FROM transactions WHERE id = NEW.refund_of) = 1
 BEGIN
-    UPDATE transactions SET spending_excluded = 1 WHERE refund_of = OLD.id;
+    UPDATE transactions SET spending_excluded = 1 WHERE id = NEW.id;
 END;
 
 -- Распределение по бюджетному месяцу повторяет миграцию 0018. Во всех его

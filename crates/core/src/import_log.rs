@@ -21,7 +21,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use crate::csv_import::{BankImportDecision, BankImportDecisions};
+use crate::csv_import::{BankImportDecision, BankImportDecisions, ImportedExclusion};
 use crate::error::invalid;
 use crate::transactions::{self, TxnInput};
 use crate::{ids, time, Error, Result};
@@ -387,7 +387,7 @@ pub fn save_with_raw(
 pub(crate) struct ImportEntries<'a> {
     pub(crate) inputs: &'a [TxnInput],
     pub(crate) raws: &'a [Option<String>],
-    pub(crate) exclusions: &'a [Option<crate::csv_import::ImportedExclusion>],
+    pub(crate) exclusions: &'a [Option<ImportedExclusion>],
     pub(crate) skipped: usize,
     pub(crate) reserved: &'a ReservedSources,
     pub(crate) review: Option<BankReview<'a>>,
@@ -515,15 +515,16 @@ pub(crate) fn save_entries(
             WriteDecision::Add => {}
         }
         let id = transactions::create(conn, t)?;
-        use crate::csv_import::ImportedExclusion;
         let assign_batch = match exclusions.get(i).copied().flatten() {
             Some(ImportedExclusion::Individual) => {
                 "UPDATE transactions SET import_id = ?2, spending_excluded = 1 WHERE id = ?1"
             }
             // Выгрузка журнала переносит операции. Правила целевого бюджета задаёт пользователь.
             Some(ImportedExclusion::Category) => {
-                "UPDATE transactions SET import_id = ?2, spending_excluded =
-                    (id NOT IN (SELECT id FROM spending_excluded_transactions)) WHERE id = ?1"
+                "UPDATE transactions SET import_id = ?2, spending_excluded = NOT EXISTS (
+                    SELECT 1 FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
+                    WHERE c.id = transactions.category_id AND (c.spending_excluded OR p.spending_excluded)
+                 ) WHERE id = ?1"
             }
             None => "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
         };

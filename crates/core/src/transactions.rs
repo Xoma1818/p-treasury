@@ -239,8 +239,10 @@ pub fn set_spending_excluded(conn: &Connection, id: &str, excluded: bool) -> Res
         return invalid("изменить учёт можно у расхода; связанный возврат следует за покупкой");
     }
     conn.execute(
-        "UPDATE transactions SET spending_excluded = ?2, updated_at = ?3
-         WHERE (id = ?1 OR split_id = ?4) AND spending_excluded <> ?2",
+        "WITH purchases(id) AS (SELECT id FROM transactions WHERE id = ?1 OR split_id = ?4)
+         UPDATE transactions SET spending_excluded = ?2, updated_at = ?3
+         WHERE spending_excluded <> ?2
+           AND (id IN (SELECT id FROM purchases) OR refund_of IN (SELECT id FROM purchases))",
         params![id, excluded, time::now_utc(), split_id],
     )?;
     Ok(())
@@ -530,7 +532,8 @@ const SELECT: &str =
         (SELECT group_concat(name, char(31)) FROM
             (SELECT g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
              WHERE tt.transaction_id = t.id ORDER BY g.name)),
-        t.refund, t.refund_of, t.count_date, a.currency_code, t.spending_excluded,
+        t.refund, t.refund_of, t.count_date, a.currency_code,
+        t.spending_excluded AND t.refund_of IS NULL,
         t.id IN (SELECT id FROM spending_excluded_transactions)
  FROM transactions t
  JOIN accounts a ON a.id = t.account_id
@@ -1266,6 +1269,7 @@ mod tests {
             &txn("expense", "2026-10-20", &f.cash, 62_400, Some(&f.lunch)),
         )
         .unwrap();
+        set_spending_excluded(c, &buy, true).unwrap();
         let refund = crate::refunds::create(
             c,
             &crate::refunds::RefundInput {
@@ -1278,6 +1282,8 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(get(c, &refund).unwrap().spending_excluded_effective);
+        set_spending_excluded(c, &buy, false).unwrap();
         let raw = Filter::default();
         let period = Filter {
             counted: true,
@@ -1330,7 +1336,14 @@ mod tests {
         set_spending_excluded(c, &buy, false).unwrap();
         verify(c, 42_400, 2);
         set_spending_excluded(c, &buy, true).unwrap();
-        delete(c, &buy).unwrap();
+        undo.record(c, "Удалить покупку", |c| delete(c, &buy))
+            .unwrap();
+        undo.undo(c).unwrap();
+        let linked = get(c, &refund).unwrap();
+        assert!(linked.spending_excluded_effective && !linked.spending_excluded);
+        assert_eq!(linked.refund_of.as_ref(), Some(&buy));
+        verify(c, 0, 0);
+        undo.redo(c).unwrap();
         let orphan = get(c, &refund).unwrap();
         assert!(orphan.spending_excluded && orphan.refund_of.is_none());
         assert_eq!(sum_filter(c, &raw).unwrap().expense, 0);
