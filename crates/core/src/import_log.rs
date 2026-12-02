@@ -21,7 +21,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use crate::csv_import::{BankImportDecision, BankImportDecisions};
+use crate::csv_import::{BankImportDecision, BankImportDecisions, ImportedExclusion};
 use crate::error::invalid;
 use crate::transactions::{self, TxnInput};
 use crate::{ids, time, Error, Result};
@@ -376,6 +376,8 @@ pub fn save_with_raw(
         ImportEntries {
             inputs,
             raws,
+            exclusions: &[],
+            purchase_keys: &[],
             skipped,
             reserved: &ReservedSources::new(),
             review: None,
@@ -386,6 +388,8 @@ pub fn save_with_raw(
 pub(crate) struct ImportEntries<'a> {
     pub(crate) inputs: &'a [TxnInput],
     pub(crate) raws: &'a [Option<String>],
+    pub(crate) exclusions: &'a [Option<ImportedExclusion>],
+    pub(crate) purchase_keys: &'a [Option<String>],
     pub(crate) skipped: usize,
     pub(crate) reserved: &'a ReservedSources,
     pub(crate) review: Option<BankReview<'a>>,
@@ -469,6 +473,8 @@ pub(crate) fn save_entries(
     let ImportEntries {
         inputs,
         raws,
+        exclusions,
+        purchase_keys,
         skipped,
         reserved,
         review,
@@ -512,10 +518,20 @@ pub(crate) fn save_entries(
             WriteDecision::Add => {}
         }
         let id = transactions::create(conn, t)?;
-        conn.execute(
-            "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
-            params![id, import_id],
-        )?;
+        let assign_batch = match exclusions.get(i).copied().flatten() {
+            Some(ImportedExclusion::Individual) => {
+                "UPDATE transactions SET import_id = ?2, spending_excluded = 1 WHERE id = ?1"
+            }
+            // Выгрузка журнала переносит операции. Правила целевого бюджета задаёт пользователь.
+            Some(ImportedExclusion::Category) => {
+                "UPDATE transactions SET import_id = ?2, spending_excluded = NOT EXISTS (
+                    SELECT 1 FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
+                    WHERE c.id = transactions.category_id AND (c.spending_excluded OR p.spending_excluded)
+                 ) WHERE id = ?1"
+            }
+            None => "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
+        };
+        conn.execute(assign_batch, params![id, import_id])?;
         // Ключ строки банка: повтор узнаётся и после правки записи (B3).
         conn.execute(
             "INSERT OR REPLACE INTO import_keys
@@ -524,6 +540,12 @@ pub(crate) fn save_entries(
             params![id, t.account_id, t.kind, t.date, t.amount, raw],
         )?;
         out.added += 1;
+        if let Some(Some(key)) = purchase_keys.get(i) {
+            conn.execute(
+                "UPDATE import_keys SET source_purchase_key = ?2 WHERE transaction_id = ?1",
+                params![id, key],
+            )?;
+        }
         if review.is_none() {
             for c in list.iter().take(MAX_CANDIDATES) {
                 suggest(conn, &import_id, "same", &id, &c.id, &now)?;
@@ -1077,6 +1099,10 @@ fn restore_exprs(conn: &Connection) -> Result<(Vec<String>, Vec<String>)> {
         .iter()
         .map(|c| {
             let v = format!("json_extract(row_json, '$.\"{c}\"')");
+            // Снимки до схемы 33 не содержат нового обязательного поля.
+            if c == "spending_excluded" {
+                return format!("coalesce({v}, 0)");
+            }
             match fks.iter().find(|(from, _, _)| from == c) {
                 Some((_, table, to)) if c != "account_id" => format!(
                     "CASE WHEN EXISTS (SELECT 1 FROM \"{table}\" WHERE \"{to}\" = {v}) THEN {v} END"
@@ -1116,7 +1142,7 @@ fn remember_convert(
                                       WHERE transaction_id = t.id)),
                     (SELECT json_group_array(json_object('account_id', account_id, 'kind', kind,
                               'bank_date', bank_date, 'bank_amount', bank_amount,
-                              'bank_payee', bank_payee))
+                              'bank_payee', bank_payee, 'source_purchase_key', source_purchase_key))
                      FROM import_keys WHERE transaction_id = t.id)
              FROM transactions t WHERE id = ?2"
         ),
@@ -1262,10 +1288,10 @@ fn restore_absorb(conn: &Connection, import_id: &str, side: &str) -> Result<()> 
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO import_keys
-           (transaction_id, account_id, kind, bank_date, bank_amount, bank_payee)
+           (transaction_id, account_id, kind, bank_date, bank_amount, bank_payee, source_purchase_key)
          SELECT ?1, json_extract(value, '$.account_id'), json_extract(value, '$.kind'),
                 json_extract(value, '$.bank_date'), json_extract(value, '$.bank_amount'),
-                json_extract(value, '$.bank_payee')
+                json_extract(value, '$.bank_payee'), json_extract(value, '$.source_purchase_key')
          FROM json_each(?2)",
         params![side, keys],
     )?;
@@ -1463,6 +1489,8 @@ mod tests {
                 ImportEntries {
                     inputs: &inputs,
                     raws: &[],
+                    exclusions: &[],
+                    purchase_keys: &[],
                     skipped: 0,
                     reserved: &ReservedSources::new(),
                     review: Some(BankReview {
@@ -1538,6 +1566,8 @@ mod tests {
             ImportEntries {
                 inputs: &fresh,
                 raws: &[],
+                exclusions: &[],
+                purchase_keys: &[],
                 skipped: 0,
                 reserved: &ReservedSources::new(),
                 review: Some(BankReview {

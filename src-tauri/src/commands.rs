@@ -581,6 +581,19 @@ pub fn category_rename_apply(state: State<AppState>, ids: Vec<String>) -> CmdRes
 }
 
 #[tauri::command(async)]
+pub fn set_category_spending_excluded(
+    state: State<AppState>,
+    id: String,
+    excluded: bool,
+) -> CmdResult<()> {
+    with_undo(
+        &state,
+        "Учёт категории в расходах",
+        |c| categories::set_spending_excluded(c, &id, excluded),
+    )
+}
+
+#[tauri::command(async)]
 pub fn archive_category(state: State<AppState>, id: String, archived: bool) -> CmdResult<()> {
     with_undo(&state, "Архивация категории", |c| {
         categories::set_archived(c, &id, archived)
@@ -658,6 +671,17 @@ pub fn split_expense(
 pub fn update_transaction(state: State<AppState>, id: String, input: TxnInput) -> CmdResult<()> {
     with_undo(&state, "Изменение операции", |c| {
         transactions::update(c, &id, &input)
+    })
+}
+
+#[tauri::command(async)]
+pub fn set_transaction_spending_excluded(
+    state: State<AppState>,
+    id: String,
+    excluded: bool,
+) -> CmdResult<()> {
+    with_undo(&state, "Учёт покупки в расходах", |c| {
+        transactions::set_spending_excluded(c, &id, excluded)
     })
 }
 

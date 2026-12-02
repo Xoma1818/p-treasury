@@ -27,7 +27,7 @@ pub fn streak(conn: &Connection, today: &str) -> Result<u32> {
         return Ok(0);
     };
     let mut stmt = conn.prepare(
-        "SELECT max(date) FROM transactions
+        "SELECT max(date) FROM counted_transactions
          WHERE status = 'cleared' AND type = 'expense' AND date <= ?1",
     )?;
     let last: Option<String> = stmt.query_row([today], |r| r.get(0))?;
@@ -84,7 +84,7 @@ pub fn last_week(conn: &Connection, today: &str) -> Result<WeekSummary> {
     let base = currencies::base_currency(conn)?;
     let mut stmt = conn.prepare(
         "SELECT COALESCE(p.name, c.name), CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code, t.date
-         FROM transactions t
+         FROM counted_transactions t
          JOIN accounts a ON a.id = t.account_id
          JOIN categories c ON c.id = t.category_id
          LEFT JOIN categories p ON p.id = c.parent_id

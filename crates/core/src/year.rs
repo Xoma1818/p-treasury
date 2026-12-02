@@ -92,7 +92,7 @@ pub fn review(conn: &Connection, year: i32, today: &str) -> Result<YearReview> {
 
     let mut stmt = conn.prepare(
         "SELECT t.date, t.amount, a.currency_code, trim(coalesce(t.payee, '')), c.name
-         FROM transactions t
+         FROM counted_transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id
          WHERE t.status = 'cleared' AND t.type = 'expense' AND t.date BETWEEN ?1 AND ?2",

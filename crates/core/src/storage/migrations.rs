@@ -176,6 +176,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "invest_plan_currency",
         sql: include_str!("../../migrations/0032_invest_plan_currency.sql"),
     },
+    Migration {
+        version: 33,
+        name: "spending_exclusions",
+        sql: include_str!("../../migrations/0033_spending_exclusions.sql"),
+    },
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

@@ -58,4 +58,19 @@ describe("Г8: таблица операций", () => {
     const yen = [t("y1", { currencySymbol: "¥", currencyCode: "CNY", amount: 10000 }), t("y2", { currencySymbol: "¥", currencyCode: "JPY", minorUnits: 0, amount: 100 })];
     expect(groupRows(yen, "category")[0].total).toBeNull();
   });
+
+  it("в группе видны исключённые строки, но в итог попадают только учитываемые позиции и возвраты", () => {
+    const rows = [
+      t("excluded-usd", { spendingExcludedEffective: true, currencyCode: "USD", currencySymbol: "$", amount: 455 }),
+      t("part-1", { splitId: "receipt", amount: 250 }),
+      t("part-2", { splitId: "receipt", amount: 120, spendingExcludedEffective: true }),
+      t("refund", { type: "income", refund: true, amount: 40 }),
+      t("excluded-refund", { type: "income", refund: true, amount: 35, spendingExcludedEffective: true }),
+      t("transfer", { type: "transfer", amount: 100000 }),
+    ];
+    const [group] = groupRows(rows, "day");
+    expect(group.rows).toHaveLength(5);
+    expect(group.total).toEqual({ amount: -210, currencyCode: "RUB", symbol: "₽", minorUnits: 2 });
+    expect(groupRows([rows[0]], "day")[0].total).toBeNull();
+  });
 });

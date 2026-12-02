@@ -117,7 +117,7 @@ pub fn range(conn: &Connection, first: NaiveDate, last: NaiveDate, today: &str) 
 
     // Операции: доходы и расходы (переводы и корректировки не считаются).
     let mut stmt = conn.prepare(
-        "SELECT t.type, t.date, t.amount, a.currency_code, t.refund FROM transactions t
+        "SELECT t.type, t.date, t.amount, a.currency_code, t.refund FROM counted_transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type IN ('income', 'expense') AND t.date BETWEEN ?1 AND ?2",
     )?;
@@ -368,7 +368,7 @@ pub fn year_heat(conn: &Connection, year: i32) -> Result<YearHeat> {
     // округлённых пересчётов, иначе день «Года» и календаря расходился на копейку.
     let mut stmt = conn.prepare(
         "SELECT t.date, a.currency_code, sum(CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END)
-         FROM transactions t
+         FROM counted_transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND (t.type = 'expense' OR t.refund = 1) AND t.date BETWEEN ?1 AND ?2
          GROUP BY t.date, a.currency_code, CASE WHEN a.currency_code = ?3 THEN '' ELSE t.id END",

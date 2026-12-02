@@ -190,7 +190,7 @@ fn payments(conn: &Connection, today: &str) -> Result<HashMap<(String, String), 
     let since = (today_d - Duration::days(LOOKBACK_DAYS)).to_string();
     let mut stmt = conn.prepare(
         "SELECT t.date, t.amount, trim(t.payee), c.name, a.currency_code, cur.symbol, cur.minor_units, t.id
-         FROM transactions t
+         FROM counted_transactions t
          JOIN accounts a ON a.id = t.account_id
          JOIN currencies cur ON cur.code = a.currency_code
          LEFT JOIN categories c ON c.id = t.category_id

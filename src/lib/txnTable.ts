@@ -140,14 +140,15 @@ export function groupRows(items: Txn[], g: Group): RowGroup[] {
     const [key, label] = groupOf(r, g);
     let grp = out.get(key);
     if (!grp) {
-      const t = first(r);
-      grp = { key, label, rows: [], total: { amount: 0, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits }, symbols: new Set() };
+      grp = { key, label, rows: [], total: null, symbols: new Set() };
       out.set(key, grp);
     }
     grp.rows.push(r);
     for (const t of r.kind === "txn" ? [r.txn] : r.parts) {
+      if (t.spendingExcludedEffective) continue;
       grp.symbols.add(t.currencyCode);
-      if (grp.total) grp.total.amount += signed(t);
+      grp.total ??= { amount: 0, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits };
+      grp.total.amount += signed(t);
     }
   }
   return [...out.values()].map(({ symbols, ...grp }) => ({ ...grp, total: symbols.size === 1 ? grp.total : null }));

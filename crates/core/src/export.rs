@@ -6,7 +6,7 @@
 //! CSV — UTF-8 с BOM и разделителем `;`, чтобы русский Excel открывал его
 //! двойным щелчком; суммы с десятичной запятой, даты `ДД.ММ.ГГГГ`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -241,6 +241,8 @@ pub const TXN_HEADERS: [&str; 12] = [
     // Только у возврата, учтённого в месяце покупки: дата покупки.
     "Дата для бюджета",
 ];
+pub(crate) const SPENDING_EXCLUSION_HEADER: &str = "Не учитывать в расходах";
+pub(crate) const PURCHASE_KEY_HEADER: &str = "Ключ покупки";
 
 pub fn txn_type_name(kind: &str) -> &'static str {
     match kind {
@@ -315,11 +317,46 @@ pub fn transactions_sheet(conn: &Connection, filter: &Filter) -> Result<Sheet> {
     let base_mu = currencies::minor_units(conn, &base)?;
     let mut s = Sheet::new("Операции", &TXN_HEADERS);
     let currencies = account_currencies(conn)?;
-    for t in all_transactions(conn, filter)? {
+    let rows = all_transactions(conn, filter)?;
+    let has_exclusions = rows.iter().any(|t| t.spending_excluded_effective);
+    if has_exclusions {
+        s.headers.push(SPENDING_EXCLUSION_HEADER.into());
+    }
+    let linked_purchases: HashSet<_> = rows
+        .iter()
+        .filter(|_| has_exclusions)
+        .filter_map(|t| t.refund_of.clone())
+        .collect();
+    if !linked_purchases.is_empty() {
+        s.headers.push(PURCHASE_KEY_HEADER.into());
+    }
+    for t in rows {
         let currency = currencies
             .get(&t.account_id)
             .ok_or(Error::NotFound("счёт"))?;
-        s.rows.push(txn_row(conn, &t, currency, &base, base_mu)?);
+        let mut row = txn_row(conn, &t, currency, &base, base_mu)?;
+        if has_exclusions {
+            row.push(if t.spending_excluded_effective {
+                Cell::text(
+                    match (t.refund, t.refund_of.is_some(), t.spending_excluded) {
+                        (true, false, _) => "Да (возврат без покупки)",
+                        (true, true, _) => "По покупке",
+                        (false, _, true) => "Да",
+                        (false, _, false) => "По категории",
+                    },
+                )
+            } else {
+                Cell::Empty
+            });
+        }
+        if !linked_purchases.is_empty() {
+            row.push(if linked_purchases.contains(&t.id) {
+                Cell::text(&t.id)
+            } else {
+                Cell::opt(&t.refund_of)
+            });
+        }
+        s.rows.push(row);
     }
     Ok(s)
 }

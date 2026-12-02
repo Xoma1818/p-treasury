@@ -49,6 +49,17 @@
   margin: 4px 0;
 }
 
+.txn-table .spending-action {
+  margin-inline-start: 6px;
+  vertical-align: middle;
+}
+
+@media (hover: hover) {
+  .txn-table tr:not(:hover):not(:focus-within) .spending-action.icon-btn {
+    opacity: 0;
+  }
+}
+
 /* Общий нижний край журнала: место под обе полосы задаёт их содержимое. */
 .journal-feedback:has(.sel-bar) {
   position: sticky;

@@ -65,6 +65,9 @@ pub struct Txn {
     pub count_date: Option<String>,
     /// Код валюты счёта (итоги групп различают валюты с одним символом).
     pub currency_code: String,
+    pub spending_excluded: bool,
+    /// Итоговое правило с учётом категории, её родителя и покупки для возврата.
+    pub spending_excluded_effective: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counted_share: Option<CountedShare>,
 }
@@ -219,6 +222,30 @@ fn existing(conn: &Connection, id: &str) -> Result<Existing> {
 
 pub fn update(conn: &Connection, id: &str, input: &TxnInput) -> Result<()> {
     update_fields(conn, id, input, None)
+}
+
+/// Явное правило расхода. Чек редактируется целиком, поэтому все его части
+/// переключаются одним запросом. После удаления покупки её возврат самостоятелен.
+pub fn set_spending_excluded(conn: &Connection, id: &str, excluded: bool) -> Result<()> {
+    let (kind, split_id, orphan_refund): (String, Option<String>, bool) = conn
+        .query_row(
+            "SELECT type, split_id, refund = 1 AND refund_of IS NULL FROM transactions WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error::NotFound("операция"))?;
+    if kind != "expense" && !orphan_refund {
+        return invalid("изменить учёт можно у расхода; связанный возврат следует за покупкой");
+    }
+    conn.execute(
+        "WITH purchases(id) AS (SELECT id FROM transactions WHERE id = ?1 OR split_id = ?4)
+         UPDATE transactions SET spending_excluded = ?2, updated_at = ?3
+         WHERE spending_excluded <> ?2
+           AND (id IN (SELECT id FROM purchases) OR refund_of IN (SELECT id FROM purchases))",
+        params![id, excluded, time::now_utc(), split_id],
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -505,7 +532,9 @@ const SELECT: &str =
         (SELECT group_concat(name, char(31)) FROM
             (SELECT g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
              WHERE tt.transaction_id = t.id ORDER BY g.name)),
-        t.refund, t.refund_of, t.count_date, a.currency_code
+        t.refund, t.refund_of, t.count_date, a.currency_code,
+        t.spending_excluded AND t.refund_of IS NULL,
+        t.id IN (SELECT id FROM spending_excluded_transactions)
  FROM transactions t
  JOIN accounts a ON a.id = t.account_id
  JOIN currencies ca ON ca.code = a.currency_code
@@ -547,6 +576,8 @@ fn map(r: &rusqlite::Row) -> rusqlite::Result<Txn> {
         refund_of: r.get(24)?,
         count_date: r.get(25)?,
         currency_code: r.get(26)?,
+        spending_excluded: r.get(27)?,
+        spending_excluded_effective: r.get(28)?,
         counted_share: None,
     })
 }
@@ -560,6 +591,9 @@ pub fn get(conn: &Connection, id: &str) -> Result<Txn> {
 /// Условие WHERE и его параметры для фильтра.
 fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
     let mut wh = vec!["t.status = 'cleared'".to_string()];
+    if f.counted {
+        wh.push("t.id NOT IN (SELECT id FROM spending_excluded_transactions)".into());
+    }
     if f.counted && f.budget_month.is_some() {
         wh.push(crate::budgets::ACTUAL_SCOPE.to_string());
     }
@@ -957,12 +991,15 @@ pub struct Sums {
     pub missing_rates: Vec<String>,
 }
 
+type SumRow = (String, String, i64, String);
+
 fn add_rows(
     conn: &Connection,
     out: &mut Sums,
-    rows: impl IntoIterator<Item = (String, String, i64, String)>,
+    rows: impl IntoIterator<Item = rusqlite::Result<SumRow>>,
 ) -> Result<()> {
-    for (kind, date, amount, cur) in rows {
+    for row in rows {
+        let (kind, date, amount, cur) = row?;
         out.count += 1;
         if !matches!(kind.as_str(), "expense" | "income") {
             continue;
@@ -978,7 +1015,7 @@ fn add_rows(
     Ok(())
 }
 
-fn sum_row(r: &rusqlite::Row) -> rusqlite::Result<(String, String, i64, String)> {
+fn sum_row(r: &rusqlite::Row) -> rusqlite::Result<SumRow> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
 }
 
@@ -988,22 +1025,17 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
         base_currency: crate::currencies::base_currency(conn)?,
         ..Default::default()
     };
-    let mut unique: Vec<&String> = ids.iter().collect();
-    unique.sort();
-    unique.dedup();
-    for chunk in unique.chunks(500) {
-        let marks = vec!["?"; chunk.len()].join(", ");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT CASE WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
-                    CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
-             FROM transactions t
-             JOIN accounts a ON a.id = t.account_id WHERE t.id IN ({marks})"
-        ))?;
-        let rows = stmt
-            .query_map(params_from_iter(chunk.iter()), sum_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        add_rows(conn, &mut out, rows)?;
-    }
+    // Один параметр для любого размера выделения. IN не удваивает повторы;
+    // набор исключений строится один раз для всего запроса.
+    let selection = serde_json::to_string(ids).expect("массив строк");
+    let mut stmt = conn.prepare(
+        "SELECT CASE WHEN t.id IN (SELECT id FROM spending_excluded_transactions) THEN 'excluded'
+                     WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
+                CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.id IN (SELECT value FROM json_each(?1))",
+    )?;
+    add_rows(conn, &mut out, stmt.query_map([selection], sum_row)?)?;
     Ok(out)
 }
 
@@ -1042,26 +1074,23 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
                AND (?{to} IS NULL OR p.date <= ?{to})"
         ))?;
         let mut count = 0;
-        let rows = stmt
-            .query_map(params_from_iter(args.iter()), |r| {
-                count = r.get(4)?;
-                sum_row(r)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            count = r.get(4)?;
+            sum_row(r)
+        })?;
         add_rows(conn, &mut out, rows)?;
         out.count = count;
         return Ok(out);
     }
     let mut stmt = conn.prepare(&format!(
-        "SELECT CASE WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
+        "SELECT CASE WHEN t.id IN (SELECT id FROM spending_excluded_transactions) THEN 'excluded'
+                     WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
                     CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
              FROM transactions t
          JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
          LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}"
     ))?;
-    let rows = stmt
-        .query_map(params_from_iter(args.iter()), sum_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = stmt.query_map(params_from_iter(args.iter()), sum_row)?;
     add_rows(conn, &mut out, rows)?;
     Ok(out)
 }
@@ -1221,6 +1250,129 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn spending_exclusions_keep_cash_and_journal_rows_and_follow_refunds() {
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let move_id = create(c, &transfer(&f.card, &f.cash, 3_500_000, None)).unwrap();
+        let buy = create(
+            c,
+            &txn("expense", "2026-10-20", &f.cash, 62_400, Some(&f.lunch)),
+        )
+        .unwrap();
+        set_spending_excluded(c, &buy, true).unwrap();
+        let refund = crate::refunds::create(
+            c,
+            &crate::refunds::RefundInput {
+                of: buy.clone(),
+                date: "2026-11-01".into(),
+                account_id: None,
+                amount: 20_000,
+                in_purchase_month: true,
+                note: None,
+            },
+        )
+        .unwrap();
+        assert!(get(c, &refund).unwrap().spending_excluded_effective);
+        set_spending_excluded(c, &buy, false).unwrap();
+        let raw = Filter::default();
+        let period = Filter {
+            counted: true,
+            types: vec!["expense".into()],
+            ..Default::default()
+        };
+        let ids = [buy.clone(), refund.clone(), move_id.clone()];
+        let verify = |c: &Connection, expense: i64, counted: i64| {
+            let sums = sum_filter(c, &raw).unwrap();
+            assert_eq!((sums.count, sums.income, sums.expense), (3, 0, expense));
+            assert_eq!(list(c, &raw).unwrap().items.len(), 3);
+            assert_eq!(list(c, &period).unwrap().total, counted);
+            assert_eq!(sum_filter(c, &period).unwrap().expense, expense);
+            assert_eq!(sum_ids(c, &ids).unwrap().expense, expense);
+            assert_eq!(
+                crate::reports::period_summary(c, "2026-10-01", "2026-10-31")
+                    .unwrap()
+                    .expense,
+                expense
+            );
+            assert_eq!(accounts::balance(c, &f.card, None).unwrap(), 6_500_000);
+            assert_eq!(accounts::balance(c, &f.cash, None).unwrap(), 3_457_600);
+        };
+        verify(c, 42_400, 2);
+        assert!(set_spending_excluded(c, &move_id, true).is_err());
+        assert!(set_spending_excluded(c, &refund, true).is_err());
+        assert!(categories::set_spending_excluded(c, &f.salary, true).is_err());
+        assert!(set_spending_excluded(c, "нет операции", true).is_err());
+        let mut undo = crate::undo::Journal::default();
+        undo.record(c, "Правило категории", |c| {
+            categories::set_spending_excluded(c, &f.cafe, true)
+        })
+        .unwrap();
+        verify(c, 0, 0);
+        let cat = categories::list(c, false)
+            .unwrap()
+            .into_iter()
+            .find(|cat| cat.id == f.lunch)
+            .unwrap();
+        assert!(!cat.spending_excluded && cat.spending_excluded_effective);
+        let purchase = get(c, &buy).unwrap();
+        assert!(!purchase.spending_excluded && purchase.spending_excluded_effective);
+        undo.undo(c).unwrap();
+        verify(c, 42_400, 2);
+        undo.redo(c).unwrap();
+        set_spending_excluded(c, &buy, true).unwrap();
+        categories::set_spending_excluded(c, &f.cafe, false).unwrap();
+        assert!(get(c, &refund).unwrap().spending_excluded_effective);
+        verify(c, 0, 0);
+        set_spending_excluded(c, &buy, false).unwrap();
+        verify(c, 42_400, 2);
+        set_spending_excluded(c, &buy, true).unwrap();
+        undo.record(c, "Удалить покупку", |c| delete(c, &buy))
+            .unwrap();
+        undo.undo(c).unwrap();
+        let linked = get(c, &refund).unwrap();
+        assert!(linked.spending_excluded_effective && !linked.spending_excluded);
+        assert_eq!(linked.refund_of.as_ref(), Some(&buy));
+        verify(c, 0, 0);
+        undo.redo(c).unwrap();
+        let orphan = get(c, &refund).unwrap();
+        assert!(orphan.spending_excluded && orphan.refund_of.is_none());
+        assert_eq!(sum_filter(c, &raw).unwrap().expense, 0);
+        set_spending_excluded(c, &refund, false).unwrap();
+        assert_eq!(sum_filter(c, &raw).unwrap().expense, -20_000);
+    }
+
+    #[test]
+    fn spread_exclusion_removes_each_share_and_type_change_clears_rule() {
+        let f = fx();
+        let c = f.db.conn();
+        let expense = txn("expense", "2026-10-20", &f.card, 10_001, Some(&f.food));
+        let id = create(c, &expense).unwrap();
+        set_spread(c, &id, Some(3)).unwrap();
+        let months = |c: &Connection| {
+            ["10", "11", "12"].map(|m| {
+                crate::reports::period_summary(c, &format!("2026-{m}-01"), &format!("2026-{m}-30"))
+                    .unwrap()
+                    .expense
+            })
+        };
+        assert_eq!(months(c), [3335, 3333, 3333]);
+        set_spending_excluded(c, &id, true).unwrap();
+        assert_eq!(months(c), [0; 3]);
+        assert_eq!(get(c, &id).unwrap().spread_months, Some(3));
+        set_spending_excluded(c, &id, false).unwrap();
+        assert_eq!(months(c), [3335, 3333, 3333]);
+        set_spending_excluded(c, &id, true).unwrap();
+        update(
+            c,
+            &id,
+            &txn("income", "2026-10-20", &f.card, 10_001, Some(&f.salary)),
+        )
+        .unwrap();
+        assert!(!get(c, &id).unwrap().spending_excluded_effective);
+        assert_eq!(sum_filter(c, &Filter::default()).unwrap().income, 10_001);
     }
 
     #[test]
@@ -1992,7 +2144,18 @@ mod tests {
         )
         .unwrap();
         let t = create(c, &transfer(&f.card, &f.cash, 100_000, None)).unwrap();
-        let s = sum_ids(c, &[a.clone(), b.clone(), d.clone(), t, a.clone()]).unwrap();
+        let s = sum_ids(
+            c,
+            &[
+                a.clone(),
+                b.clone(),
+                d.clone(),
+                t,
+                a.clone(),
+                "unknown".into(),
+            ],
+        )
+        .unwrap();
         assert_eq!(
             (s.count, s.expense, s.income, s.total),
             (4, 1_000_000 + 900_000, 500_000, 500_000 - 1_900_000)

@@ -947,6 +947,8 @@ pub(crate) fn to_parsed(
             out.push(Parsed {
                 row,
                 input: None,
+                spending_exclusion: None,
+                purchase_key: None,
                 raw_payee: Some(op.payee.clone()),
                 convert: None,
                 repeat_source: None,
@@ -1042,11 +1044,16 @@ pub(crate) fn to_parsed(
                             && amount_of(p, account.minor).is_ok_and(|a| a >= amount)
                     });
                     let in_db = || match &cat {
-                        Cat::Found(id, ..) => {
-                            crate::csv_import::purchase_for(conn, id, &as_purchase, None)
-                                .map(|p| p.is_some())
-                                .unwrap_or(false)
-                        }
+                        Cat::Found(id, ..) => crate::csv_import::purchase_for(
+                            conn,
+                            Some(id),
+                            &as_purchase,
+                            None,
+                            None,
+                            None,
+                        )
+                        .map(|p| p.is_some())
+                        .unwrap_or(false),
                         Cat::New(_) => false,
                     };
                     if in_file || in_db() {
@@ -1189,12 +1196,19 @@ pub(crate) fn to_parsed(
                     .push((out.len(), crate::csv_import::NewCategory::top(kind, &name)));
             }
             if refund {
-                extra.refunds.push((out.len(), None));
+                extra.refunds.push(crate::csv_import::RefundRow {
+                    index: out.len(),
+                    budget_date: None,
+                    excluded: None,
+                    purchase_key: None,
+                });
             }
         }
         out.push(Parsed {
             row,
             input,
+            spending_exclusion: None,
+            purchase_key: None,
             raw_payee: Some(op.payee.clone()),
             convert,
             repeat_source: None,
@@ -1360,7 +1374,7 @@ fn mark_repeats(
         }
     }
     extra.categories.retain(|(i, _)| parsed[*i].input.is_some());
-    extra.refunds.retain(|(i, _)| parsed[*i].input.is_some());
+    extra.refunds.retain(|r| parsed[r.index].input.is_some());
     Ok(())
 }
 

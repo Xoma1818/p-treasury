@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ListMinus } from "lucide-react";
 import { api, type Txn } from "../lib/api";
 import { useAction } from "../lib/useAction";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
@@ -15,6 +15,7 @@ import { ErrorText } from "./Modal";
 import { FindSimilar } from "./FindSimilar";
 import { canPlanRepeat, RepeatPlanDialog, useRepeatPlan } from "./TxnRepeatPlan";
 import { calendarTxn } from "../lib/directDrag";
+import { SpendingRuleDialog } from "./SpendingRuleDialog";
 
 /** Выделение строк (Г1): что выделено и что делать при щелчке с клавишей. */
 export interface TableSelection {
@@ -23,6 +24,8 @@ export interface TableSelection {
 }
 
 const OVERVIEW_COLS: Col[] = ["date", "what", "account", "amount"];
+const canSetSpendingRule = (t: Txn) => t.refund ? !t.refundOf : t.type === "expense";
+const ruleName = (t: Txn) => t.splitId ? "Учёт чека" : t.refund ? "Учёт возврата" : "Учёт траты";
 
 /** Запрашиваем связь только для открытого меню, а не для всех строк журнала. */
 function RepeatMenuLabel({ id }: { id: string }) {
@@ -58,6 +61,7 @@ export function TxnTable({
   const openDebt = useUi((s) => s.openDebt);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [similar, setSimilar] = useState<Txn | null>(null);
+  const [spendingRule, setSpendingRule] = useState<Txn | null>(null);
   const [repeatSource, setRepeatSource] = useState<Txn | null>(null);
   const repeatRow = useRef<HTMLTableRowElement>(null);
   const contextRow = useRef<HTMLTableRowElement | null>(null);
@@ -66,6 +70,10 @@ export function TxnTable({
   // Г2: правая кнопка — все действия с операцией в одном меню.
   const menuFor = (t: Txn, row: HTMLTableRowElement, wholeReceipt: boolean): CtxItem[] => {
     const items: CtxItem[] = [{ text: "Открыть", onClick: () => open({ mode: "edit", txn: t, wholeReceipt }) }];
+    if (canSetSpendingRule(t)) items.push({
+      text: ruleName(t) + "…",
+      onClick: () => setSpendingRule(t),
+    });
     if (t.type !== "adjustment" && !t.refund && !t.splitId)
       items.push({
         text: "Повторить сегодня",
@@ -116,6 +124,9 @@ export function TxnTable({
     const movable = draggable && canMove(t);
     const selected = selection ? isRowSelected(selection.sel, { key: r.key, ids: rowIds(r) }) : false;
     const isOpen = r.kind === "receipt" && expanded.has(r.key);
+    const excluded = r.kind === "receipt" ? r.parts.some((p) => p.spendingExcludedEffective) : t.spendingExcludedEffective;
+    const spendingLabel = r.kind === "receipt" && !t.spendingExcluded ? "Есть исключённые позиции" : "Вне расходов";
+    const ruleTitle = ruleName(t);
     const main = (
       <tr
         key={r.key}
@@ -192,8 +203,14 @@ export function TxnTable({
                         {overviewPayee || describe(t)}
                       </>
                     )}
+                    {selection && canSetSpendingRule(t) ? (
+                      <button type="button" className={excluded ? "spending-action tag-chip" : "spending-action icon-btn small"} aria-label={ruleTitle} title={ruleTitle}
+                        onClick={(e) => { e.stopPropagation(); setSpendingRule(t); }}>
+                        {excluded ? spendingLabel : <ListMinus size={15} aria-hidden="true" />}
+                      </button>
+                    ) : excluded && <span className="tag-chip">{spendingLabel}</span>}
                     {t.refund && (
-                      <span className="event-tag" title={t.countDate ? "Учтён в месяце покупки" : "Учтён в месяце возврата"} data-testid="txn-refund-tag">
+                      <span className="event-tag" title={t.spendingExcludedEffective ? "Вне расходов" : t.countDate ? "Учтён в месяце покупки" : "Учтён в месяце возврата"} data-testid="txn-refund-tag">
                         возврат
                       </span>
                     )}
@@ -250,6 +267,7 @@ export function TxnTable({
                 <div className="main">
                   <LookMark look={lookOf(p.categoryId, catMap)} />
                   <button type="button" className="link" onClick={(e) => { e.stopPropagation(); open({ mode: "edit", txn: p }); }}>{p.categoryName}</button>
+                  {p.spendingExcludedEffective && <span className="tag-chip">Вне расходов</span>}
                 </div>
                 {!compact && p.note && p.note !== t.note && <div className="sub">{p.note}</div>}
               </td>
@@ -271,6 +289,7 @@ export function TxnTable({
     <>
       {/* Отказ удаления из меню правой кнопки виден, а не теряется молча. */}
       <ErrorText error={remove.error} />
+      {spendingRule && <SpendingRuleDialog target={{ txn: spendingRule }} categories={catMap} onClose={() => setSpendingRule(null)} />}
       {similar && <FindSimilar txn={similar} onClose={() => setSimilar(null)} />}
       {repeatSource && <RepeatPlanDialog source={repeatSource} onClose={() => {
         setRepeatSource(null);
@@ -346,7 +365,7 @@ function describe(t: Txn): string {
 
 function PeriodShare({ t, isBudget }: { t: Txn; isBudget: boolean }) {
   const share = t.countedShare;
-  if (!share) return null;
+  if (!share || t.spendingExcludedEffective) return null;
   return <div className="sub" data-testid={isBudget ? "txn-budget-share" : "txn-period-share"}>
     {isBudget ? "В бюджете за период" : "Учтено за период"} · <BaseMoney amount={share.budgetAmount} currencyCode={share.budgetCurrency} />
     {share.budgetCurrency !== t.currencyCode && <> (доля покупки · <Money amount={share.amount} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} />)</>}

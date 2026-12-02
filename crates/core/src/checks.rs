@@ -85,6 +85,7 @@ struct Spend {
     split_id: Option<String>,
     /// Операция — строка выписки банка (загружена или связана с ней).
     from_bank: bool,
+    excluded_from_spending: bool,
 }
 
 fn spends(conn: &Connection, from: &str, to: &str) -> Result<Vec<Spend>> {
@@ -93,7 +94,8 @@ fn spends(conn: &Connection, from: &str, to: &str) -> Result<Vec<Spend>> {
                 trim(coalesce(t.note, '')), t.category_id, c.name, a.currency_code, cur.symbol,
                 cur.minor_units, t.split_id,
                 EXISTS (SELECT 1 FROM import_keys k WHERE k.transaction_id = t.id)
-                  OR EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id = t.id)
+                  OR EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id = t.id),
+                t.id IN (SELECT id FROM spending_excluded_transactions)
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          JOIN currencies cur ON cur.code = a.currency_code
@@ -118,6 +120,7 @@ fn spends(conn: &Connection, from: &str, to: &str) -> Result<Vec<Spend>> {
             minor: r.get(11)?,
             split_id: r.get(12)?,
             from_bank: r.get(13)?,
+            excluded_from_spending: r.get(14)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -358,8 +361,10 @@ pub fn list(conn: &Connection, today: &str) -> Result<Vec<Check>> {
         .unwrap_or(WINDOW_DAYS);
     let since = (today_d - Duration::days(window - 1)).to_string();
     let history_from = (today_d - Duration::days(window + LARGE_HISTORY_DAYS)).to_string();
-    let all = spends(conn, &history_from, today)?;
+    let mut all = spends(conn, &history_from, today)?;
     let mut out = duplicates(&all, &since)?;
+    // Для поиска дублей важны списания со счёта целиком, для сравнения трат — учтённые строки.
+    all.retain(|s| !s.excluded_from_spending);
     out.extend(large(conn, &all, &since)?);
     for p in subscriptions::price_rises(conn, today, &since, PRICE_MIN_PERCENT)? {
         let money = |v: i64| fmt(v, p.minor_units, &p.currency_symbol);

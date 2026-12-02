@@ -172,18 +172,24 @@ pub fn list(conn: &Connection, today: &str) -> Result<Vec<Event>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut spent = conn.prepare(
-        "SELECT t.amount, a.currency_code, t.date FROM transactions t
+        "SELECT t.amount, a.currency_code, t.date, t.id IN (SELECT id FROM spending_excluded_transactions)
+         FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.event_id = ?1 AND t.type = 'expense' AND t.status = 'cleared'",
     )?;
     events
         .into_iter()
         .map(|mut e| {
-            let rows: Vec<(i64, String, String)> = spent
-                .query_map([&e.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            let rows: Vec<(i64, String, String, bool)> = spent
+                .query_map([&e.id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
             e.count = rows.len() as u32;
-            for (amount, currency, date) in rows {
+            for (amount, currency, date, excluded) in rows {
+                if excluded {
+                    continue;
+                }
                 match currencies::convert(conn, amount, &currency, &base, &date)? {
                     Some(v) => e.spent += v,
                     None if !e.missing_rates.contains(&currency) => e.missing_rates.push(currency),
@@ -273,6 +279,21 @@ mod tests {
         // 3 000 ₽ + 50 $ × 90.
         assert_eq!((e.spent, e.count, e.unassigned), (300_000 + 450_000, 2, 0));
         assert_eq!(e.state, "current");
+        transactions::set_spending_excluded(c, &b, true).unwrap();
+        let e = &list(c, "2026-07-15").unwrap()[0];
+        assert_eq!((e.spent, e.count), (300_000, 2));
+        assert_eq!(accounts::balance(c, &usd, None).unwrap(), 95_000);
+        assert_eq!(crate::calendar::year_heat(c, 2026).unwrap().total, 400_000);
+        let july = crate::calendar::month(c, "2026-07", "2026-07-15").unwrap();
+        assert_eq!(july.expense, 400_000);
+        assert!(july.days[11].no_spend);
+        let week = crate::habits::last_week(c, "2026-07-13").unwrap();
+        assert_eq!((week.expense, week.top_amount), (400_000, 400_000));
+        assert_eq!(week.streak, 3);
+        let year = crate::year::review(c, 2026, "2026-07-15").unwrap();
+        assert_eq!(year.biggest_purchase.unwrap().amount, 300_000);
+        transactions::set_spending_excluded(c, &b, false).unwrap();
+        assert_eq!(crate::calendar::year_heat(c, 2026).unwrap().total, 850_000);
         assert_eq!(on_date(c, "2026-07-11").unwrap()[0].1, "Отпуск в Сочи");
         assert!(on_date(c, "2026-07-09").unwrap().is_empty());
         let txn = transactions::get(c, &a).unwrap();
