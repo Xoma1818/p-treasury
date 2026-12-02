@@ -10,9 +10,9 @@ test("Счета из выписки и банковские итоги на Г�
   const invoke = (cmd, args = {}) => browser.executeAsync((command, input, done) => {
     window.__TAURI_INTERNALS__.invoke(command, input).then(done, error => done({ error: String(error) }));
   }, cmd, args);
-  const totals = async (page, income, expense) => {
-    for (const [kind, value] of [["income", income], ["expense", expense]]) {
-      await waitText(browser, `[data-testid="${page}-flow-${kind}"]`, money(value + " ₽"));
+  const totals = async (page, income, expense, net) => {
+    for (const [kind, value] of [["income", income], ["expense", expense], ["net", net]]) {
+      await waitText(browser, `[data-testid="${page}-flow-${kind}"]`, new RegExp("^" + money(value + " ₽").source + "$"));
     }
   };
   try {
@@ -61,19 +61,36 @@ test("Счета из выписки и банковские итоги на Г�
 
     await openSection(browser, "Главная");
     await field("home-bank-mode").click();
-    await totals("home", "620", "205,30");
-    await field("home-bank-account").selectByAttribute("value", card.id);
-    await totals("home", "600", "175,30");
+    await totals("home", "620", "205,30", "+414,70");
     await field("home-bank-without-transfers").click();
-    await totals("home", "600", "125,30");
+    await totals("home", "620", "155,30", "+464,70");
     await field("home-period-operations").click();
-    await totals("txn", "600", "125,30");
+    await totals("txn", "620", "155,30", "+464,70");
+    await waitText(browser, '[data-testid="txn-count"]', /Показано 6 из 6/);
+    const rowAmounts = () => browser.execute(() =>
+      Array.from(document.querySelectorAll('[data-testid="txn-row"] td.num'), el => el.textContent.trim()));
+    const before = await rowAmounts();
+    assert.equal(new Set(before).size, 6);
+    await field("txn-bank-without-transfers").click();
+    await totals("txn", "620", "205,30", "+414,70");
+    assert.deepEqual(await rowAmounts(), before);
+    await waitText(browser, '[data-testid="txn-count"]', /Показано 6 из 6/);
+
+    await openSection(browser, "Главная");
+    await field("home-bank-without-transfers").click();
+    await totals("home", "620", "205,30", "+414,70");
+    await field("home-bank-account").selectByAttribute("value", card.id);
+    await totals("home", "600", "175,30", "+424,70");
+    await field("home-bank-without-transfers").click();
+    await totals("home", "600", "125,30", "+474,70");
+    await field("home-period-operations").click();
+    await totals("txn", "600", "125,30", "+474,70");
     const count = () => waitText(browser, '[data-testid="txn-count"]', /Показано 4 из 4/);
     await count();
     assert.equal(await field("txn-bank-without-transfers").getAttribute("aria-checked"), "true");
     await waitText(browser, ".txn-table", /Гонорар/);
     await field("txn-bank-without-transfers").click();
-    await totals("txn", "600", "175,30");
+    await totals("txn", "600", "175,30", "+424,70");
     await count();
     assert.deepEqual(await accounts(), imported);
   } finally {
