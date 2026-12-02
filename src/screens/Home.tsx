@@ -337,7 +337,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         disabled={!periodOperations} onClick={() => periodOperations && showTransactions(periodOperations)}>
         Открыть операции за период
       </button>}
-      {!!shown?.missingRates.length && <div className="hint warn">Неполный итог. Нет курса для {shown.missingRates.join(", ")}.</div>}
+      {!!shown?.missingRates.length && <div className="hint warn">В этом периоде есть операции без курса {shown.missingRates.join(", ")}.</div>}
     </div>
   );
 
