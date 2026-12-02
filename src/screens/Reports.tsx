@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { CategoryBadge, LookMark, useCategoryMap } from "../components/CategoryMark";
+import { RingDividers } from "../components/RingDividers";
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
 import { useModules } from "../lib/modules";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -578,7 +579,7 @@ function Donut({ items: all, total, activeId, onPoint, categories, onPick }: {
     const a0 = (acc / total) * Math.PI * 2;
     acc += c.amount;
     const a1 = (acc / total) * Math.PI * 2;
-    const pt = (a: number, rad: number) => `${(C + rad * Math.sin(a)).toFixed(2)} ${(C - rad * Math.cos(a)).toFixed(2)}`;
+    const pt = (a: number, rad: number) => `${C + rad * Math.sin(a)} ${C - rad * Math.cos(a)}`;
     const large = a1 - a0 > Math.PI ? 1 : 0;
     // Полный круг одной категорией — два полукруга.
     const d =
@@ -599,6 +600,7 @@ function Donut({ items: all, total, activeId, onPoint, categories, onPick }: {
             </title>
           </path>
         ))}
+        <RingDividers amounts={items.map(c => c.amount)} total={total} center={C} inner={r0} outer={R} startAngle={-90} />
         <text x={C} y={C - 2} textAnchor="middle" className="donut-main">
           {h ? `${h.percent} %` : "100 %"}
         </text>

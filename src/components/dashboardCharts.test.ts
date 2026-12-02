@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { TrendCard } from "./Dashboard";
+import { RingDividers } from "./RingDividers";
 import { homeShares, shareUnavailable } from "../lib/categoryShares";
 import type { Category, CategoryItem, CategoryReport } from "../lib/api";
 
@@ -77,4 +78,35 @@ it("показывает выбранный цвет категории в ко�
   expect(html).toMatch(/<span(?=[^>]*data-testid="category-badge")(?=[^>]*data-color="rose")[^>]*>/);
   expect(html).toContain('data-icon="coffee"');
   expect(html).toContain('stroke="var(--muted)"');
+});
+
+it("разделяет одинаковые цвета на границах реальных долей, включая стык начала и конца кольца", () => {
+  const client = new QueryClient();
+  client.setQueryData(["categories", true], [
+    { id: "a", name: "Жильё", kind: "expense", color: "mint" },
+    { id: "b", name: "Медицина", kind: "expense", color: "mint" },
+  ]);
+  client.setQueryData(queryKey, report([item("a", 90), item("b", 10)]));
+  const html = render(client);
+  expect(html.match(/stroke="var\(--cat-mint\)"/g)).toHaveLength(2);
+  expect(html).toContain('stroke-dasharray="90 10"');
+  expect(html).toContain('stroke-dasharray="10 90"');
+  expect(html).toContain('transform="rotate(0 70 70)"');
+  expect(html).toContain('transform="rotate(324 70 70)"');
+});
+
+it("границы пропускают клики и оставляют цвет даже у доли в одну миллионную", () => {
+  const dividers = (amounts: number[]) => renderToStaticMarkup(createElement(RingDividers, {
+    amounts, total: amounts.reduce((sum, n) => sum + n, 0), center: 90, inner: 44, outer: 70, startAngle: -90,
+  }));
+  expect(dividers([0, 100, 0])).toBe("");
+  const html = dividers([999999, 0, 1]);
+  expect(html).toContain('pointer-events="none"');
+  expect(html).toContain('transform="rotate(-90 90 90)"');
+  const widths = [...html.matchAll(/stroke-width="([^"]+)"/g)].map(match => Number(match[1]));
+  expect(widths).toHaveLength(2);
+  for (const width of widths) {
+    expect(width).toBeGreaterThan(0);
+    expect(width).toBeLessThan(2 * Math.PI * 44 / 1_000_000);
+  }
 });

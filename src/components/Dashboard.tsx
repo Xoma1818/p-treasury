@@ -12,6 +12,7 @@ import { ChartStatus, MissingChartRates } from "./ChartStatus";
 import { homeShares, shareUnavailable } from "../lib/categoryShares";
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
 import { CategoryBadge, useCategoryMap } from "./CategoryMark";
+import { RingDividers } from "./RingDividers";
 import "./categoryLegend.css";
 import "./chartMotion.css";
 import type { ChartFrame } from "./monthlyChartMotion";
@@ -237,6 +238,7 @@ export function TrendCard({ period }: { period: Period }) {
                   acc += pct;
                   return seg;
                 })}
+                <RingDividers amounts={parts.map(p => p.amount)} total={cats.total} center={70} inner={45} outer={63} startAngle={0} />
               </svg>
               <div className="ring-center">
                 <b><M amount={cats.total} currencyCode={cats.baseCurrency} /></b>
