@@ -72,8 +72,8 @@ test("Перевод, покупка и возврат: исключение в 
   const filters = browser.$('[data-testid="filters-toggle"]');
   if (await filters.getAttribute("aria-expanded") !== "true") await filters.click();
   await browser.$('[name="filterType"]').selectByAttribute("value", "withoutTransfers");
-  await waitText(browser, sum, /Найдено 3/);
-  await waitText(browser, sum, money("расходы 170 ₽"));
+  await waitText(browser, '[data-testid="txn-count"]', /Показано 3 из 3/);
+  await waitText(browser, '[data-testid="txn-flow-expense"]', money("170 ₽"));
   await openSection(browser, "Категории");
   await categoryRule().click();
   await apply();

@@ -24,6 +24,27 @@
   max-width: 100%;
 }
 
+.txn-flow-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px 20px;
+  margin: 0 0 14px;
+  padding: 12px 0;
+  border-block: 1px solid var(--border);
+}
+
+.txn-flow-summary dt {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.txn-flow-summary dd {
+  margin: 3px 0 0;
+  font-size: 1.25em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .txn-results-header {
   display: flex;
   align-items: baseline;

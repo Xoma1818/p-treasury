@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { useModules } from "../lib/modules";
 import { GoalsCard } from "../components/Goals";
 import { SubscriptionsCard } from "../components/Subscriptions";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CbrButton } from "../components/CbrButton";
 import { accountLook, LookMark } from "../components/CategoryMark";
@@ -16,7 +16,9 @@ import { BaseMoney, Money } from "../components/Money";
 import { TemplatesCard } from "../components/Templates";
 import { OccurrenceItem } from "../components/Reminders";
 import { TxnTable } from "../components/TxnTable";
+import { WithoutTransfersSwitch } from "../components/WithoutTransfersSwitch";
 import { api } from "../lib/api";
+import { WITHOUT_TRANSFERS } from "../lib/journalFilters";
 import { addDays, formatDate, monthTitle, today } from "../lib/dates";
 import { useAccounts, useBudget, useMonthOf, useSettings } from "../lib/queries";
 import { overviewLayout, parseLayout, toSetting, type HomeBlock, type HomeLayout } from "../lib/homeLayout";
@@ -63,7 +65,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const date = today();
   const [cbrUsed, setCbrUsed] = useState(false);
   // Месяц считается от настройки «первый день месяца», как в бюджете.
-  const period = useMonthOf(date).data;
+  const monthRange = useMonthOf(date);
+  const period = monthRange.data;
   const totals = useQuery({ staleTime: AGGREGATE_STALE_MS, queryKey: ["totals", date], queryFn: () => api.totals(date) });
   const free = useQuery({ staleTime: AGGREGATE_STALE_MS, queryKey: ["freeUntilIncome", date], queryFn: api.freeUntilIncome }).data;
   const month = useQuery({
@@ -78,7 +81,6 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const backup = useQuery({ queryKey: ["backupStatus"], queryFn: api.backupStatus }).data;
   const vault = useQuery({ queryKey: ["vaultStatus"], queryFn: api.vaultStatus }).data;
   const syncVault = useAction(api.vaultSync);
-  const recent = useQuery({ queryKey: ["transactions", "recent"], queryFn: () => api.listTransactions({ limit: 8 }), staleTime: AGGREGATE_STALE_MS });
   const accounts = useAccounts().data ?? [];
   const { showTransactions, go, openSettings, homeEditorRequested, clearHomeEditorRequest } = useUi();
   const [draft, setDraft] = useState<HomeDraft | null>(null);
@@ -90,6 +92,13 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const [overspendSlot, setOverspendSlot] = useState<HTMLDivElement | null>(null);
   const [explain, setExplain] = useState<ExplainKind | null>(null);
   const settings = useSettings().data;
+  const withoutTransfers = settings?.home_without_transfers === "1";
+  const client = useQueryClient();
+  const transferMode = useMutation({
+    mutationFn: (enabled: boolean) => withBudgetWrite(generation, () => api.setSetting("home_without_transfers", enabled ? "1" : "0")),
+    networkMode: "always",
+    onSuccess: () => client.invalidateQueries({ queryKey: ["settings"], exact: true }),
+  });
   const personal = draft?.mine ?? parseLayout(settings?.home_layout);
   const model = draft?.overview ?? (draft?.preview || draft?.variant === "overview"
     ? overviewLayout(personal, personal.order.filter(modules.blockOn))
@@ -102,8 +111,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     queryKey: ["homeRange", date, week, homeKind],
     queryFn: () => api.homeRange(date, week === "sun"),
     enabled: homeKind !== "month",
-  }).data;
-  const custom = homeKind !== "month" && range?.kind === homeKind ? range : null;
+  });
+  const custom = homeKind !== "month" && range.data?.kind === homeKind ? range.data : null;
   const rangeSum = useQuery({
     staleTime: AGGREGATE_STALE_MS,
     queryKey: ["summary", custom?.from, custom?.to],
@@ -116,7 +125,11 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     queryFn: () => api.periodSummary(custom!.prevFrom, custom!.prevTo),
     enabled: !!custom,
   }).data;
-  const setSetting = useAction(api.setSetting);
+  const setPeriod = useMutation({
+    mutationFn: (kind: HomePeriodKind) => withBudgetWrite(generation, () => api.setSetting("home_period", kind)),
+    networkMode: "always",
+    onSuccess: () => client.invalidateQueries({ queryKey: ["settings"], exact: true }),
+  });
   const finishEditing = (message: string) => {
     setDraft(null);
     setAnnouncement(message);
@@ -163,12 +176,22 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const tileWhen = homeKind === "month" ? monthShort : homeKind === "week" ? "неделя" : "с зарплаты";
   const tileFrom = homeKind === "month" ? period?.start : custom?.from;
   const tileTo = homeKind === "month" ? period?.end : custom?.to;
+  const periodOperations = tileFrom && tileTo
+    ? { dateFrom: tileFrom, dateTo: tileTo, types: WITHOUT_TRANSFERS, counted: true }
+    : undefined;
   const openPeriodOperations = (type: "income" | "expense") => {
     if (tileFrom && tileTo) {
       showTransactions({ dateFrom: tileFrom, dateTo: tileTo, types: [type], counted: true });
     }
   };
   const visible = (block: HomeBlock) => modules.blockOn(block) && !layout.hidden.includes(block);
+  const recentFilter = withoutTransfers ? periodOperations : undefined;
+  const recent = useQuery({
+    queryKey: ["transactions", "recent", withoutTransfers, recentFilter],
+    queryFn: () => api.listTransactions({ ...recentFilter, limit: 8 }),
+    enabled: !!settings && visible("recent") && (!withoutTransfers || !!periodOperations),
+    staleTime: AGGREGATE_STALE_MS,
+  });
   const limitBlock = (["tiles", "plans", "summary"] as const).find(visible);
   const budgetToday = budget?.id ? (
     <div className="home-budget-today">
@@ -231,23 +254,31 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
     </>
   );
+  const showPeriod = visible("tiles") || withoutTransfers;
+  const periodError = homeKind === "month" ? monthRange.error : range.error;
+  const controlError = transferMode.error ?? setPeriod.error ?? periodError;
   const periodPicker = (
     <div className="home-period">
-      <div className="tabs small motion-segments" role="group" aria-label="Период плиток" data-testid="home-period">
-        {(
-          [
+      {showPeriod && <>
+        <div className="tabs small motion-segments" role="group" aria-label="Период Главной" data-testid="home-period">
+          {([
             ["month", "Месяц"],
             ["week", "Неделя"],
             ["payday", "От зарплаты"],
-          ] as const
-        ).map(([k, label]) => (
-          <button key={k} type="button" className={homeKind === k ? "tab active" : "tab"} aria-pressed={homeKind === k} onClick={() => setSetting.run("home_period", k)} data-testid={`home-period-${k}`}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <Hint of="home.period" />
-      {custom && (
+          ] as const).map(([k, label]) => (
+            <button key={k} type="button" className={homeKind === k ? "tab active" : "tab"} aria-pressed={homeKind === k}
+              disabled={!settings} onClick={() => setPeriod.mutate(k)} data-testid={`home-period-${k}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <Hint of="home.period" />
+      </>}
+      <WithoutTransfersSwitch checked={withoutTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-without-transfers"
+        title="Показывать операции за выбранный период без переводов между счетами"
+        onChange={enabled => transferMode.mutate(enabled)} />
+      <ErrorText error={controlError && String(controlError)} />
+      {showPeriod && custom && (
         <span className="muted small" data-testid="home-period-range">
           {custom.kind === "payday" && !custom.payday ? "Крупного дохода за 45 дней нет — считаем месяц" : `${formatDate(custom.from)} – ${formatDate(custom.to)}`}
         </span>
@@ -292,14 +323,21 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     </div>
   );
   const saldoTile = (
-    <div className={overview ? "home-flow" : "card tile"}>
+    <div className={overview ? "home-flow home-period-result" : "card tile"} data-testid="home-period-result">
       <div className="tile-label">
-        {homeKind === "month" ? "Сальдо месяца" : `Сальдо, ${tileWhen}`}
+        Итог по всем счетам
         <Hint of="home.saldo" />
         {shown && prev && <Delta pct={change(shown.income - shown.expense, prev.income - prev.expense)} hint={prevHint} />}
       </div>
-      <button type="button" className="tile-value tile-explain" title="Как посчитано" data-testid="explain-saldo" onClick={() => setExplain("saldo")}>{shown && <BaseMoney amount={shown.income - shown.expense} currencyCode={shown.baseCurrency} signed animate />}</button>
+      <button type="button" className="tile-value tile-explain" title="Доходы минус расходы за выбранный период" disabled={!shown}
+        data-testid="explain-saldo" onClick={() => setExplain("saldo")}>{shown ? <BaseMoney amount={shown.income - shown.expense} currencyCode={shown.baseCurrency} signed animate /> : "—"}</button>
+      <div className="hint">Доходы минус расходы</div>
       {sparks && <Sparkline values={spark.saldo} />}
+      {withoutTransfers && <button type="button" className="link home-period-operations" data-testid="home-period-operations"
+        disabled={!periodOperations} onClick={() => periodOperations && showTransactions(periodOperations)}>
+        Открыть операции за период
+      </button>}
+      {!!shown?.missingRates.length && <div className="hint warn">Неполный итог. Нет курса для {shown.missingRates.join(", ")}.</div>}
     </div>
   );
 
@@ -325,16 +363,13 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         <div className="home-flows">
           {incomeTile}
           {expenseTile}
+          {saldoTile}
         </div>
         <div className="home-balance-support">
           {freeBalance}
           {limitBlock === "tiles" && budgetToday}
           {balanceNotes}
         </div>
-        <details className="home-balance-details" data-testid="home-balance-details">
-          <summary>Сальдо за период</summary>
-          {saldoTile}
-        </details>
       </section>
     ) : (
       <div className="tiles home-overview">
@@ -396,16 +431,20 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
             </div>
     ),
     recent: (
-            <div className={overview ? "card home-composed-recent" : "card"}>
+            <div className={overview ? "card home-composed-recent" : "card"} data-testid="home-recent">
               <div className={overview ? "home-composed-heading" : undefined}>
                 <h2 data-txn-focus tabIndex={-1}>
-                  Последние операции
+                  {withoutTransfers ? "Последние операции без переводов" : "Последние операции"}
                   <Hint of="home.recent" />
                 </h2>
-                {overview && <button type="button" className="btn small primary" data-testid="home-all-transactions"
-                  onClick={() => showTransactions({})}>Все операции <ArrowUpRight size={15} aria-hidden="true" /></button>}
+                {(overview || withoutTransfers) && <button type="button" className="btn small primary" data-testid="home-all-transactions"
+                  disabled={withoutTransfers && !periodOperations} onClick={() => showTransactions(recentFilter ?? {})}>
+                  {withoutTransfers ? "Все за период" : "Все операции"} <ArrowUpRight size={15} aria-hidden="true" />
+                </button>}
               </div>
-              {recent.data && <TxnTable items={recent.data.items} compact={overview ? "overview" : true} />}
+              {!visible("tiles") && periodPicker}
+              <ErrorText error={recent.error && String(recent.error)} />
+              {settings && recent.data && <TxnTable items={recent.data.items} compact={overview ? "overview" : true} />}
             </div>
     ),
     plans: (

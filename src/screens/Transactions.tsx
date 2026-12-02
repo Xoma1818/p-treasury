@@ -2,8 +2,11 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { Hint } from "../components/Hint";
+import { BaseMoney } from "../components/Money";
 import { SelectionBar } from "../components/SelectionBar";
+import { WithoutTransfersSwitch } from "../components/WithoutTransfersSwitch";
 import { isTyping } from "../lib/hotkeys";
+import { journalTransactionFilter, readJournalFilter, saveJournalFilter, type JournalFilter } from "../lib/journalFilters";
 import { rowIds } from "../lib/receipt";
 import { clickSort, orderedRows, parseTable, saveTable, sortParam, useTxnTable, type TxnTableLayout } from "../lib/txnTable";
 import { TableViewMenu } from "../components/TableViewMenu";
@@ -21,14 +24,12 @@ import { api, QUICK_FILTERS, TXN_TYPES, type QuickFilter, type TxnFilter, type T
 import { formatDate, monthBounds, monthTitle, shiftMonth, today } from "../lib/dates";
 import { useAccounts, useCategories, useCurrencies, useSettings } from "../lib/queries";
 import { AGGREGATE_STALE_MS } from "../lib/queryPolicy";
-import { type TxnJump, useUi } from "../lib/store";
+import { useUi } from "../lib/store";
 import { ScreenTitle } from "../components/SectionIcon";
 import { ChecksCard } from "../components/QuickWins";
 import "./transactions.css";
 
 const PAGE = 100;
-const WITHOUT_TRANSFERS: TxnType[] = ["expense", "income", "adjustment"];
-type JournalFilter = TxnFilter & Pick<TxnJump, "subscription">;
 
 /** Р3 «Крупные» по умолчанию: от 10 000 в основной валюте (в целых единицах). */
 const LARGE_DEFAULT = 10_000;
@@ -46,7 +47,7 @@ export function Transactions() {
   const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport } = useUi();
   const reviewOpen = useUi((s) => s.operationReview);
   const [from, to] = monthBounds(today());
-  const [f, setF] = useState<JournalFilter>(() => txnFilter ?? { dateFrom: from, dateTo: to });
+  const [f, setF] = useState<JournalFilter>(() => readJournalFilter(txnFilter ?? { dateFrom: from, dateTo: to }));
   const [search, setSearch] = useState("");
   const [minAmountDraft, setMinAmountDraft] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
@@ -66,7 +67,7 @@ export function Transactions() {
     if (txnFilter) {
       setMinAmountDraft(null);
       setLimit(PAGE);
-      setF({ ...txnFilter });
+      setF(readJournalFilter(txnFilter));
       setSearch(txnFilter.search ?? "");
       useUi.setState({ txnFilter: null });
     }
@@ -79,7 +80,7 @@ export function Transactions() {
     // Вид, сохранённый до Г8, таблицу не трогает.
     if (v.table) saveTable(parseTable(v.table));
     setSearch(v.search ?? "");
-    setF({ ...v.filter, search: v.search || undefined });
+    setF(readJournalFilter({ ...v.filter, search: v.search || undefined }));
   };
   // Вид, открытый из бокового меню.
   useEffect(() => {
@@ -98,10 +99,7 @@ export function Transactions() {
   const subscriptions = useQuery({ queryKey: ["subscriptions"], queryFn: api.listSubscriptions, enabled: !!selectedSubscription });
   const series = selectedSubscription && subscriptions.data?.items.find((s) => s.key === selectedSubscription.key && s.currencyCode === selectedSubscription.currencyCode);
   const scopeReady = !selectedSubscription || subscriptions.isSuccess;
-  const activeFilter = useMemo<TxnFilter>(() => {
-    const { subscription, ...filter } = f;
-    return subscription ? { ...filter, paymentIds: series?.paymentIds ?? [] } : filter;
-  }, [f, series]);
+  const activeFilter = useMemo(() => journalTransactionFilter(f, series?.paymentIds), [f, series]);
   const query = { ...activeFilter, sort: sortParam(table), limit };
   const page = useQuery({ queryKey: ["transactions", query], queryFn: () => api.listTransactions(query), enabled: scopeReady, placeholderData: f.subscription ? undefined : keepPreviousData, staleTime: AGGREGATE_STALE_MS });
   const finding = !scopeReady || search !== (f.search ?? "") || page.isPlaceholderData;
@@ -246,9 +244,11 @@ export function Transactions() {
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
-  const withoutTransfers = !f.counted && f.types?.length === WITHOUT_TRANSFERS.length && WITHOUT_TRANSFERS.every((type) => f.types?.includes(type));
+  const withoutTransfers = !!f.withoutTransfers;
+  const allExceptTransfers = withoutTransfers && !f.types?.length;
+  if (allExceptTransfers) chips.push({ id: "chip-type", label: "Без переводов", clear: () => set({ withoutTransfers: undefined }) });
   if (f.types?.length) {
-    const label = withoutTransfers ? "Без переводов" : f.types.map((type) => {
+    const label = f.types.map((type) => {
       if (f.counted && type === "expense") return "Расход с возвратами";
       if (f.counted && type === "income") return "Доход без возвратов";
       return TXN_TYPES[type];
@@ -349,7 +349,7 @@ export function Transactions() {
       {selectingAll && <p className="hint" role="status" data-testid="select-all-loading">Выделяем все найденные операции…</p>}
       <SavedViews
         kind="transactions"
-        current={{ filter: { ...f, search: undefined }, search, table }}
+        current={{ filter: saveJournalFilter(f), search, table }}
         onApply={applyView}
       />
       <div className="card filters" data-testid="filters">
@@ -360,6 +360,8 @@ export function Transactions() {
             setSel(EMPTY_SEL);
             setSearch(e.target.value);
           }} />
+          <WithoutTransfersSwitch checked={withoutTransfers} onChange={(next) => set({ withoutTransfers: next || undefined })}
+            testId="txn-without-transfers" title="Скрыть переводы между своими счетами и показать итоги по выбранным условиям" />
           <button type="button" className={panelOpen ? "btn small active" : "btn small"} aria-expanded={panelOpen} data-open={panelOpen || undefined} data-testid="filters-toggle" onClick={() => togglePanel(!panelOpen)} title="Счёт, категория, тип и другие условия">
             <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" /> Фильтры{chips.length > 0 ? ` · ${chips.length}` : ""}
           </button>
@@ -382,13 +384,15 @@ export function Transactions() {
           <div className="filters-row" data-testid="filters-panel">
             <AccountSelect name="filterAccount" accounts={accounts} value={f.accountId ?? ""} onChange={(v) => set({ accountId: v || undefined })} placeholder="Все счета" />
             <CategorySelect name="filterCategory" categories={categories} value={f.categoryId ?? ""} onChange={(v) => set({ categoryId: v || undefined })} placeholder="Все категории" />
-            <select name="filterType" aria-label="Тип" value={withoutTransfers ? "withoutTransfers" : f.types && f.types.length > 1 ? "multiple" : f.types?.[0] ?? ""} onChange={(e) => {
+            <select name="filterType" aria-label="Тип" value={allExceptTransfers ? "withoutTransfers" : f.types && f.types.length > 1 ? "multiple" : f.types?.[0] ?? ""} onChange={(e) => {
               const value = e.target.value;
-              set({ types: value === "withoutTransfers" ? WITHOUT_TRANSFERS : value ? [value as TxnType] : undefined, counted: undefined });
+              set(value === "withoutTransfers"
+                ? { withoutTransfers: true, types: undefined }
+                : { withoutTransfers: undefined, types: value ? [value as TxnType] : undefined, counted: undefined });
             }}>
               <option value="">Все типы</option>
               <option value="withoutTransfers">Без переводов</option>
-              {!withoutTransfers && f.types && f.types.length > 1 && <option value="multiple" disabled>Несколько типов</option>}
+              {f.types && f.types.length > 1 && <option value="multiple" disabled>Несколько типов</option>}
               {(Object.keys(TXN_TYPES) as TxnType[]).map((t) => (
                 <option key={t} value={t}>
                   {TXN_TYPES[t]}
@@ -458,7 +462,8 @@ export function Transactions() {
             </div>
           )}
         </header>
-        {f.counted && f.types?.includes("expense") && (
+        {withoutTransfers && scopeReady && page.isSuccess && !finding && <JournalFlowSummary filter={activeFilter} />}
+        {f.counted && activeFilter.types?.includes("expense") && (
           <p className="hint">
             Возвраты подобраны по дате учёта, распределённые расходы — по датам их частей.{" "}
             {f.budgetMonth || f.dateFrom || f.dateTo ? "У распределённой покупки видны полное списание и сумма, учтённая за период." : "В таблице показаны исходные даты и полные суммы операций."}
@@ -489,7 +494,7 @@ export function Transactions() {
       <SelectionBar
         ids={finding ? [] : [...sel.ids]}
         filter={{ ...activeFilter, limit: undefined, offset: undefined }}
-        filtered={showFilteredTotal && page.isSuccess && !finding}
+        filtered={!withoutTransfers && showFilteredTotal && page.isSuccess && !finding}
         onClear={() => {
           cancelSelection();
           selectAllRef.current = false;
@@ -502,5 +507,22 @@ export function Transactions() {
         }}
       />
     </section>
+  );
+}
+
+function JournalFlowSummary({ filter }: { filter: TxnFilter }) {
+  const sums = useQuery({ queryKey: ["sumFiltered", filter], queryFn: () => api.sumFiltered(filter), staleTime: AGGREGATE_STALE_MS });
+  if (sums.isPending) return <p className="hint" role="status">Считаем итоги…</p>;
+  if (sums.isError) return <p className="error" role="alert">Не удалось посчитать итоги. <button type="button" className="link" onClick={() => void sums.refetch()}>Повторить</button></p>;
+  const { income, expense, total, baseCurrency, missingRates } = sums.data;
+  return (
+    <>
+      <dl className="txn-flow-summary" data-testid="txn-flow-summary" aria-label="Итоги без переводов">
+        <div><dt>Доходы</dt><dd data-testid="txn-flow-income"><BaseMoney amount={income} currencyCode={baseCurrency} /></dd></div>
+        <div><dt>Расходы</dt><dd data-testid="txn-flow-expense"><BaseMoney amount={expense} currencyCode={baseCurrency} /></dd></div>
+        <div><dt>Разница</dt><dd data-testid="txn-flow-net"><BaseMoney amount={total} currencyCode={baseCurrency} signed /></dd></div>
+      </dl>
+      {missingRates.length > 0 && <p className="warn">Итоги неполные. Добавьте курсы для {missingRates.join(", ")}.</p>}
+    </>
   );
 }

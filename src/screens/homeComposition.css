@@ -67,6 +67,11 @@
   gap: 8px 14px;
 }
 .home-flows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home-flows .home-period-result { grid-column: 1 / -1; }
+@container (min-width: 500px) {
+  .home-flows { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .home-flows .home-period-result { grid-column: auto; }
+}
 .home-flows .home-flow { min-width: 0; }
 .home-flow .tile-label { flex-wrap: wrap; gap: 3px 5px; }
 .home-flow .tile-label .delta { margin-inline-start: 0; }
@@ -109,13 +114,6 @@
   padding: 6px 8px;
 }
 .home-composed-balance .home-budget-today .hint { flex-basis: 100%; }
-.home-balance-details > summary {
-  width: fit-content;
-  color: var(--text);
-  font-size: .82rem;
-  cursor: pointer;
-}
-.home-balance-details[open] > .home-flow { margin-block-start: 6px; }
 .home-composed-heading {
   display: flex;
   flex-wrap: wrap;

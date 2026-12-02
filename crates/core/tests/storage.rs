@@ -250,6 +250,46 @@ fn spending_rules_upgrade_schema_32_and_survive_reopen_and_restore() {
 }
 
 #[test]
+fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
+    use budget_core::{accounts, settings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("home-view.db");
+    let options = opts(dir.path());
+    let (card, previous_settings, balance) = {
+        let old = Storage::open_with(&path, &options, &MIGRATIONS[..33]).unwrap();
+        let c = old.conn();
+        let card = insert_account(&old);
+        let balance = accounts::balance(c, &card, None).unwrap();
+        settings::set(c, "home_period", "week").unwrap();
+        (card, settings::all(c).unwrap(), balance)
+    };
+    {
+        let db = Storage::open(&path, &options).unwrap();
+        let c = db.conn();
+        let mut upgraded = settings::all(c).unwrap();
+        assert_eq!(
+            upgraded.remove("home_without_transfers").as_deref(),
+            Some("0")
+        );
+        assert_eq!(upgraded, previous_settings);
+        assert_eq!(accounts::balance(c, &card, None).unwrap(), balance);
+        settings::set(c, "home_without_transfers", "1").unwrap();
+        assert!(settings::set(c, "home_without_transfers", "2").is_err());
+    }
+    let reopened = Storage::open(&path, &options).unwrap();
+    assert_eq!(
+        settings::all(reopened.conn()).unwrap()["home_without_transfers"],
+        "1"
+    );
+    let other = Storage::open_in_memory().unwrap();
+    assert_eq!(
+        settings::all(other.conn()).unwrap()["home_without_transfers"],
+        "0"
+    );
+}
+
+#[test]
 fn upgrade_makes_backup_and_keeps_data() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("budget.db");
@@ -961,5 +1001,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(31), "import_refund_counts");
     assert_eq!(at(32), "invest_plan_currency");
     assert_eq!(at(33), "spending_exclusions");
-    assert_eq!(LATEST_VERSION, 33);
+    assert_eq!(at(34), "home_without_transfers");
+    assert_eq!(LATEST_VERSION, 34);
 }
