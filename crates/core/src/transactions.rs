@@ -70,6 +70,8 @@ pub struct Txn {
     pub spending_excluded_effective: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counted_share: Option<CountedShare>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank_legs: Option<Vec<crate::bank_analytics::DisplayLeg>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -501,6 +503,8 @@ pub struct Filter {
     /// распределённый расход попадает в список, если подходит хотя бы одна часть.
     /// В результате остаётся исходная операция с исходной суммой и датой.
     pub counted: bool,
+    /// Включить исходные банковские стороны при отборе по датам и счёту.
+    pub bank_mode: bool,
     /// Расшифровка факта конкретного бюджета, с его валютой и исключениями.
     pub budget_month: Option<String>,
     /// Р3 «Крупные»: сумма не меньше этой, в минимальных единицах основной валюты.
@@ -579,6 +583,7 @@ fn map(r: &rusqlite::Row) -> rusqlite::Result<Txn> {
         spending_excluded: r.get(27)?,
         spending_excluded_effective: r.get(28)?,
         counted_share: None,
+        bank_legs: None,
     })
 }
 
@@ -589,12 +594,13 @@ pub fn get(conn: &Connection, id: &str) -> Result<Txn> {
 }
 
 /// Условие WHERE и его параметры для фильтра.
-fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
+pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
     let mut wh = vec!["t.status = 'cleared'".to_string()];
-    if f.counted {
+    let counted = f.counted && !f.bank_mode;
+    if counted {
         wh.push("t.id NOT IN (SELECT id FROM spending_excluded_transactions)".into());
     }
-    if f.counted && f.budget_month.is_some() {
+    if counted && f.budget_month.is_some() {
         wh.push(crate::budgets::ACTUAL_SCOPE.to_string());
     }
     let mut args: Vec<Value> = Vec::new();
@@ -606,7 +612,7 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
         let p = arg(serde_json::json!(ids).to_string().into());
         wh.push(format!("t.id IN (SELECT value FROM json_each({p}))"));
     }
-    let (ty, dt) = if f.counted {
+    let (ty, dt) = if counted {
         (
             "(CASE WHEN t.refund = 1 THEN 'expense' ELSE t.type END)",
             "(CASE WHEN t.refund = 1 THEN COALESCE(t.count_date, t.date) ELSE t.date END)",
@@ -618,7 +624,27 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
         .into_iter()
         .filter_map(|(op, date)| date.as_ref().map(|date| (op, arg(date.clone().into()))))
         .collect();
-    if !date_bounds.is_empty() {
+    if f.bank_mode && (!date_bounds.is_empty() || f.account_id.is_some()) {
+        // Видны и обычные операции, и обе реальные стороны выписки, даже
+        // когда даты списания и зачисления одного перевода различаются.
+        let mut ledger_scope = Vec::new();
+        let mut bank_scope = Vec::new();
+        for (op, p) in &date_bounds {
+            ledger_scope.push(format!("t.date {op} {p}"));
+            bank_scope.push(format!("b.bank_date {op} {p}"));
+        }
+        if let Some(account) = &f.account_id {
+            let p = arg(account.clone().into());
+            ledger_scope.push(format!("(t.account_id = {p} OR t.to_account_id = {p})"));
+            bank_scope.push(format!("b.account_id = {p}"));
+        }
+        wh.push(format!(
+            "(({}) OR EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id = {} AND {}))",
+            ledger_scope.join(" AND "),
+            crate::bank_analytics::ANCHOR,
+            bank_scope.join(" AND ")
+        ));
+    } else if !date_bounds.is_empty() {
         let date_filter = |column: &str| {
             date_bounds
                 .iter()
@@ -627,7 +653,7 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
                 .join(" AND ")
         };
         let original_date = date_filter(dt);
-        if f.counted {
+        if counted {
             let part_date = date_filter("p.date");
             // Один исходный ID может иметь несколько подходящих частей. IN
             // проверяет принадлежность без размножения строк при пагинации.
@@ -642,7 +668,7 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
             wh.push(original_date);
         }
     }
-    if let Some(a) = &f.account_id {
+    if let Some(a) = f.account_id.as_ref().filter(|_| !f.bank_mode) {
         let p = arg(a.clone().into());
         wh.push(format!("(t.account_id = {p} OR t.to_account_id = {p})"));
     }
@@ -751,7 +777,13 @@ fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
 /// Список операций по фильтру, новые сверху.
 pub fn list(conn: &Connection, f: &Filter) -> Result<Page> {
     let mut page = list_page(conn, f)?;
-    if f.counted && (f.budget_month.is_some() || f.date_from.is_some() || f.date_to.is_some()) {
+    if f.bank_mode {
+        crate::bank_analytics::describe(conn, &mut page.items)?;
+    }
+    if !f.bank_mode
+        && f.counted
+        && (f.budget_month.is_some() || f.date_from.is_some() || f.date_to.is_some())
+    {
         attach_period_shares(conn, &mut page.items, f)?;
     }
     Ok(page)

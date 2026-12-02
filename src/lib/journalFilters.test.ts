@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { journalTransactionFilter, readJournalFilter, saveJournalFilter, type JournalFilter } from "./journalFilters";
 
 describe("журнал без переводов", () => {
+  it("переключает банковские переводы только в сводке и сохраняет тот же журнал в сохранённом виде", () => {
+    const scope = { accountId: "card", dateFrom: "2026-01-01", dateTo: "2026-12-02", bankMode: true };
+    const view = { ...scope, bankWithoutTransfers: true, includeOwnTransfers: true };
+    expect(journalTransactionFilter(view)).toEqual(scope);
+    expect(journalTransactionFilter({ ...scope, bankWithoutTransfers: false })).toEqual(scope);
+    expect(journalTransactionFilter({ ...view, counted: true, budgetMonth: "2026-11" })).toEqual(scope);
+    expect(readJournalFilter(saveJournalFilter(view))).toEqual(view);
+  });
   it("меняет только сводку и сохраняет состав строк при переключении на одном счёте", () => {
     const filter: JournalFilter = { accountId: "card", dateFrom: "2026-01-01", counted: true };
     const turnover = { ...filter, includeOwnTransfers: true };

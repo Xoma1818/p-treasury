@@ -55,6 +55,8 @@ fn validate(key: &str, value: &str) -> Result<()> {
         | "vault_on"
         | "budget_alerts"
         | "home_without_transfers"
+        | "home_bank_mode"
+        | "home_bank_without_transfers"
         | "home_show_transfer_turnover" => {
             matches!(value, "0" | "1")
         }

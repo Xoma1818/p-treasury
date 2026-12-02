@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ListMinus } from "lucide-react";
 import { api, type Txn } from "../lib/api";
+import type { JournalFilter } from "../lib/journalFilters";
 import { useAction } from "../lib/useAction";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
 import { formatDate } from "../lib/dates";
@@ -24,6 +25,26 @@ export interface TableSelection {
 }
 
 const OVERVIEW_COLS: Col[] = ["date", "what", "account", "amount"];
+function BankRowNote({ items, view }: { items: Txn[]; view: JournalFilter }) {
+  const notes = new Set<string>();
+  for (const txn of items) {
+    for (const leg of txn.bankLegs ?? []) {
+      if (view.accountId && leg.accountId !== view.accountId) continue;
+      if ((view.dateFrom && leg.date < view.dateFrom) || (view.dateTo && leg.date > view.dateTo)) continue;
+      const category = leg.category || "Без категории";
+      const account = !view.accountId && (txn.bankLegs?.length ?? 0) > 1
+        ? (leg.accountId === txn.toAccountId ? txn.toAccountName : txn.accountName) : null;
+      const status = leg.inAnalytics === null ? "нет отметки «Учёт в аналитике»"
+        : !leg.inAnalytics ? "выключен учёт в аналитике"
+        : leg.isTransfer && view.bankWithoutTransfers ? "перевод вне итога" : null;
+      notes.add([account, category, status].filter(Boolean).join(" · "));
+    }
+  }
+  return <div className="sub" data-testid="txn-bank-note">{notes.size
+    ? Array.from(notes, text => <div key={text}>По выписке · {text}</div>)
+    : "Вне итога · нет банковской строки в выборке"}</div>;
+}
+
 const canSetSpendingRule = (t: Txn) => t.refund ? !t.refundOf : t.type === "expense";
 const ruleName = (t: Txn) => t.splitId ? "Учёт чека" : t.refund ? "Учёт возврата" : "Учёт траты";
 
@@ -43,6 +64,7 @@ export function TxnTable({
   onSort,
   partial,
   isBudgetPeriod = false,
+  bankView,
 }: {
   items: Txn[];
   compact?: boolean | "overview";
@@ -55,6 +77,7 @@ export function TxnTable({
   /** Загружены не все операции по фильтру: итоги групп — только по показанным. */
   partial?: boolean;
   isBudgetPeriod?: boolean;
+  bankView?: JournalFilter;
 }) {
   const open = useUi((s) => s.openTxnForm);
   const showTransactions = useUi((s) => s.showTransactions);
@@ -233,6 +256,7 @@ export function TxnTable({
                   {overviewPayee && r.kind === "txn" && <div className="sub">{describe(t)}</div>}
                   {!compact && r.kind === "txn" && subLine(t, cols) && <div className="sub">{subLine(t, cols)}</div>}
                   {!compact && r.kind === "receipt" && <div className="sub">{r.parts.map((p) => p.categoryName).join(", ")}</div>}
+                  {bankView && <BankRowNote items={r.kind === "receipt" ? r.parts : [t]} view={bankView} />}
                 </td>
               );
             case "payee":
@@ -330,7 +354,7 @@ export function TxnTable({
                     {g.label}
                   </span>
                   <span className="muted group-count">{g.rows.length}</span>
-                  {g.total && g.total.amount !== 0 && (
+                  {!bankView && g.total && g.total.amount !== 0 && (
                     <span className="group-total" title={partial ? "Итог по загруженным операциям; «Показать ещё» загрузит остальные" : undefined}>
                       {g.rows.some((r) => r.kind === "txn" ? r.txn.countedShare : r.parts.some((p) => p.countedShare)) && "По операциям целиком · "}
                       {partial && <span className="muted group-partial">по загруженным </span>}

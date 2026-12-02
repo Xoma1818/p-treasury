@@ -2816,6 +2816,17 @@ pub fn sum_selected(state: State<AppState>, ids: Vec<String>) -> CmdResult<Sums>
 }
 
 #[tauri::command(async)]
+pub fn bank_sums(
+    state: State<AppState>,
+    filter: Filter,
+    include_transfers: bool,
+) -> CmdResult<budget_core::bank_analytics::BankSums> {
+    with_db(&state, |db| {
+        budget_core::bank_analytics::sums(db.conn(), &filter, include_transfers)
+    })
+}
+
+#[tauri::command(async)]
 pub fn sum_filtered(
     state: State<AppState>,
     filter: Filter,

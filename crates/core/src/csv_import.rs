@@ -68,6 +68,10 @@ pub struct Row {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub rows: Vec<Row>,
+    pub planned_accounts: Vec<bank_import::PlannedAccount>,
+    pub needs_fallback_account: bool,
+    /// Число доступных исходных сторон Т-Банка с явной отметкой аналитики.
+    pub analytics_rows: usize,
     /// Записи-основания для точных и возможных совпадений, по номеру строки.
     pub matches: std::collections::BTreeMap<usize, Vec<import_log::Side>>,
     /// Связывает подтверждение банковского импорта с увиденными решениями.
@@ -101,6 +105,7 @@ pub(crate) enum ImportedExclusion {
 }
 
 pub(crate) struct Parsed {
+    pub(crate) bank_legs: Vec<crate::bank_analytics::BankLeg>,
     pub(crate) transfer_sides: Vec<import_log::BankSide>,
     pub(crate) row: Row,
     pub(crate) input: Option<TxnInput>,
@@ -264,6 +269,8 @@ pub(crate) struct RefundRow {
 /// Что разбор файла по шаблону добавил к строкам.
 #[derive(Debug, Default)]
 pub(crate) struct Extra {
+    pub(crate) planned_accounts: Vec<bank_import::PlannedAccount>,
+    pub(crate) needs_fallback_account: bool,
     pub(crate) categories: NewCategories,
     pub(crate) refunds: Refunds,
     pub(crate) needs_transfer_choice: bool,
@@ -849,6 +856,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             other => other,
         };
         out.push(Parsed {
+            bank_legs: Vec::new(),
             transfer_sides: Vec::new(),
             row,
             input,
@@ -919,7 +927,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         Extra {
             categories: new_cats,
             refunds,
-            needs_transfer_choice: false,
+            ..Default::default()
         },
     ))
 }
@@ -1099,14 +1107,22 @@ fn save_reviewed_rows(
     let mut transfer_sides = Vec::new();
     let mut back = Vec::new();
     let mut converts = Vec::new();
+    let mut legs_by_line = BTreeMap::new();
+    let mut statement_ids = Vec::new();
     for (i, p) in parsed.into_iter().enumerate() {
+        if !p.bank_legs.is_empty() {
+            legs_by_line.insert(p.row.line, p.bank_legs);
+            if let Some((_, id)) = p.repeat_source {
+                statement_ids.push((p.row.line, id));
+            }
+        }
         let Some(input) = p.input else { continue };
         if let Some(c) = p.convert {
             converts.push((p.row.line, c, input));
             continue;
         }
         match refunds.iter().find(|r| r.index == i) {
-            Some(refund) => back.push((p.row.line, input, refund)),
+            Some(refund) => back.push((p.row.line, input, refund, p.raw_payee)),
             None => {
                 plain.0.push(input);
                 plain.1.push(p.raw_payee);
@@ -1136,8 +1152,9 @@ fn save_reviewed_rows(
             }),
         },
     )?;
+    statement_ids.append(&mut saved.statement_ids);
     let refund_count = back.len();
-    for (line, t, refund) in back {
+    for (line, t, refund, raw) in back {
         let budget = refund.budget_date.as_deref();
         let of = purchase_for(
             conn,
@@ -1164,6 +1181,14 @@ fn save_reviewed_rows(
             "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
             params![id, saved.import_id],
         )?;
+        if bank.is_some() {
+            conn.execute(
+                "INSERT INTO import_keys(transaction_id,account_id,kind,bank_date,bank_amount,bank_payee)
+                 VALUES (?1,?2,'income',?3,?4,coalesce(?5,''))",
+                params![id,t.account_id,t.date,t.amount,raw],
+            )?;
+        }
+        statement_ids.push((line, id));
         saved.added += 1;
     }
     if refund_count > 0 {
@@ -1176,7 +1201,14 @@ fn save_reviewed_rows(
     for (line, (id, absorb), t) in converts {
         import_log::convert_to_transfer(conn, &saved.import_id, &id, t, absorb.as_deref())
             .map_err(|e| Error::Validation(format!("строка {line}: {e}")))?;
+        statement_ids.push((line, id));
         saved.converted += 1;
+    }
+    for (line, id) in statement_ids {
+        for leg in legs_by_line.remove(&line).into_iter().flatten() {
+            crate::bank_analytics::save_leg(conn, &id, &leg, &saved.import_id)?;
+            saved.analytics_rows += usize::from(leg.in_analytics.is_some());
+        }
     }
     Ok(saved)
 }
@@ -1316,6 +1348,13 @@ fn describe_plan(
         None => (0, None),
     };
     let mut preview = Preview {
+        planned_accounts: extra.planned_accounts.clone(),
+        needs_fallback_account: extra.needs_fallback_account,
+        analytics_rows: parsed
+            .iter()
+            .flat_map(|r| &r.bank_legs)
+            .filter(|l| l.in_analytics.is_some())
+            .count(),
         matches,
         bank_plan_digest: None,
         valid: parsed.iter().filter(|p| p.input.is_some()).count() - linked - to_transfers,
@@ -1349,7 +1388,8 @@ fn describe_plan(
                 )
             })
             .collect();
-        let bytes = serde_json::to_vec(&(&preview, destinations))
+        let legs: Vec<_> = parsed.iter().map(|p| &p.bank_legs).collect();
+        let bytes = serde_json::to_vec(&(&preview, destinations, legs))
             .map_err(|_| Error::Validation("не удалось проверить план импорта".into()))?;
         preview.bank_plan_digest = Some(format!("{:x}", Sha256::digest(bytes)));
     }
@@ -1498,6 +1538,20 @@ fn apply_parsed(
             "в файле строк с ошибками: {errors}; исправьте их или загрузите только правильные"
         ));
     }
+    // Повтор актуальной аналитической выписки уже целиком учтён.
+    // Обычные CSV сохраняют прежний журнал явных попыток загрузки.
+    if bank
+        .as_ref()
+        .is_some_and(|(_, ops)| ops.iter().any(|op| op.in_analytics.is_some()))
+        && parsed.iter().all(|p| {
+            p.input.is_none()
+                && p.bank_legs.is_empty()
+                && (p.row.duplicate || p.row.error.is_some())
+        })
+        && decisions.is_empty()
+    {
+        return Ok(import_log::Saved::default());
+    }
     // Связь или пропуск не должны создавать категории из описания банковской строки.
     extra.categories.retain(|(i, _)| {
         !matches!(
@@ -1505,10 +1559,10 @@ fn apply_parsed(
             Some(BankImportDecision::Skip | BankImportDecision::Link { .. })
         )
     });
-    // Недостающие категории — в той же транзакции, что и операции.
+    bank_import::create_accounts(conn, &extra.planned_accounts)?;
     create_categories(conn, &mut parsed, &extra.categories)?;
-    if let (Some((bank, ops)), Some(id)) = (&bank, account_id) {
-        bank_import::remember(conn, *bank, ops, &parsed, id)?;
+    if let Some((bank, ops)) = &bank {
+        bank_import::remember(conn, *bank, ops, &parsed, account_id)?;
     }
     let skipped = parsed.iter().filter(|p| p.row.duplicate).count();
     let name = path

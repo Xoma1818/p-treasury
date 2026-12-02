@@ -166,7 +166,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
         } else {
             match bank_import::read(&path) {
                 Ok(Some((bank, ops))) => bank_import::to_parsed(conn, bank, &ops, None, None)
-                    .map(|(p, extra)| Some((Some(bank), p, extra))),
+                    .map(|(p, extra)| Some((Some((bank, ops)), p, extra))),
                 // Не выписка или не читается — чужой файл, молча пропускаем.
                 Ok(None) | Err(_) => Ok(None),
             }
@@ -194,7 +194,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
             Ok(Some((bank, mut parsed, extra))) => {
                 let no_account = parsed
                     .iter()
-                    .any(|p| p.row.error.as_deref() == Some("выберите счёт для этой выписки"));
+                    .any(|p| p.row.account_id.is_none() && p.row.error.is_some());
                 // Пока решение не изменилось, не повторяем уведомление.
                 let waiting_for = if extra.needs_transfer_choice {
                     Some(bank_import::NEED_TRANSFER_CHOICE)
@@ -211,14 +211,21 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                 res.skipped = parsed.iter().filter(|p| p.input.is_none()).count();
                 if extra.needs_transfer_choice {
                     res.error = Some(bank_import::NEED_TRANSFER_CHOICE.into());
-                } else if parsed.iter().any(|p| p.input.is_some()) {
+                } else if parsed
+                    .iter()
+                    .any(|p| p.input.is_some() || !p.bank_legs.is_empty())
+                {
                     let tx = conn.transaction()?;
+                    bank_import::create_accounts(&tx, &extra.planned_accounts)?;
                     csv_import::create_categories(&tx, &mut parsed, &extra.categories)?;
+                    if let Some((bank, ops)) = &bank {
+                        bank_import::remember(&tx, *bank, ops, &parsed, None)?;
+                    }
                     let saved = csv_import::save_rows(
                         &tx,
                         import_log::Origin::Folder,
                         &res.name,
-                        bank.map(|b| b.title()),
+                        bank.as_ref().map(|(b, _)| b.title()),
                         parsed,
                         &extra.refunds,
                         res.skipped,

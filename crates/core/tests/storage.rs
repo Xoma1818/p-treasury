@@ -276,6 +276,9 @@ fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
             upgraded.remove("home_without_transfers").as_deref(),
             Some("0")
         );
+        for key in ["home_bank_mode", "home_bank_without_transfers"] {
+            assert_eq!(upgraded.remove(key).as_deref(), Some("0"));
+        }
         assert_eq!(upgraded, previous_settings);
         assert_eq!(accounts::balance(c, &card, None).unwrap(), balance);
         settings::set(c, "home_without_transfers", "1").unwrap();
@@ -296,6 +299,45 @@ fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
     assert_eq!(
         settings::all(other.conn()).unwrap()["home_without_transfers"],
         "0"
+    );
+}
+
+#[test]
+fn upgrading_047_keeps_old_statement_rows_visible_without_inventing_bank_flags() {
+    use budget_core::{accounts, bank_analytics, transactions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("учебная-выписка.db");
+    let options = opts(dir.path());
+    let account = {
+        let old = Storage::open_with(&path, &options, &MIGRATIONS[..35]).unwrap();
+        let id = insert_account(&old);
+        old.conn().execute_batch(
+            "INSERT INTO categories(id,name,kind,created_at,updated_at) VALUES ('buy','Обед','expense','2026-10-01','2026-10-01');
+             INSERT INTO import_batches(id,created_at,origin,file_name) VALUES ('old','2026-10-01','manual','пример.csv')"
+        ).unwrap();
+        old.conn().execute(
+            "INSERT INTO transactions(id,type,date,account_id,category_id,amount,import_id,created_at,updated_at)
+             VALUES ('txn','expense','2026-10-01',?1,'buy',12345,'old','2026-10-01','2026-10-01')",
+            [&id],
+        ).unwrap();
+        id
+    };
+    let mut db = Storage::open(&path, &options).unwrap();
+    let backup = db.pre_migration_backup().unwrap().to_owned();
+    db.restore_from(&backup, &options).unwrap();
+    let f = transactions::Filter {
+        bank_mode: true,
+        ..Default::default()
+    };
+    let bank = bank_analytics::sums(db.conn(), &f, false).unwrap();
+    assert_eq!(
+        (bank.sums.count, bank.source_rows, bank.sums.expense),
+        (1, 0, 0)
+    );
+    assert_eq!(transactions::list(db.conn(), &f).unwrap().total, 1);
+    assert_eq!(
+        accounts::balance(db.conn(), &account, None).unwrap(),
+        1_222_222
     );
 }
 
@@ -1013,5 +1055,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(33), "spending_exclusions");
     assert_eq!(at(34), "home_without_transfers");
     assert_eq!(at(35), "home_transfer_turnover");
-    assert_eq!(LATEST_VERSION, 35);
+    assert_eq!(at(36), "bank_analytics");
+    assert_eq!(LATEST_VERSION, 36);
 }

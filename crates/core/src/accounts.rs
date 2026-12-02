@@ -278,8 +278,14 @@ fn validate(conn: &Connection, input: &AccountInput) -> Result<(String, Option<S
 }
 
 pub fn create(conn: &Connection, input: &AccountInput) -> Result<String> {
-    let (name, invest_kind) = validate(conn, input)?;
     let id = ids::new_id();
+    create_with_id(conn, &id, input)?;
+    Ok(id)
+}
+
+/// Стабильный id в подтверждаемом плане импорта нужен до вставки операций.
+pub(crate) fn create_with_id(conn: &Connection, id: &str, input: &AccountInput) -> Result<()> {
+    let (name, invest_kind) = validate(conn, input)?;
     let now = time::now_utc();
     let order: i64 = conn.query_row(
         "SELECT COALESCE(max(sort_order) + 1, 0) FROM accounts",
@@ -304,7 +310,7 @@ pub fn create(conn: &Connection, input: &AccountInput) -> Result<String> {
             now
         ],
     )?;
-    Ok(id)
+    Ok(())
 }
 
 /// Изменить счёт. Валюту нельзя менять, если по счёту уже есть операции:
@@ -316,12 +322,13 @@ pub fn update(conn: &Connection, id: &str, input: &AccountInput) -> Result<()> {
         return invalid("служебный счёт долга меняется в разделе «Долги»");
     }
     if current.currency_code != input.currency_code {
-        let used: i64 = conn.query_row(
-            "SELECT count(*) FROM transactions WHERE account_id = ?1 OR to_account_id = ?1",
+        let used: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 OR to_account_id = ?1)
+                 OR EXISTS (SELECT 1 FROM bank_leg_versions WHERE account_id = ?1)",
             [id],
             |r| r.get(0),
         )?;
-        if used > 0 {
+        if used {
             return invalid("по счёту уже есть операции, поэтому валюту изменить нельзя");
         }
     }

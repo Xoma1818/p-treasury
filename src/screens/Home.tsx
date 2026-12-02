@@ -16,7 +16,7 @@ import { BaseMoney, Money } from "../components/Money";
 import { TemplatesCard } from "../components/Templates";
 import { OccurrenceItem } from "../components/Reminders";
 import { TxnTable } from "../components/TxnTable";
-import { TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
+import { BankSwitch, TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
 import { api } from "../lib/api";
 import { addDays, formatDate, monthTitle, today } from "../lib/dates";
 import { useAccounts, useBudget, useMonthOf, useSettings } from "../lib/queries";
@@ -92,7 +92,17 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const [explain, setExplain] = useState<ExplainKind | null>(null);
   const settings = useSettings().data;
   const includeOwnTransfers = settings?.home_show_transfer_turnover === "1";
+  const bankMode = settings?.home_bank_mode === "1";
+  const bankWithoutTransfers = settings?.home_bank_without_transfers === "1";
+  const [bankAccount, setBankAccount] = useState("");
+  const [bankDates, setBankDates] = useState<{ from: string; to: string } | null>(null);
   const client = useQueryClient();
+  const bankOptions = useMutation({
+    mutationFn: ({ key, on }: { key: "home_bank_mode" | "home_bank_without_transfers"; on: boolean }) =>
+      withBudgetWrite(generation, () => api.setSetting(key, on ? "1" : "0")),
+    networkMode: "always",
+    onSuccess: () => client.invalidateQueries({ queryKey: ["settings"], exact: true }),
+  });
   const transferMode = useMutation({
     mutationFn: (enabled: boolean) => withBudgetWrite(generation, () => api.setSetting("home_show_transfer_turnover", enabled ? "1" : "0")),
     networkMode: "always",
@@ -178,6 +188,12 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const periodOperations = tileFrom && tileTo
     ? { dateFrom: tileFrom, dateTo: tileTo, counted: true }
     : undefined;
+  const bankFrom = bankDates ? bankDates.from : tileFrom ?? "";
+  const bankTo = bankDates ? bankDates.to : tileTo ?? "";
+  const invalidBankDates = Boolean(bankFrom && bankTo && bankFrom > bankTo);
+  const bankScope = !invalidBankDates && (bankDates || periodOperations)
+    ? { bankMode: true, dateFrom: bankFrom || undefined, dateTo: bankTo || undefined, accountId: bankAccount || undefined }
+    : undefined;
   const openPeriodOperations = (type: "income" | "expense") => {
     if (tileFrom && tileTo) {
       showTransactions({ dateFrom: tileFrom, dateTo: tileTo, types: [type], counted: true });
@@ -252,11 +268,13 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
     </>
   );
-  const showPeriod = visible("tiles") || includeOwnTransfers;
+  const showPeriod = visible("tiles") || includeOwnTransfers || bankMode;
   const periodError = homeKind === "month" ? monthRange.error : range.error;
-  const controlError = transferMode.error ?? setPeriod.error ?? periodError;
+  const controlError = bankOptions.error ?? transferMode.error ?? setPeriod.error ?? periodError;
   const openFlows = <button type="button" className="link home-period-operations" data-testid="home-period-operations"
-    disabled={!periodOperations} onClick={() => periodOperations && showTransactions({ ...periodOperations, includeOwnTransfers })}>
+    disabled={bankMode ? !bankScope : !periodOperations} onClick={() => bankMode
+      ? bankScope && showTransactions({ ...bankScope, bankWithoutTransfers })
+      : periodOperations && showTransactions({ ...periodOperations, includeOwnTransfers })}>
     Открыть операции за период
   </button>;
   const periodPicker = (
@@ -268,24 +286,43 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
             ["week", "Неделя"],
             ["payday", "От зарплаты"],
           ] as const).map(([k, label]) => (
-            <button key={k} type="button" className={homeKind === k ? "tab active" : "tab"} aria-pressed={homeKind === k}
-              disabled={!settings} onClick={() => setPeriod.mutate(k)} data-testid={`home-period-${k}`}>
+            <button key={k} type="button" className={homeKind === k && !(bankMode && bankDates) ? "tab active" : "tab"} aria-pressed={homeKind === k && !(bankMode && bankDates)}
+              disabled={!settings} onClick={() => { if (bankMode) setBankDates(null); setPeriod.mutate(k); }} data-testid={`home-period-${k}`}>
               {label}
             </button>
           ))}
         </div>
         <Hint of="home.period" />
       </>}
-      <TransferTotalsSwitch checked={includeOwnTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-include-own-transfers"
-        onChange={enabled => transferMode.mutate(enabled)} />
+      <BankSwitch screen="home" checked={bankMode} disabled={!settings || bankOptions.isPending}
+        onChange={on => bankOptions.mutate({ key: "home_bank_mode", on })} />
+      {bankMode
+        ? <BankSwitch screen="home" transfers checked={bankWithoutTransfers} disabled={bankOptions.isPending}
+            onChange={on => bankOptions.mutate({ key: "home_bank_without_transfers", on })} />
+        : <TransferTotalsSwitch checked={includeOwnTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-include-own-transfers"
+            onChange={enabled => transferMode.mutate(enabled)} />}
+      {bankMode && <div className="bank-scope" role="group" aria-label="Банковская выборка">
+        <label>Счёт<select data-testid="home-bank-account" value={bankAccount} onChange={e => setBankAccount(e.target.value)}>
+          <option value="">Все счета</option>
+          {accounts.map(a => <option key={a.id} value={a.id}>{a.name} ({a.currencyCode})</option>)}
+        </select></label>
+        <label>С даты<input type="date" data-testid="home-bank-from" value={bankFrom}
+          onChange={e => setBankDates({ from: e.target.value, to: bankTo })} /></label>
+        <label>По дату<input type="date" data-testid="home-bank-to" value={bankTo} aria-invalid={invalidBankDates}
+          onChange={e => setBankDates({ from: bankFrom, to: e.target.value })} /></label>
+        <button type="button" className="link" onClick={() => setBankDates({ from: date.slice(0, 4) + "-01-01", to: date })}>С начала года</button>
+        <button type="button" className="link" onClick={() => setBankDates({ from: "", to: "" })}>Всё время</button>
+        {invalidBankDates && <span className="error" role="alert">Конечная дата раньше начальной.</span>}
+      </div>}
       <ErrorText error={controlError && String(controlError)} />
-      {showPeriod && custom && (
+      {showPeriod && custom && !(bankMode && bankDates) && (
         <span className="muted small" data-testid="home-period-range">
           {custom.kind === "payday" && !custom.payday ? "Крупного дохода за 45 дней нет — считаем месяц" : `${formatDate(custom.from)} – ${formatDate(custom.to)}`}
         </span>
       )}
-      {includeOwnTransfers && periodOperations && <TransferTotals filter={periodOperations} includeOwnTransfers screen="home" />}
-      {includeOwnTransfers && !visible("tiles") && openFlows}
+      {bankMode && bankScope && <TransferTotals filter={bankScope} bankWithoutTransfers={bankWithoutTransfers} screen="home" />}
+      {!bankMode && includeOwnTransfers && periodOperations && <TransferTotals filter={periodOperations} includeOwnTransfers screen="home" />}
+      {(bankMode || (includeOwnTransfers && !visible("tiles"))) && openFlows}
     </div>
   );
   const incomeTile = (
@@ -360,11 +397,11 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       <section className="card home-composed-balance" data-testid="total-balance" aria-label="Баланс и движение денег">
         {balanceMain}
         {periodPicker}
-        <div className="home-flows">
+        {!bankMode && <div className="home-flows">
           {incomeTile}
           {expenseTile}
           {saldoTile}
-        </div>
+        </div>}
         <div className="home-balance-support">
           {freeBalance}
           {limitBlock === "tiles" && budgetToday}
@@ -382,9 +419,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
           {balanceNotes}
         </div>
         {periodPicker}
-        {incomeTile}
-        {expenseTile}
-        {saldoTile}
+        {!bankMode && <>{incomeTile}{expenseTile}{saldoTile}</>}
       </div>
     ),
     checks: <ChecksCard budget={budget} overspendSlot={overspendSlot} />,
@@ -411,7 +446,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
                 {accounts.map((a) => (
                   <li
                     key={a.id}
-                    onClick={() => showTransactions({ accountId: a.id })}
+                    onClick={() => showTransactions({ accountId: a.id, bankMode: bankMode || undefined, bankWithoutTransfers: bankMode ? bankWithoutTransfers : undefined })}
                     className="clickable draggable"
                     data-testid="home-account"
                     {...(!editing ? spendAccount.source(a.id) : {})}
@@ -437,8 +472,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
                   Последние операции
                   <Hint of="home.recent" />
                 </h2>
-                {(overview || includeOwnTransfers) && <button type="button" className="btn small primary" data-testid="home-all-transactions"
-                  onClick={() => showTransactions({ includeOwnTransfers })}>
+                {(overview || includeOwnTransfers || bankMode) && <button type="button" className="btn small primary" data-testid="home-all-transactions"
+                  onClick={() => showTransactions({ includeOwnTransfers, bankMode: bankMode || undefined, bankWithoutTransfers: bankMode ? bankWithoutTransfers : undefined })}>
                   Все операции <ArrowUpRight size={15} aria-hidden="true" />
                 </button>}
               </div>

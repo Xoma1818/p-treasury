@@ -2,7 +2,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type BulkResult, type Sums } from "../lib/api";
+import { api, type BulkResult, type Sums, type TxnFilter } from "../lib/api";
 import { useAccounts, useCategories } from "../lib/queries";
 import { plural } from "../lib/receipt";
 import { useAction } from "../lib/useAction";
@@ -39,23 +39,24 @@ export function resultText(mode: Exclude<Mode, null>, r: BulkResult) {
   return `${head}, пропущено ${r.skipped}: ${SKIP_WHY[mode]}. Отменить — Ctrl+Z.`;
 }
 
-export function SelectionBar({ ids, countedPeriod, includeOwnTransfers, accountId, onClear, onDone }: {
+export function SelectionBar({ ids, countedPeriod, includeOwnTransfers, filter: scope, bankWithoutTransfers, onClear, onDone }: {
   ids: string[];
   countedPeriod: boolean;
   includeOwnTransfers: boolean;
-  accountId?: string;
+  filter: TxnFilter;
+  bankWithoutTransfers?: boolean;
   onClear: () => void;
   onDone: () => void;
 }) {
   const slot = useContext(JournalActionsSlot);
   const selected = ids.length > 0;
   const key = selected ? [...ids].sort().join(",") : "";
-  const filter = { paymentIds: ids, accountId };
+  const filter = scope.bankMode ? { ...scope, paymentIds: ids } : { paymentIds: ids, accountId: scope.accountId };
   const sums = useQuery({
-    queryKey: includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumSelected", key],
-    queryFn: () => includeOwnTransfers ? api.sumFiltered(filter, true) : api.sumSelected(ids),
+    queryKey: scope.bankMode ? ["bankSums", filter, !bankWithoutTransfers] : includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumSelected", key],
+    queryFn: () => scope.bankMode ? api.bankSums(filter, !bankWithoutTransfers) : includeOwnTransfers ? api.sumFiltered(filter, true) : api.sumSelected(ids),
     enabled: selected,
-  }).data;
+  });
   const [action, setAction] = useState<{ key: string; mode: Mode; focusDelete?: boolean }>({ key, mode: null });
   if (action.key !== key) setAction({ key, mode: null });
   const mode = action.key === key ? action.mode : null;
@@ -73,7 +74,9 @@ export function SelectionBar({ ids, countedPeriod, includeOwnTransfers, accountI
   return createPortal(
     <div className={selected ? "sel-bar active" : "sel-bar"} data-testid="sel-bar" role="region" tabIndex={0} aria-label={selected ? "Выбранные операции" : "Результат изменения"}>
       {selected && <div className="sel-sum">
-        <SumLine s={sums} countedPeriod={countedPeriod} includeOwnTransfers={includeOwnTransfers} />
+        {sums.isError
+          ? <span className="error" role="alert">Не удалось посчитать выбранные операции. <button type="button" className="link" onClick={() => void sums.refetch()}>Повторить</button></span>
+          : <SumLine s={sums.data} countedPeriod={countedPeriod} includeOwnTransfers={includeOwnTransfers && !scope.bankMode} />}
       </div>}
       {selected && (
         <div className="sel-actions">

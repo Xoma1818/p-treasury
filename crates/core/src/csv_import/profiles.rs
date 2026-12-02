@@ -569,6 +569,7 @@ fn parse(
             payee.as_deref().unwrap_or("")
         );
         parsed.push(Parsed {
+            bank_legs: Vec::new(),
             transfer_sides: Vec::new(),
             row,
             input,

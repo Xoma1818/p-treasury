@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { Hint } from "../components/Hint";
 import { SelectionBar } from "../components/SelectionBar";
-import { TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
+import { BankSwitch, TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
 import { isTyping } from "../lib/hotkeys";
 import { journalTransactionFilter, readJournalFilter, saveJournalFilter, type JournalFilter } from "../lib/journalFilters";
 import { rowIds } from "../lib/receipt";
@@ -306,7 +306,7 @@ export function Transactions() {
     setSearch("");
     setMinAmountDraft(null);
     setLimit(PAGE);
-    setF({ includeOwnTransfers: f.includeOwnTransfers });
+    setF({ includeOwnTransfers: f.includeOwnTransfers, bankMode: f.bankMode, bankWithoutTransfers: f.bankWithoutTransfers });
   };
   const showAllButton = (
     <button type="button" className="link" data-testid="txn-show-all" onClick={showAll}>
@@ -357,8 +357,13 @@ export function Transactions() {
             setSel(EMPTY_SEL);
             setSearch(e.target.value);
           }} />
-          <TransferTotalsSwitch checked={includeOwnTransfers} onChange={next => setF(current => ({ ...current, includeOwnTransfers: next || undefined }))}
-            testId="txn-include-own-transfers" />
+          <BankSwitch screen="txn" checked={!!f.bankMode} onChange={on => setF(current => on
+            ? { ...current, bankMode: true, counted: undefined, budgetMonth: undefined, withoutTransfers: undefined }
+            : { ...current, bankMode: undefined })} />
+          {f.bankMode
+            ? <BankSwitch screen="txn" transfers checked={!!f.bankWithoutTransfers} onChange={on => setF(current => ({ ...current, bankWithoutTransfers: on || undefined }))} />
+            : <TransferTotalsSwitch checked={includeOwnTransfers} onChange={next => setF(current => ({ ...current, includeOwnTransfers: next || undefined }))}
+                testId="txn-include-own-transfers" />}
           <button type="button" className={panelOpen ? "btn small active" : "btn small"} aria-expanded={panelOpen} data-open={panelOpen || undefined} data-testid="filters-toggle" onClick={() => togglePanel(!panelOpen)} title="Счёт, категория, тип и другие условия">
             <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" /> Фильтры{chips.length > 0 ? ` · ${chips.length}` : ""}
           </button>
@@ -459,7 +464,7 @@ export function Transactions() {
             </div>
           )}
         </header>
-        {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} screen="txn" />}
+        {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} bankWithoutTransfers={f.bankWithoutTransfers} screen="txn" />}
         {f.counted && (!activeFilter.types || activeFilter.types.includes("expense")) && (
           <p className="hint">
             Возвраты подобраны по дате учёта, распределённые расходы — по датам их частей.{" "}
@@ -470,7 +475,7 @@ export function Transactions() {
         {page.error && <p className="error">{String(page.error)}</p>}
         {scopeReady && page.data && (
           <>
-            {page.data.items.length > 0 && <TxnTable items={page.data.items} isBudgetPeriod={Boolean(f.budgetMonth)} selection={{ sel, onToggle }} layout={table} onSort={(by) => saveTable(clickSort(table, by))} partial={page.data.items.length < page.data.total} />}
+            {page.data.items.length > 0 && <TxnTable items={page.data.items} bankView={f.bankMode ? f : undefined} isBudgetPeriod={Boolean(f.budgetMonth)} selection={{ sel, onToggle }} layout={table} onSort={(by) => saveTable(clickSort(table, by))} partial={page.data.items.length < page.data.total} />}
             {emptyPage && !checkingEmpty && (
               <div className="txn-empty" data-testid="txn-empty">
                 <strong>{emptyJournal ? "В журнале пока нет операций" : "По этим условиям операций нет"}</strong>
@@ -492,7 +497,8 @@ export function Transactions() {
         ids={finding ? [] : [...sel.ids]}
         countedPeriod={Boolean(f.counted && (f.dateFrom || f.dateTo))}
         includeOwnTransfers={includeOwnTransfers}
-        accountId={f.accountId}
+        filter={activeFilter}
+        bankWithoutTransfers={f.bankWithoutTransfers}
         onClear={() => {
           cancelSelection();
           selectAllRef.current = false;

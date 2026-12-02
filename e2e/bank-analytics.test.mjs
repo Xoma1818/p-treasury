@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { click, money, openSection, start, stop, waitText } from "./app.mjs";
+
+test("Счета из выписки и банковские итоги на Главной и в журнале", async () => {
+  const { browser, dataDir } = await start(undefined, { homeDefaults: true });
+  const field = name => browser.$(`[data-testid="${name}"]`);
+  const invoke = (cmd, args = {}) => browser.executeAsync((command, input, done) => {
+    window.__TAURI_INTERNALS__.invoke(command, input).then(done, error => done({ error: String(error) }));
+  }, cmd, args);
+  const totals = async (page, income, expense) => {
+    for (const [kind, value] of [["income", income], ["expense", expense]]) {
+      await waitText(browser, `[data-testid="${page}-flow-${kind}"]`, money(value + " ₽"));
+    }
+  };
+  try {
+    await browser.$('[name="baseCurrency"]').waitForDisplayed({ timeout: 15000 });
+    const { today } = await invoke("app_info");
+    const date = today.split("-").reverse().join(".");
+    await invoke("finish_onboarding", { setup: { baseCurrency: "RUB", defaultCategories: true, accounts: [] } });
+    await browser.refresh();
+    await openSection(browser, "Операции");
+    const path = join(dataDir, "три-учебных-счёта.csv");
+    const rows = [
+      ["Основная", "-125,30", "Продукты", "", "Учебный магазин", "Да"],
+      ["Основная", "-50,00", "Переводы", "", "Учебный получатель", "Да"],
+      ["Основная", "+600,00", "Переводы", "Гонорар", "Учебная оплата", "Да"],
+      ["Основная", "-90,00", "Общепит", "", "Учебное кафе", "Нет"],
+      ["Запасная", "+20,00", "Доход", "", "Учебный доход", "Да"],
+      ["Дорожная", "-30,00", "Транспорт", "", "Учебная поездка", "Да"],
+    ];
+    await writeFile(path, [
+      "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Статус;Категория по-умолчанию;Ваша категория;Описание;Учёт в аналитике",
+      ...rows.map(([account, value, category, ownCategory, payee, analytics]) =>
+        [account, date, value, "RUB", "Ок", category, ownCategory, payee, analytics].join(";")),
+    ].join("\n"), "utf8");
+    const accounts = () => invoke("list_accounts", { includeArchived: false });
+    const pickFile = async () => {
+      if (await field("txn-import").isExisting()) await field("txn-import").click();
+      else { await field("head-more").click(); await click(browser, "Загрузить выписку"); }
+      await browser.execute(p => { window.__ptPick = [p]; }, path);
+      await click(browser, "Выбрать файл");
+      await field("import-summary").waitForDisplayed();
+    };
+    await pickFile();
+    const plan = await field("import-planned-accounts").getText();
+    for (const name of ["Основная", "Запасная", "Дорожная"]) assert.ok(plan.includes(name));
+    assert.equal((await accounts()).length, 0);
+    await click(browser, "Загрузить 6");
+    await field("import-done").waitForDisplayed();
+    await click(browser, "Закрыть", '//*[@role="dialog"]');
+    const imported = await accounts();
+    assert.equal(imported.length, 3);
+    const card = imported.find(a => a.name === "Основная");
+    assert.equal(card.balance, 33470);
+    await pickFile();
+    await waitText(browser, '[data-testid="import-summary"]', /уже загружено раньше 6/);
+    await browser.keys("Escape");
+
+    await openSection(browser, "Главная");
+    await field("home-bank-mode").click();
+    await totals("home", "620", "205,30");
+    await field("home-bank-account").selectByAttribute("value", card.id);
+    await totals("home", "600", "175,30");
+    await field("home-bank-without-transfers").click();
+    await totals("home", "600", "125,30");
+    await field("home-period-operations").click();
+    await totals("txn", "600", "125,30");
+    const count = () => waitText(browser, '[data-testid="txn-count"]', /Показано 4 из 4/);
+    await count();
+    assert.equal(await field("txn-bank-without-transfers").getAttribute("aria-checked"), "true");
+    await waitText(browser, ".txn-table", /Гонорар/);
+    await field("txn-bank-without-transfers").click();
+    await totals("txn", "600", "175,30");
+    await count();
+    assert.deepEqual(await accounts(), imported);
+  } finally {
+    await stop(browser);
+  }
+});

@@ -466,6 +466,7 @@ pub fn run() {
             commands::set_transaction_spread,
             commands::sum_selected,
             commands::sum_filtered,
+            commands::bank_sums,
             commands::bulk_set_category,
             commands::bulk_set_payee,
             commands::bulk_set_account,

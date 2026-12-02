@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { api, type TxnFilter } from "../lib/api";
+import { api, type BankSums, type Sums, type TxnFilter } from "../lib/api";
 import { AGGREGATE_STALE_MS } from "../lib/queryPolicy";
 import { BaseMoney } from "./Money";
 import "./transferTotals.css";
@@ -21,26 +21,47 @@ export function TransferTotalsSwitch({ checked, onChange, testId, disabled, busy
   );
 }
 
-export function TransferTotals({ filter, includeOwnTransfers, screen }: {
+export function BankSwitch({ checked, onChange, screen, transfers = false, disabled }: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  screen: "txn" | "home";
+  transfers?: boolean;
+  disabled?: boolean;
+}) {
+  return <button type="button" className="btn small transfer-totals-switch" role="switch" aria-checked={checked}
+    data-testid={screen + (transfers ? "-bank-without-transfers" : "-bank-mode")} disabled={disabled}
+    title={transfers ? "Исключить из итогов банковскую категорию «Переводы». Строки останутся видны." : "Использовать отметку «Учёт в аналитике» и вашу категорию из выписки."}
+    onClick={() => onChange(!checked)}>
+    <span className="switch" aria-hidden="true" /> {transfers ? "Без переводов" : "Как в банке"}
+  </button>;
+}
+
+export function TransferTotals({ filter, includeOwnTransfers = false, bankWithoutTransfers = false, screen }: {
   filter: TxnFilter;
-  includeOwnTransfers: boolean;
+  includeOwnTransfers?: boolean;
+  bankWithoutTransfers?: boolean;
   screen: "txn" | "home";
 }) {
-  const sums = useQuery({
-    queryKey: includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumFiltered", filter],
-    queryFn: () => api.sumFiltered(filter, includeOwnTransfers),
+  const sums = useQuery<Sums | BankSums>({
+    queryKey: filter.bankMode ? ["bankSums", filter, !bankWithoutTransfers] : includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumFiltered", filter],
+    queryFn: () => filter.bankMode ? api.bankSums(filter, !bankWithoutTransfers) : api.sumFiltered(filter, includeOwnTransfers),
     staleTime: AGGREGATE_STALE_MS,
   });
   if (sums.isPending) return <p className="hint" role="status">Считаем итоги…</p>;
   if (sums.isError) return <p className="error" role="alert">Не удалось посчитать итоги. <button type="button" className="link" onClick={() => void sums.refetch()}>Повторить</button></p>;
   const { income, expense, total, baseCurrency, missingRates } = sums.data;
+  const bank = "sourceRows" in sums.data ? sums.data : null;
+  const turnover = !bank && includeOwnTransfers;
   return (
     <div className="transfer-totals">
-      <dl className="flow-summary" data-testid={screen + "-flow-summary"} aria-label={includeOwnTransfers ? "Итоги со своими переводами" : "Итоги без своих переводов"}>
-        <div><dt>{includeOwnTransfers ? "Доходы + входящие переводы" : "Доходы"}</dt><dd data-testid={screen + "-flow-income"}><BaseMoney amount={income} currencyCode={baseCurrency} /></dd></div>
-        <div><dt>{includeOwnTransfers ? "Расходы + исходящие переводы" : "Расходы"}</dt><dd data-testid={screen + "-flow-expense"}><BaseMoney amount={expense} currencyCode={baseCurrency} /></dd></div>
-        {screen === "txn" && <div><dt>Разница</dt><dd data-testid="txn-flow-net"><BaseMoney amount={total} currencyCode={baseCurrency} signed /></dd></div>}
+      <dl className="flow-summary" data-testid={screen + "-flow-summary"} aria-label={bank ? "Итоги банковской аналитики" : includeOwnTransfers ? "Итоги со своими переводами" : "Итоги без своих переводов"}>
+        <div><dt>{turnover ? "Доходы + входящие переводы" : "Доходы"}</dt><dd data-testid={screen + "-flow-income"}><BaseMoney amount={income} currencyCode={baseCurrency} /></dd></div>
+        <div><dt>{turnover ? "Расходы + исходящие переводы" : "Расходы"}</dt><dd data-testid={screen + "-flow-expense"}><BaseMoney amount={expense} currencyCode={baseCurrency} /></dd></div>
+        {(screen === "txn" || bank) && <div><dt>Разница</dt><dd data-testid={screen + "-flow-net"}><BaseMoney amount={total} currencyCode={baseCurrency} signed /></dd></div>}
       </dl>
+      {bank && <p className="hint bank-coverage" data-testid={screen + "-bank-coverage"}>{bank.sourceRows
+        ? `В итог вошло строк выписки: ${bank.countedRows} из ${bank.sourceRows}. Учитываем отметку банка и вашу категорию из файла.`
+        : "В этой выборке нет данных банковской аналитики. Для прежних операций повторно загрузите выписку Т-Банка с графой «Учёт в аналитике»."}</p>}
       {missingRates.length > 0 && <p className="warn">Итоги неполные. Добавьте курсы для {missingRates.join(", ")}.</p>}
     </div>
   );
