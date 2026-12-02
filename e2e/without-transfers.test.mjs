@@ -184,7 +184,7 @@ async function checkWithoutTransfers(browser, dir) {
     await fill(browser, "search", label);
     await count(1);
     await waitText(browser, id("txn-row"), new RegExp(label));
-    await browser.$(id("txn-row")).click();
+    await browser.$(id("txn-row") + " td.date").click();
     await browser.$('//*[@role="dialog"]//*[@role="tab" and normalize-space()="Перевод"]').click();
   };
   await browser.refresh();
@@ -223,7 +223,7 @@ async function checkWithoutTransfers(browser, dir) {
     await fill(browser, "search", label);
     await count(1);
     await shown("txn-row", direction);
-    await browser.$(id("txn-row")).click();
+    await browser.$(id("txn-row") + " td.date").click();
     await selectTab(tab);
     assert.equal(await value("account"), a);
     assert.equal(await value("amount"), expectedAmount);
