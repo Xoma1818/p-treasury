@@ -417,8 +417,6 @@ export function PlannedBlock({ detail }: { detail: DebtDetail }) {
         </h2>
         <FormAmountsToggle privacy={privacy} where="в этом плане" />
         <EarlyEditor lines={lines} onChange={setLines} concealed={privacy.concealed} minorUnits={mu} symbol={symbol} defaultDate={c.nextPayment?.dueDate ?? today()} bullet={c.repaymentType === "bullet"} />
-        {preview.compare && <LoanCompareTable money={privacy.money} compare={preview.compare} after="После сохранения" />}
-        {preview.error && <p className="hint warn">{privacy.error(String(preview.error))}</p>}
         <div className="actions">
           <span className="spacer" />
           <button className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy} onClick={() => save.run()}>
@@ -426,6 +424,8 @@ export function PlannedBlock({ detail }: { detail: DebtDetail }) {
           </button>
         </div>
         <ErrorText error={privacy.error(save.error)} />
+        {preview.compare && <LoanCompareTable money={privacy.money} compare={preview.compare} after="После сохранения" />}
+        {preview.error && <p className="hint warn">{privacy.error(String(preview.error))}</p>}
       </div>
       <div className="card" data-testid="forecast">
         <h2>Прогноз</h2>
