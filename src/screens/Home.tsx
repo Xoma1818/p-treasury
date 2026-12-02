@@ -6,7 +6,7 @@ import { SubscriptionsCard } from "../components/Subscriptions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CbrButton } from "../components/CbrButton";
-import { accountLook, LookMark } from "../components/CategoryMark";
+import { accountLook, CategoryMark, LookMark } from "../components/CategoryMark";
 import { CushionCard } from "../components/Cushion";
 import { AheadCard } from "../components/Ahead";
 import { change, DaysCard, Delta, Sparkline, sparkSeries, SummaryCard, TrendCard, useDashboard } from "../components/Dashboard";
@@ -471,7 +471,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
                       .slice(0, 5)
                       .map((l) => (
                         <li key={l.categoryId} className={l.over ? "over" : undefined}>
-                          <span>{l.categoryName}</span>
+                          <span><CategoryMark id={l.categoryId} size={18} />{l.categoryName}</span>
                           <BudgetBar percent={l.percent} level={barLevel(l.actual, l.limit)} />
                         </li>
                       ))}
