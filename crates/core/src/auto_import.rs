@@ -196,22 +196,14 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                     .iter()
                     .any(|p| p.row.account_id.is_none() && p.row.error.is_some());
                 // Пока решение не изменилось, не повторяем уведомление.
-                let waiting_for = if extra.needs_transfer_choice {
-                    Some(bank_import::NEED_TRANSFER_CHOICE)
-                } else if no_account {
-                    Some(NO_ACCOUNT)
-                } else {
-                    None
-                };
+                let waiting_for = no_account.then_some(NO_ACCOUNT);
                 if retry.is_some() && retry == waiting_for {
                     continue;
                 }
                 // Повторы уже отмечены при разборе: N-я одинаковая строка файла —
                 // повтор, только если таких операций записано не меньше N.
                 res.skipped = parsed.iter().filter(|p| p.input.is_none()).count();
-                if extra.needs_transfer_choice {
-                    res.error = Some(bank_import::NEED_TRANSFER_CHOICE.into());
-                } else if parsed
+                if parsed
                     .iter()
                     .any(|p| p.input.is_some() || !p.bank_legs.is_empty())
                 {

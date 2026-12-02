@@ -124,7 +124,7 @@ pub fn assign(conn: &Connection, event_id: Option<&str>, txn_ids: &[String]) -> 
     for id in txn_ids {
         n += conn.execute(
             "UPDATE transactions SET event_id = ?2, updated_at = ?3
-             WHERE id = ?1 AND type IN ('expense', 'income')",
+             WHERE id = ?1 AND type IN ('expense', 'income') AND (?2 IS NULL OR unpaired_own_transfer = 0)",
             params![id, event_id, time::now_utc()],
         )?;
     }
@@ -136,7 +136,7 @@ pub fn candidates(conn: &Connection, event_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT t.id FROM transactions t JOIN events e ON e.id = ?1
          WHERE t.status = 'cleared' AND t.type = 'expense' AND t.event_id IS NULL AND t.debt_id IS NULL
-           AND t.date BETWEEN e.start_date AND e.end_date
+           AND t.unpaired_own_transfer = 0 AND t.date BETWEEN e.start_date AND e.end_date
          ORDER BY t.date, t.id",
     )?;
     let rows = stmt.query_map([event_id], |r| r.get(0))?;
@@ -175,7 +175,7 @@ pub fn list(conn: &Connection, today: &str) -> Result<Vec<Event>> {
         "SELECT t.amount, a.currency_code, t.date, t.id IN (SELECT id FROM analytics_excluded_transactions)
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
-         WHERE t.event_id = ?1 AND t.type = 'expense' AND t.status = 'cleared'",
+         WHERE t.event_id = ?1 AND t.type = 'expense' AND t.unpaired_own_transfer = 0 AND t.status = 'cleared'",
     )?;
     events
         .into_iter()

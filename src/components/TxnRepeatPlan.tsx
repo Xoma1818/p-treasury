@@ -7,7 +7,7 @@ import { ReminderForm } from "./Reminders";
 
 export function canPlanRepeat(txn: Txn): boolean {
   return (txn.type === "income" || txn.type === "expense")
-    && !txn.refund && !txn.splitId && !txn.debtId && !txn.spreadMonths && !txn.eventId;
+    && !txn.unpairedOwnTransfer && !txn.refund && !txn.splitId && !txn.debtId && !txn.spreadMonths && !txn.eventId;
 }
 
 export function useRepeatPlan(sourceId?: string) {

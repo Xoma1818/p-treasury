@@ -38,7 +38,7 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
       <div className="statement-review">
         <header className="statement-review-entry">
           <div>
-            <span className="muted small">Строка {row.line} · {row.type}</span>
+            <span className="muted small">Строка {row.line} · {row.unpairedOwnTransfer ? "Свой перевод" : row.type}</span>
             <h3 ref={heading} tabIndex={-1}>{row.payee || row.category || row.type}</h3>
             <div>{formatDate(row.date)} · {row.account}</div>
             {showAmounts && row.sourceNote && <div className="hint">{row.sourceNote}</div>}

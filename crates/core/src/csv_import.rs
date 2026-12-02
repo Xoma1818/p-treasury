@@ -30,8 +30,9 @@ pub enum BankImportDecision {
 }
 
 pub type BankImportDecisions = BTreeMap<usize, BankImportDecision>;
-/// Выбор в пределах конкретной выписки: строка → второй счёт; пустая строка → доход или расход.
+/// Строка → счёт назначения, `UNPAIRED_OWN` → свой без второго счёта, "" → доход или расход.
 pub type TransferOverrides = BTreeMap<usize, String>;
+pub(crate) const UNPAIRED_OWN: &str = "@own";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +61,7 @@ pub struct Row {
     /// Строка уже загружена расходом или доходом, а это перевод своих денег:
     /// загрузка сделает ту запись переводом (заметки и теги остаются).
     pub to_transfer: bool,
+    pub unpaired_own_transfer: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_group: Option<&'static str>,
 }
@@ -88,11 +90,11 @@ pub struct Preview {
     pub bank: Option<String>,
     /// Счёт, на который пойдёт выписка банка (выбранный или запомненный).
     pub account_id: Option<String>,
-    /// Строки выписки «Между своими счетами»: для них спрашивается второй счёт.
+    /// Строки с явным признаком перевода собственных денег в исходной выписке.
     pub self_transfers: usize,
-    /// Есть новые собственные переводы без второй стороны и без явного решения пользователя.
+    /// Поле прежнего API. Автоматический импорт не требует общего второго счёта.
     pub needs_transfer_choice: bool,
-    /// Второй свой счёт для таких переводов (выбранный или запомненный).
+    /// Второй счёт, если его явно передал клиент прежнего API.
     pub self_account_id: Option<String>,
     /// Уже загруженные расходом или доходом строки, которые станут переводами.
     pub to_transfers: usize,
@@ -273,7 +275,6 @@ pub(crate) struct Extra {
     pub(crate) needs_fallback_account: bool,
     pub(crate) categories: NewCategories,
     pub(crate) refunds: Refunds,
-    pub(crate) needs_transfer_choice: bool,
 }
 
 /// Категория из файла, которой нет в программе: её создаст загрузка.
@@ -536,6 +537,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
     let c_budget = idx("Дата для бюджета");
     let c_excluded = idx(crate::export::SPENDING_EXCLUSION_HEADER);
     let c_purchase = idx(crate::export::PURCHASE_KEY_HEADER);
+    let c_own = idx(crate::export::UNPAIRED_OWN_HEADER);
     let mut purchase_rows = HashMap::new();
     let excluded_categories: HashSet<String> = if c_excluded.is_some() {
         conn.prepare(
@@ -578,6 +580,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             error: None,
             duplicate: false,
             to_transfer: false,
+            unpaired_own_transfer: false,
             transfer_group: None,
             linked_to: None,
             category_source: None,
@@ -605,6 +608,11 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
                         row.kind
                     ))
                 }
+            };
+            row.unpaired_own_transfer = match get(c_own).to_lowercase().as_str() {
+                "" | "нет" => false,
+                "да" if kind != "transfer" && !is_refund => true,
+                _ => return Err("неверная отметка в столбце «Свой перевод»".into()),
             };
             spending_exclusion = match exclusion.as_str() {
                 "" | "нет" => None,
@@ -1041,7 +1049,7 @@ pub(crate) fn purchase_for(
         .query_row(
             &format!(
                 "SELECT p.id FROM transactions p
-             WHERE p.type = 'expense' AND p.refund = 0 AND p.status = 'cleared'
+             WHERE p.type = 'expense' AND p.refund = 0 AND p.status = 'cleared' AND NOT p.unpaired_own_transfer
                AND p.spread_months IS NULL AND p.debt_id IS NULL
                AND (?8 IS NULL OR (SELECT currency_code FROM accounts WHERE id = p.account_id) =
                                   (SELECT currency_code FROM accounts WHERE id = ?8))
@@ -1105,6 +1113,7 @@ fn save_reviewed_rows(
     let mut exclusions = Vec::new();
     let mut purchase_keys = Vec::new();
     let mut transfer_sides = Vec::new();
+    let mut unpaired_own = Vec::new();
     let mut back = Vec::new();
     let mut converts = Vec::new();
     let mut legs_by_line = BTreeMap::new();
@@ -1127,6 +1136,7 @@ fn save_reviewed_rows(
                 plain.0.push(input);
                 plain.1.push(p.raw_payee);
                 transfer_sides.push(p.transfer_sides);
+                unpaired_own.push(p.row.unpaired_own_transfer);
                 exclusions.push(p.spending_exclusion);
                 purchase_keys.push(p.purchase_key);
                 lines.push(p.row.line);
@@ -1142,6 +1152,7 @@ fn save_reviewed_rows(
             inputs: &plain.0,
             raws: &plain.1,
             transfer_sides: &transfer_sides,
+            unpaired_own: &unpaired_own,
             exclusions: &exclusions,
             purchase_keys: &purchase_keys,
             skipped,
@@ -1255,7 +1266,7 @@ pub fn preview(conn: &Connection, path: &Path, account_id: Option<&str>) -> Resu
 }
 
 /// Предпросмотр с выбранным вторым счётом для переводов «Между своими
-/// счетами» (`self_id`: `None` — запомненный, `Some("")` — не переводить).
+/// счетами» (`self_id`: `None` — авто, `Some("")` — одиночные записать как доход/расход).
 pub fn preview_with(
     conn: &Connection,
     path: &Path,
@@ -1307,7 +1318,14 @@ fn describe_plan(
         .filter_map(|(_, p)| p.input.clone())
         .collect();
     let reserved = reserved_sources(parsed);
-    let mut marks = import_log::marks(conn, bank.is_some(), &inputs, &reserved)?.into_iter();
+    let unpaired_own: Vec<_> = parsed
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| p.input.is_some() && p.convert.is_none() && !is_refund(*i))
+        .map(|(_, p)| p.row.unpaired_own_transfer)
+        .collect();
+    let mut marks =
+        import_log::marks(conn, bank.is_some(), &inputs, &reserved, &unpaired_own)?.into_iter();
     let (mut linked, mut doubtful) = (0, 0);
     let mut matches = std::collections::BTreeMap::new();
     let mut rows: Vec<Row> = parsed.iter().map(|p| p.row.clone()).collect();
@@ -1338,12 +1356,12 @@ fn describe_plan(
         None => None,
     };
     let (self_transfers, self_account_id) = match bank {
-        Some((b, _)) => (
+        Some(_) => (
             parsed
                 .iter()
                 .filter(|p| p.row.transfer_group.is_some_and(|group| group != "other"))
                 .count(),
-            bank_import::self_account(conn, *b, self_id)?,
+            self_id.filter(|id| !id.is_empty()).map(str::to_owned),
         ),
         None => (0, None),
     };
@@ -1366,7 +1384,7 @@ fn describe_plan(
         bank: bank.as_ref().map(|(b, _)| b.title().to_string()),
         account_id,
         self_transfers,
-        needs_transfer_choice: extra.needs_transfer_choice,
+        needs_transfer_choice: false,
         self_account_id,
         rows,
     };
@@ -1529,9 +1547,6 @@ fn apply_parsed(
     self_id: Option<&str>,
     decisions: &BankImportDecisions,
 ) -> Result<import_log::Saved> {
-    if extra.needs_transfer_choice {
-        return invalid(bank_import::NEED_TRANSFER_CHOICE);
-    }
     let errors = parsed.iter().filter(|p| p.row.error.is_some()).count();
     if errors > 0 && !skip_errors {
         return invalid(format!(
@@ -2212,17 +2227,12 @@ mod tests {
         assert_eq!(state(db.conn()), before);
 
         // В новую базу: возвраты остаются возвратами своих покупок и своих месяцев.
-        let mut db2 = seed_import_accounts(
-            Storage::open_with(
-                &dir.path().join("schema-30.db"),
-                &crate::storage::OpenOptions {
-                    backup_dir: dir.path().to_owned(),
-                    keep_backups: 1,
-                },
-                &crate::storage::MIGRATIONS[..30],
-            )
-            .unwrap(),
-        );
+        let opts = crate::storage::OpenOptions {
+            backup_dir: dir.path().to_owned(),
+            keep_backups: 1,
+        };
+        let imported = dir.path().join("импорт.db");
+        let mut db2 = seed_import_accounts(Storage::open(&imported, &opts).unwrap());
         let p = preview(db2.conn(), &book, None).unwrap();
         assert_eq!(p.errors, 0, "{:?}", p.rows);
         assert_eq!(import(db2.conn_mut(), &book, false, None).unwrap().added, 5);
@@ -2238,6 +2248,37 @@ mod tests {
             .unwrap();
         assert_eq!(linked, 2);
         // Состояние версии 30: три обычные строки уже учтены, два возврата пропущены.
+        // Используем только колонки прежнего формата. Современный импорт работает
+        // на актуальной схеме, в том числе при открытии бюджета после обновления.
+        drop(db2);
+        let mut db2 = Storage::open_with(
+            &dir.path().join("schema-30.db"),
+            &opts,
+            &crate::storage::MIGRATIONS[..30],
+        )
+        .unwrap();
+        db2.conn()
+            .execute("ATTACH DATABASE ?1 AS source", [imported.to_str().unwrap()])
+            .unwrap();
+        let tx = db2.conn_mut().transaction().unwrap();
+        for table in [
+            "categories",
+            "accounts",
+            "import_batches",
+            "transactions",
+            "import_keys",
+        ] {
+            let cols: String = tx
+                .query_row(
+                    "SELECT group_concat(name, ',') FROM pragma_table_info(?1,'main')",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            tx.execute(&format!("INSERT OR REPLACE INTO main.{table} ({cols}) SELECT {cols} FROM source.{table}"), []).unwrap();
+        }
+        tx.commit().unwrap();
+        db2.conn().execute("DETACH DATABASE source", []).unwrap();
         db2.conn()
             .execute("UPDATE import_batches SET added = 3", [])
             .unwrap();

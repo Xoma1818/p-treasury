@@ -243,6 +243,7 @@ pub const TXN_HEADERS: [&str; 12] = [
 ];
 pub(crate) const SPENDING_EXCLUSION_HEADER: &str = "Не учитывать в расходах";
 pub(crate) const PURCHASE_KEY_HEADER: &str = "Ключ покупки";
+pub(crate) const UNPAIRED_OWN_HEADER: &str = "Свой перевод";
 
 pub fn txn_type_name(kind: &str) -> &'static str {
     match kind {
@@ -330,6 +331,10 @@ pub fn transactions_sheet(conn: &Connection, filter: &Filter) -> Result<Sheet> {
     if !linked_purchases.is_empty() {
         s.headers.push(PURCHASE_KEY_HEADER.into());
     }
+    let has_unpaired_own = rows.iter().any(|t| t.unpaired_own_transfer);
+    if has_unpaired_own {
+        s.headers.push(UNPAIRED_OWN_HEADER.into());
+    }
     for t in rows {
         let currency = currencies
             .get(&t.account_id)
@@ -354,6 +359,13 @@ pub fn transactions_sheet(conn: &Connection, filter: &Filter) -> Result<Sheet> {
                 Cell::text(&t.id)
             } else {
                 Cell::opt(&t.refund_of)
+            });
+        }
+        if has_unpaired_own {
+            row.push(if t.unpaired_own_transfer {
+                Cell::text("Да")
+            } else {
+                Cell::Empty
             });
         }
         s.rows.push(row);
@@ -905,6 +917,64 @@ mod tests {
             "{text}"
         );
         assert!(write_one(&dir.path().join("x.txt"), &sheet).is_err());
+    }
+
+    #[test]
+    fn unpaired_transfers_round_trip_with_separate_spending_exclusions() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("Исходные.csv");
+        fs::write(
+            &source,
+            "Дата;Тип;Счёт;Сумма;Категория;Свой перевод;Не учитывать в расходах\n\
+             01.10.2026;Доход;Карта;100;Заработная плата;Да;\n\
+             02.10.2026;Расход;Карта;40;Питание;Да;\n\
+             03.10.2026;Расход;Карта;15;Питание;;\n\
+             04.10.2026;Расход;Карта;25;Питание;;Да\n",
+        )
+        .unwrap();
+        let fresh = || {
+            let db = Storage::open_in_memory().unwrap();
+            categories::seed_defaults(db.conn()).unwrap();
+            accounts::create(db.conn(), &input("Карта", "debit", "RUB", 0)).unwrap();
+            db
+        };
+        let mut db = fresh();
+        crate::csv_import::import(db.conn_mut(), &source, false, None).unwrap();
+        let sheet = transactions_sheet(db.conn(), &Filter::default()).unwrap();
+        assert_eq!(sheet.headers.last().unwrap(), UNPAIRED_OWN_HEADER);
+        let flags: Vec<_> = sheet
+            .rows
+            .iter()
+            .map(|r| r.last().unwrap().clone())
+            .collect();
+        assert_eq!(
+            flags,
+            [Cell::text("Да"), Cell::text("Да"), Cell::Empty, Cell::Empty]
+        );
+        for extension in ["csv", "xlsx"] {
+            let path = workspace.path().join(format!("Операции.{extension}"));
+            write_one(&path, &sheet).unwrap();
+            let mut restored = fresh();
+            assert_eq!(
+                crate::csv_import::import(restored.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                4
+            );
+            assert_eq!(
+                crate::csv_import::import(restored.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                0
+            );
+            let totals = transactions::sum_filter(restored.conn(), &Filter::default()).unwrap();
+            assert_eq!((totals.count, totals.income, totals.expense), (4, 0, 1_500));
+            let card = &accounts::list(restored.conn(), false).unwrap()[0];
+            assert_eq!(
+                accounts::balance(restored.conn(), &card.id, None).unwrap(),
+                2_000
+            );
+        }
     }
 
     #[test]

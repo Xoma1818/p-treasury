@@ -58,8 +58,9 @@ pub fn invested_on(conn: &Connection, account_id: &str, on: &str) -> Result<i64>
             + COALESCE((SELECT sum(t.to_amount) FROM transactions t
                         WHERE t.to_account_id = a.id AND t.type = 'transfer'
                           AND t.status = 'cleared' AND t.date <= ?2), 0)
-            - COALESCE((SELECT sum(t.amount) FROM transactions t
-                        WHERE t.account_id = a.id AND t.type = 'transfer'
+            + COALESCE((SELECT sum(CASE WHEN t.type = 'income' THEN t.amount ELSE -t.amount END)
+                        FROM transactions t WHERE t.account_id = a.id
+                          AND (t.type = 'transfer' OR t.unpaired_own_transfer = 1)
                           AND t.status = 'cleared' AND t.date <= ?2), 0)
          FROM accounts a WHERE a.id = ?1",
         params![account_id, on],
@@ -588,7 +589,8 @@ fn passive_income(
          JOIN accounts a ON a.id = t.account_id
          JOIN categories c ON c.id = t.category_id
          LEFT JOIN categories p ON p.id = c.parent_id
-         WHERE t.type = 'income' AND t.status = 'cleared' AND t.date BETWEEN ?1 AND ?2",
+         WHERE t.type = 'income' AND t.unpaired_own_transfer = 0
+           AND t.status = 'cleared' AND t.date BETWEEN ?1 AND ?2",
     )?;
     let rows: Vec<(String, i64, String, String, String)> = stmt
         .query_map(params![from, to], |r| {
@@ -787,6 +789,58 @@ mod tests {
         assert_eq!(value_on(c, &iis, "2026-10-20").unwrap().0, 12_500_000);
         assert!(set_value(c, &card, "2026-10-10", 1).is_err());
         assert!(set_value(c, &iis, "2026-10-10", -1).is_err());
+    }
+
+    #[test]
+    fn unpaired_transfers_change_capital_without_assuming_a_tax_contribution() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let iis = broker(c, "ИИС", "iis", 100_000);
+        let categories = crate::categories::list(c, false).unwrap();
+        let dividend = &categories
+            .iter()
+            .find(|x| x.name == "Дивиденды и купоны")
+            .unwrap()
+            .id;
+        let fee = &categories.iter().find(|x| x.kind == "expense").unwrap().id;
+        let movement = |day, kind, amount, category: &str| {
+            transactions::create(
+                c,
+                &TxnInput {
+                    category_id: Some(category.to_owned()),
+                    ..txn(kind, day, &iis, amount)
+                },
+            )
+            .unwrap()
+        };
+        transfer(c, "2026-10-02", &card, &iis, 20_000);
+        let credit = movement("2026-10-03", "income", 10_000, dividend);
+        let debit = movement("2026-10-05", "expense", 2_500, fee);
+        transactions::set_unpaired_own_transfer(c, &credit, true).unwrap();
+        transactions::set_unpaired_own_transfer(c, &debit, true).unwrap();
+        movement("2026-10-04", "income", 1_500, dividend);
+        movement("2026-10-05", "expense", 500, fee);
+
+        assert_eq!(invested_on(c, &iis, "2026-10-02").unwrap(), 120_000);
+        assert_eq!(invested_on(c, &iis, "2026-10-03").unwrap(), 130_000);
+        let before = overview(c, "2026-10-05").unwrap();
+        assert_eq!(
+            (before.invested, before.value, before.result),
+            (127_500, 128_500, 1_000)
+        );
+        assert_eq!(before.passive_income, 1_500);
+        let tax = before.tax.unwrap();
+        assert_eq!((tax.contributed, tax.deduction), (20_000, 2_600));
+
+        transactions::set_unpaired_own_transfer(c, &credit, false).unwrap();
+        let ordinary = overview(c, "2026-10-05").unwrap();
+        assert_eq!(
+            (ordinary.value, ordinary.invested, ordinary.passive_income),
+            (128_500, 117_500, 11_500)
+        );
+        assert_eq!(ordinary.tax.unwrap().deduction, tax.deduction);
     }
 
     #[test]

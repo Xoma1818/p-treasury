@@ -100,7 +100,7 @@ fn spends(conn: &Connection, from: &str, to: &str) -> Result<Vec<Spend>> {
          JOIN accounts a ON a.id = t.account_id
          JOIN currencies cur ON cur.code = a.currency_code
          JOIN categories c ON c.id = t.category_id
-         WHERE t.status = 'cleared' AND t.type = 'expense' AND t.debt_id IS NULL
+         WHERE t.status = 'cleared' AND t.type = 'expense' AND t.debt_id IS NULL AND t.unpaired_own_transfer = 0
            AND t.date BETWEEN ?1 AND ?2
          ORDER BY t.date, t.created_at, t.id",
     )?;
