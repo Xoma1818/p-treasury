@@ -90,3 +90,8 @@ FROM (
         ) a
     ) b
 ) g;
+
+-- Связь покупки и возврата при переносе журнала CSV / Excel в другой бюджет.
+ALTER TABLE import_keys ADD COLUMN source_purchase_key TEXT;
+CREATE UNIQUE INDEX idx_import_source_purchase_key ON import_keys(source_purchase_key)
+    WHERE source_purchase_key IS NOT NULL;

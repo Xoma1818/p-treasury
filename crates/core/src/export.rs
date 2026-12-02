@@ -6,7 +6,7 @@
 //! CSV — UTF-8 с BOM и разделителем `;`, чтобы русский Excel открывал его
 //! двойным щелчком; суммы с десятичной запятой, даты `ДД.ММ.ГГГГ`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -242,6 +242,7 @@ pub const TXN_HEADERS: [&str; 12] = [
     "Дата для бюджета",
 ];
 pub(crate) const SPENDING_EXCLUSION_HEADER: &str = "Не учитывать в расходах";
+pub(crate) const PURCHASE_KEY_HEADER: &str = "Ключ покупки";
 
 pub fn txn_type_name(kind: &str) -> &'static str {
     match kind {
@@ -321,6 +322,14 @@ pub fn transactions_sheet(conn: &Connection, filter: &Filter) -> Result<Sheet> {
     if has_exclusions {
         s.headers.push(SPENDING_EXCLUSION_HEADER.into());
     }
+    let linked_purchases: HashSet<_> = rows
+        .iter()
+        .filter(|_| has_exclusions)
+        .filter_map(|t| t.refund_of.clone())
+        .collect();
+    if !linked_purchases.is_empty() {
+        s.headers.push(PURCHASE_KEY_HEADER.into());
+    }
     for t in rows {
         let currency = currencies
             .get(&t.account_id)
@@ -338,6 +347,13 @@ pub fn transactions_sheet(conn: &Connection, filter: &Filter) -> Result<Sheet> {
                 )
             } else {
                 Cell::Empty
+            });
+        }
+        if !linked_purchases.is_empty() {
+            row.push(if linked_purchases.contains(&t.id) {
+                Cell::text(&t.id)
+            } else {
+                Cell::opt(&t.refund_of)
             });
         }
         s.rows.push(row);

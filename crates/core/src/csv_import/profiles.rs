@@ -571,6 +571,7 @@ fn parse(
             row,
             input,
             spending_exclusion: None,
+            purchase_key: None,
             raw_payee: Some(source_key),
             convert: None,
             repeat_source: None,

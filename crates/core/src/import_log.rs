@@ -377,6 +377,7 @@ pub fn save_with_raw(
             inputs,
             raws,
             exclusions: &[],
+            purchase_keys: &[],
             skipped,
             reserved: &ReservedSources::new(),
             review: None,
@@ -388,6 +389,7 @@ pub(crate) struct ImportEntries<'a> {
     pub(crate) inputs: &'a [TxnInput],
     pub(crate) raws: &'a [Option<String>],
     pub(crate) exclusions: &'a [Option<ImportedExclusion>],
+    pub(crate) purchase_keys: &'a [Option<String>],
     pub(crate) skipped: usize,
     pub(crate) reserved: &'a ReservedSources,
     pub(crate) review: Option<BankReview<'a>>,
@@ -472,6 +474,7 @@ pub(crate) fn save_entries(
         inputs,
         raws,
         exclusions,
+        purchase_keys,
         skipped,
         reserved,
         review,
@@ -537,6 +540,12 @@ pub(crate) fn save_entries(
             params![id, t.account_id, t.kind, t.date, t.amount, raw],
         )?;
         out.added += 1;
+        if let Some(Some(key)) = purchase_keys.get(i) {
+            conn.execute(
+                "UPDATE import_keys SET source_purchase_key = ?2 WHERE transaction_id = ?1",
+                params![id, key],
+            )?;
+        }
         if review.is_none() {
             for c in list.iter().take(MAX_CANDIDATES) {
                 suggest(conn, &import_id, "same", &id, &c.id, &now)?;
@@ -1133,7 +1142,7 @@ fn remember_convert(
                                       WHERE transaction_id = t.id)),
                     (SELECT json_group_array(json_object('account_id', account_id, 'kind', kind,
                               'bank_date', bank_date, 'bank_amount', bank_amount,
-                              'bank_payee', bank_payee))
+                              'bank_payee', bank_payee, 'source_purchase_key', source_purchase_key))
                      FROM import_keys WHERE transaction_id = t.id)
              FROM transactions t WHERE id = ?2"
         ),
@@ -1279,10 +1288,10 @@ fn restore_absorb(conn: &Connection, import_id: &str, side: &str) -> Result<()> 
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO import_keys
-           (transaction_id, account_id, kind, bank_date, bank_amount, bank_payee)
+           (transaction_id, account_id, kind, bank_date, bank_amount, bank_payee, source_purchase_key)
          SELECT ?1, json_extract(value, '$.account_id'), json_extract(value, '$.kind'),
                 json_extract(value, '$.bank_date'), json_extract(value, '$.bank_amount'),
-                json_extract(value, '$.bank_payee')
+                json_extract(value, '$.bank_payee'), json_extract(value, '$.source_purchase_key')
          FROM json_each(?2)",
         params![side, keys],
     )?;
@@ -1481,6 +1490,7 @@ mod tests {
                     inputs: &inputs,
                     raws: &[],
                     exclusions: &[],
+                    purchase_keys: &[],
                     skipped: 0,
                     reserved: &ReservedSources::new(),
                     review: Some(BankReview {
@@ -1557,6 +1567,7 @@ mod tests {
                 inputs: &fresh,
                 raws: &[],
                 exclusions: &[],
+                purchase_keys: &[],
                 skipped: 0,
                 reserved: &ReservedSources::new(),
                 review: Some(BankReview {

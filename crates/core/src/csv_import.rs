@@ -100,6 +100,7 @@ pub(crate) struct Parsed {
     pub(crate) row: Row,
     pub(crate) input: Option<TxnInput>,
     pub(crate) spending_exclusion: Option<ImportedExclusion>,
+    pub(crate) purchase_key: Option<String>,
     /// Текст получателя из выписки банка до правил или внутренний ключ строки CSV.
     pub(crate) raw_payee: Option<String>,
     /// Уже загруженная расходом или доходом запись, которую `input` (перевод)
@@ -251,6 +252,7 @@ pub(crate) struct RefundRow {
     pub(crate) budget_date: Option<String>,
     /// None — исходный файл не содержит признака учёта расходов.
     pub(crate) excluded: Option<bool>,
+    pub(crate) purchase_key: Option<String>,
 }
 
 /// Что разбор файла по шаблону добавил к строкам.
@@ -516,6 +518,8 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
     );
     let c_budget = idx("Дата для бюджета");
     let c_excluded = idx(crate::export::SPENDING_EXCLUSION_HEADER);
+    let c_purchase = idx(crate::export::PURCHASE_KEY_HEADER);
+    let mut purchase_rows = HashMap::new();
     let excluded_categories: HashSet<String> = if c_excluded.is_some() {
         conn.prepare(
             "SELECT c.id FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
@@ -567,6 +571,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         // Возврат покупки: категория — расходная, как у покупки.
         let is_refund = row.kind.to_lowercase() == "возврат";
         let exclusion = get(c_excluded).to_lowercase();
+        let purchase_key = Some(get(c_purchase)).filter(|s| !s.is_empty());
         let mut spending_exclusion = None;
         let mut budget_date: Option<String> = None;
         let checked = (|| -> std::result::Result<TxnInput, String> {
@@ -594,6 +599,16 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
                 }
                 _ => return Err("неверная отметка в столбце «Не учитывать в расходах»".into()),
             };
+            if let Some(key) = &purchase_key {
+                if kind != "expense"
+                    || key.len() > 100
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return Err("неверный ключ покупки".into());
+                }
+            }
             if is_refund {
                 if row.category.is_empty() {
                     return Err("у возврата нужна категория покупки".into());
@@ -749,10 +764,17 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
                     refunds.push(RefundRow {
                         index: out.len(),
                         budget_date,
-                        excluded: c_excluded.map(|_| {
-                            exclusion == "по покупке" || exclusion == "да (возврат без покупки)"
+                        excluded: c_excluded.filter(|_| purchase_key.is_none()).map(|_| {
+                            category_rule_excludes
+                                || exclusion == "по покупке"
+                                || exclusion == "да (возврат без покупки)"
                         }),
+                        purchase_key: purchase_key.clone(),
                     });
+                } else if let Some(key) = &purchase_key {
+                    if purchase_rows.insert(key.clone(), out.len()).is_some() {
+                        return invalid(format!("у двух покупок в файле одинаковый ключ: {key}"));
+                    }
                 }
                 if let Some(s) = shown {
                     row.category = s;
@@ -767,13 +789,37 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         };
         // Уже есть такая операция (файл загружают второй раз, например
         // выгрузку «Операций»): пропускается. Части разбитого чека — каждая сама по себе.
-        let input = match input {
-            Some(i)
-                if repeat(conn, &i, &mut seen)? || repeat_as_debt(conn, &lk, &i, &mut seen)? =>
-            {
-                row.duplicate = true;
-                None
+        if let Some(t) = &input {
+            match (is_refund, purchase_key.as_deref()) {
+                (true, Some(key)) => {
+                    row.duplicate = repeated_keyed_refund(conn, t, key, &mut seen)?
+                }
+                (false, Some(key)) => {
+                    row.duplicate = conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM transactions WHERE id = ?1)
+                             OR EXISTS (SELECT 1 FROM import_keys WHERE source_purchase_key = ?1)",
+                        [key],
+                        |r| r.get(0),
+                    )?;
+                    if !row.duplicate {
+                        let conflict: bool = conn.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM transactions t LEFT JOIN import_keys k ON k.transaction_id = t.id
+                             WHERE t.type = 'expense' AND t.account_id = ?1 AND t.date = ?2 AND t.amount = ?3
+                               AND coalesce(t.payee, '') = coalesce(?4, '') AND k.source_purchase_key IS NULL)",
+                            params![t.account_id, t.date, t.amount, t.payee], |r| r.get(0))?;
+                        if conflict {
+                            row.error = Some("в бюджете уже есть похожая покупка без этого ключа. Сверьте её перед загрузкой".into());
+                        }
+                    }
+                }
+                _ => {
+                    row.duplicate =
+                        repeat(conn, t, &mut seen)? || repeat_as_debt(conn, &lk, t, &mut seen)?
+                }
             }
+        }
+        let input = match input {
+            _ if row.duplicate || row.error.is_some() => None,
             Some(_) if is_refund && exclusion == "да (возврат без покупки)" => {
                 row.error = Some("у возврата удалена покупка: для переноса используйте «Все данные» в настройках".into());
                 None
@@ -795,6 +841,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             row,
             input,
             spending_exclusion,
+            purchase_key: purchase_key.filter(|_| !is_refund),
             raw_payee: None,
             convert: None,
             repeat_source: None,
@@ -811,12 +858,16 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         let Some(input) = out[i].input.as_ref() else {
             return false;
         };
-        let in_file = out[..i].iter().zip(&cat_keys).enumerate().any(|(index, (p, key))| {
-            p.input.as_ref().is_some_and(|q| {
+        let mut candidates = match &refund.purchase_key {
+            Some(key) => purchase_rows.get(key).map_or(0..0, |&idx| idx..idx + 1),
+            None => 0..i,
+        };
+        let in_file = candidates.any(|index| {
+            out[index].input.as_ref().is_some_and(|q| {
                 q.kind == "expense"
                     && refund.excluded.is_none_or(|excluded| excluded_purchases.contains(&index) == excluded)
-                    && key.is_some()
-                    && *key == cat_keys[i]
+                    && cat_keys[index].is_some()
+                    && cat_keys[index] == cat_keys[i]
                     && q.payee == input.payee
                     && q.amount >= input.amount
                     && match budget {
@@ -827,7 +878,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
         });
         let found = in_file
             || input.category_id.as_deref().is_some_and(|c| {
-                purchase_for(conn, c, input, budget.as_deref(), refund.excluded)
+                purchase_for(conn, c, input, budget.as_deref(), refund.excluded, refund.purchase_key.as_deref())
                     .ok()
                     .flatten()
                     .is_some()
@@ -922,6 +973,23 @@ fn repeat(conn: &Connection, t: &TxnInput, seen: &mut HashMap<String, usize>) ->
     Ok(repeat)
 }
 
+fn repeated_keyed_refund(
+    conn: &Connection,
+    t: &TxnInput,
+    key: &str,
+    seen: &mut HashMap<String, usize>,
+) -> Result<bool> {
+    let group = format!("refund|{key}|{}|{}|{}", t.date, t.account_id, t.amount);
+    let matching: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM transactions r WHERE r.refund = 1 AND r.date = ?1 AND r.account_id = ?2
+           AND r.amount = ?3 AND (r.refund_of = ?4 OR r.refund_of = (
+               SELECT transaction_id FROM import_keys WHERE source_purchase_key = ?4))",
+        params![t.date, t.account_id, t.amount, key], |r| r.get(0))?;
+    let nth = seen.entry(group).or_default();
+    *nth += 1;
+    Ok(*nth <= matching as usize)
+}
+
 /// Покупка, к которой относится возврат: обычный проведённый расход той же
 /// категории и получателя, где осталось вернуть не меньше суммы возврата; в дату
 /// для бюджета, если она есть, иначе последняя не позже возврата.
@@ -931,6 +999,7 @@ pub(crate) fn purchase_for(
     t: &TxnInput,
     budget: Option<&str>,
     excluded: Option<bool>,
+    purchase_key: Option<&str>,
 ) -> Result<Option<String>> {
     let spending = if excluded.is_some() {
         "AND (p.spending_excluded OR EXISTS (
@@ -939,6 +1008,11 @@ pub(crate) fn purchase_for(
         )) = ?6"
     } else {
         "AND ?6 IS NULL"
+    };
+    let exact_purchase = if purchase_key.is_some() {
+        "AND (p.id = ?7 OR p.id = (SELECT transaction_id FROM import_keys WHERE source_purchase_key = ?7))"
+    } else {
+        "AND ?7 IS NULL"
     };
     Ok(conn
         .query_row(
@@ -950,9 +1024,17 @@ pub(crate) fn purchase_for(
                AND (CASE WHEN ?4 IS NULL THEN p.date <= ?3 ELSE p.date = ?4 END)
                AND p.amount - coalesce((SELECT sum(r.amount) FROM transactions r
                                         WHERE r.refund_of = p.id), 0) >= ?5
-               {spending} ORDER BY p.date DESC, p.created_at DESC LIMIT 1"
+               {spending} {exact_purchase} ORDER BY p.date DESC, p.created_at DESC LIMIT 1"
             ),
-            params![category, t.payee, t.date, budget, t.amount, excluded],
+            params![
+                category,
+                t.payee,
+                t.date,
+                budget,
+                t.amount,
+                excluded,
+                purchase_key
+            ],
             |r| r.get(0),
         )
         .optional()?)
@@ -997,6 +1079,7 @@ fn save_reviewed_rows(
     let mut plain = (Vec::new(), Vec::new());
     let mut lines = Vec::new();
     let mut exclusions = Vec::new();
+    let mut purchase_keys = Vec::new();
     let mut back = Vec::new();
     let mut converts = Vec::new();
     for (i, p) in parsed.into_iter().enumerate() {
@@ -1011,6 +1094,7 @@ fn save_reviewed_rows(
                 plain.0.push(input);
                 plain.1.push(p.raw_payee);
                 exclusions.push(p.spending_exclusion);
+                purchase_keys.push(p.purchase_key);
                 lines.push(p.row.line);
             }
         }
@@ -1024,6 +1108,7 @@ fn save_reviewed_rows(
             inputs: &plain.0,
             raws: &plain.1,
             exclusions: &exclusions,
+            purchase_keys: &purchase_keys,
             skipped,
             reserved: &reserved,
             review: Some(import_log::BankReview {
@@ -1038,7 +1123,16 @@ fn save_reviewed_rows(
         let of = t
             .category_id
             .as_deref()
-            .map(|c| purchase_for(conn, c, &t, budget, refund.excluded))
+            .map(|c| {
+                purchase_for(
+                    conn,
+                    c,
+                    &t,
+                    budget,
+                    refund.excluded,
+                    refund.purchase_key.as_deref(),
+                )
+            })
             .transpose()?
             .flatten()
             .ok_or_else(|| Error::Validation(format!("строка {line}: возврат без покупки")))?;
@@ -1468,10 +1562,7 @@ mod tests {
             3
         );
         let sheet = transactions_sheet(first.conn(), &Filter::default()).unwrap();
-        assert_eq!(
-            sheet.headers.last().unwrap(),
-            crate::export::SPENDING_EXCLUSION_HEADER
-        );
+        assert_eq!(sheet.headers[12], crate::export::SPENDING_EXCLUSION_HEADER);
         for ext in ["csv", "xlsx"] {
             let out = dir.path().join(format!("Операции.{ext}"));
             write_one(&out, &sheet).unwrap();
@@ -1559,6 +1650,125 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn exact_refund_key_survives_sorting_matching_rules_and_later_toggles() {
+        let dir = tempfile::tempdir().unwrap();
+        for excluded_at_source in [false, true] {
+            let mark = if excluded_at_source { "Да" } else { "" };
+            let refund = if excluded_at_source {
+                "По покупке"
+            } else {
+                ""
+            };
+            let file_path = file(
+                &dir,
+                "Связи.csv",
+                &format!(
+                "Дата;Тип;Счёт;Сумма;Категория;Получатель;Не учитывать в расходах;Ключ покупки\n\
+                 01.10.2026;Расход;Карта;100;Питание;Маркет;{mark};first\n\
+                 02.10.2026;Расход;Карта;200;Питание;Маркет;{mark};second\n\
+                 03.10.2026;Возврат;Карта;25;Питание;Маркет;{refund};first\n\
+                 04.10.2026;Расход;Карта;40;Такси;Поездка;Да;\n"
+            ),
+            );
+            let mut source = setup();
+            assert_eq!(
+                import(source.conn_mut(), &file_path, false, None)
+                    .unwrap()
+                    .added,
+                4
+            );
+            let mut sheet = transactions_sheet(source.conn(), &Filter::default()).unwrap();
+            sheet.rows.reverse();
+            for ext in ["csv", "xlsx"] {
+                let path = dir.path().join(format!("Связи после сортировки.{ext}"));
+                write_one(&path, &sheet).unwrap();
+                let mut dest = setup();
+                let c = dest.conn();
+                let category = categories::list(c, false)
+                    .unwrap()
+                    .into_iter()
+                    .find(|c| c.kind == "expense" && c.name == "Питание")
+                    .unwrap()
+                    .id;
+                categories::set_spending_excluded(c, &category, !excluded_at_source).unwrap();
+                assert_eq!(preview(c, &path, None).unwrap().errors, 0);
+                assert_eq!(
+                    import(dest.conn_mut(), &path, false, None).unwrap().added,
+                    4
+                );
+                assert_eq!(
+                    import(dest.conn_mut(), &path, false, None).unwrap().added,
+                    0
+                );
+                let c = dest.conn();
+                let (buy, date): (String, String) = c.query_row(
+                    "SELECT p.id, p.date FROM transactions r JOIN transactions p ON p.id = r.refund_of",
+                    [], |r| Ok((r.get(0)?, r.get(1)?))
+                ).unwrap();
+                assert_eq!(date, "2026-10-01");
+                categories::set_spending_excluded(c, &category, false).unwrap();
+                crate::transactions::set_spending_excluded(c, &buy, !excluded_at_source).unwrap();
+                let s = crate::transactions::sum_filter(c, &Filter::default()).unwrap();
+                assert_eq!(
+                    (s.count, s.expense),
+                    (4, if excluded_at_source { 7_500 } else { 20_000 })
+                );
+                c.execute(
+                    "UPDATE transactions SET amount = 15000, date = '2026-09-29' WHERE id = ?1",
+                    [&buy],
+                )
+                .unwrap();
+                let mut extended = sheet.clone();
+                let mut next = sheet.rows[0].clone(); // поездка 4 октября, после сортировки первая
+                next[0] = crate::export::Cell::Date("2026-10-05".into());
+                extended.rows.push(next);
+                write_one(&path, &extended).unwrap();
+                assert_eq!(preview(dest.conn(), &path, None).unwrap().duplicates, 4);
+                assert_eq!(
+                    import(dest.conn_mut(), &path, false, None).unwrap().added,
+                    1
+                );
+                let edited = crate::transactions::get(dest.conn(), &buy).unwrap();
+                assert_eq!(
+                    (edited.amount, edited.date.as_str()),
+                    (15_000, "2026-09-29")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_purchase_keys_and_ambiguous_manual_candidates_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let header =
+            "Дата;Тип;Счёт;Сумма;Категория;Получатель;Не учитывать в расходах;Ключ покупки\n";
+        let buy = "01.10.2026;Расход;Карта;100;Питание;Маркет;Да;first\n";
+        let path = file(&dir, "Дубли ключа.csv", &format!("{header}{buy}{buy}"));
+        let mut db = setup();
+        assert!(import(db.conn_mut(), &path, true, None).is_err());
+        assert!(crate::transactions::list_all(db.conn(), &Filter::default())
+            .unwrap()
+            .is_empty());
+        let unkeyed = file(
+            &dir,
+            "Без ключа.csv",
+            &format!("{header}{}", buy.replace(";first", ";")),
+        );
+        assert_eq!(
+            import(db.conn_mut(), &unkeyed, false, None).unwrap().added,
+            1
+        );
+        let keyed = file(&dir, "С ключом.csv", &format!("{header}{buy}"));
+        let p = preview(db.conn(), &keyed, None).unwrap();
+        assert_eq!(p.errors, 1);
+        assert!(p.rows[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("без этого ключа"));
     }
 
     #[test]

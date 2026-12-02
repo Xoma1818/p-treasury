@@ -948,6 +948,7 @@ pub(crate) fn to_parsed(
                 row,
                 input: None,
                 spending_exclusion: None,
+                purchase_key: None,
                 raw_payee: Some(op.payee.clone()),
                 convert: None,
                 repeat_source: None,
@@ -1043,11 +1044,16 @@ pub(crate) fn to_parsed(
                             && amount_of(p, account.minor).is_ok_and(|a| a >= amount)
                     });
                     let in_db = || match &cat {
-                        Cat::Found(id, ..) => {
-                            crate::csv_import::purchase_for(conn, id, &as_purchase, None, None)
-                                .map(|p| p.is_some())
-                                .unwrap_or(false)
-                        }
+                        Cat::Found(id, ..) => crate::csv_import::purchase_for(
+                            conn,
+                            id,
+                            &as_purchase,
+                            None,
+                            None,
+                            None,
+                        )
+                        .map(|p| p.is_some())
+                        .unwrap_or(false),
                         Cat::New(_) => false,
                     };
                     if in_file || in_db() {
@@ -1194,6 +1200,7 @@ pub(crate) fn to_parsed(
                     index: out.len(),
                     budget_date: None,
                     excluded: None,
+                    purchase_key: None,
                 });
             }
         }
@@ -1201,6 +1208,7 @@ pub(crate) fn to_parsed(
             row,
             input,
             spending_exclusion: None,
+            purchase_key: None,
             raw_payee: Some(op.payee.clone()),
             convert,
             repeat_source: None,
