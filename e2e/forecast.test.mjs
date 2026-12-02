@@ -129,7 +129,7 @@ test("поток денег за месяц: продукты справа, не
   await browser.execute((element) => element.focus(), graphCategory);
   await browser.keys("Enter");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 1 из 1/);
-  await waitText(browser, '[data-testid="sel-sum"]', money("5 000 ₽"));
+  await waitText(browser, '[data-testid="txn-flow-summary"]', money("5 000 ₽"));
 
   await openSection(browser, "Взгляд вперёд");
   await click(browser, "Поток денег", '//*[@role="tablist"]');

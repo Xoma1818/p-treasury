@@ -54,7 +54,8 @@ fn validate(key: &str, value: &str) -> Result<()> {
         | "subs_remind"
         | "vault_on"
         | "budget_alerts"
-        | "home_without_transfers" => {
+        | "home_without_transfers"
+        | "home_show_transfer_turnover" => {
             matches!(value, "0" | "1")
         }
         "debt_reminder_days_before" | "autobackup_keep" => value.parse::<u32>().is_ok(),

@@ -1,9 +1,8 @@
-// Полоса под списком операций (Г1, Г2): сумма выделенного или найденного
-// и действия с пачкой. Всё действие — один шаг журнала, отмена одним Ctrl+Z.
+// Сумма выделенных операций и действия с пачкой. Изменение отменяется одним Ctrl+Z.
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type BulkResult, type Sums, type TxnFilter } from "../lib/api";
+import { api, type BulkResult, type Sums } from "../lib/api";
 import { useAccounts, useCategories } from "../lib/queries";
 import { plural } from "../lib/receipt";
 import { useAction } from "../lib/useAction";
@@ -40,22 +39,22 @@ export function resultText(mode: Exclude<Mode, null>, r: BulkResult) {
   return `${head}, пропущено ${r.skipped}: ${SKIP_WHY[mode]}. Отменить — Ctrl+Z.`;
 }
 
-export function SelectionBar({ ids, filter, filtered, onClear, onDone }: {
-  /** Выделенные операции; пусто — итог по найденному. */
+export function SelectionBar({ ids, countedPeriod, includeOwnTransfers, accountId, onClear, onDone }: {
   ids: string[];
-  filter: TxnFilter;
-  /** Строки текущего фильтра готовы: без выделения показываем итог найденного. */
-  filtered: boolean;
+  countedPeriod: boolean;
+  includeOwnTransfers: boolean;
+  accountId?: string;
   onClear: () => void;
   onDone: () => void;
 }) {
   const slot = useContext(JournalActionsSlot);
   const selected = ids.length > 0;
   const key = selected ? [...ids].sort().join(",") : "";
+  const filter = { paymentIds: ids, accountId };
   const sums = useQuery({
-    queryKey: selected ? ["sumSelected", key] : ["sumFiltered", filter],
-    queryFn: () => (selected ? api.sumSelected(ids) : api.sumFiltered(filter)),
-    enabled: selected || filtered,
+    queryKey: includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumSelected", key],
+    queryFn: () => includeOwnTransfers ? api.sumFiltered(filter, true) : api.sumSelected(ids),
+    enabled: selected,
   }).data;
   const [action, setAction] = useState<{ key: string; mode: Mode; focusDelete?: boolean }>({ key, mode: null });
   if (action.key !== key) setAction({ key, mode: null });
@@ -69,14 +68,13 @@ export function SelectionBar({ ids, filter, filtered, onClear, onDone }: {
     const t = window.setTimeout(() => setMessage(null), 10000);
     return () => window.clearTimeout(t);
   }, [message]);
-  if (!slot || (!selected && !filtered && !message)) return null;
+  if (!slot || (!selected && !message)) return null;
 
   return createPortal(
-    <div className={selected ? "sel-bar active" : "sel-bar"} data-testid="sel-bar" role="region" tabIndex={0} aria-label={selected ? "Выбранные операции" : "Итог найденного"}>
-      <div className="sel-sum">
-        {(selected || filtered) && <SumLine s={sums} selected={selected} countedPeriod={Boolean(filter.counted && (filter.dateFrom || filter.dateTo))} />}
-        {!selected && <Hint of="txn.select" />}
-      </div>
+    <div className={selected ? "sel-bar active" : "sel-bar"} data-testid="sel-bar" role="region" tabIndex={0} aria-label={selected ? "Выбранные операции" : "Результат изменения"}>
+      {selected && <div className="sel-sum">
+        <SumLine s={sums} countedPeriod={countedPeriod} includeOwnTransfers={includeOwnTransfers} />
+      </div>}
       {selected && (
         <div className="sel-actions">
           {mode === null && (
@@ -127,18 +125,19 @@ export function SelectionBar({ ids, filter, filtered, onClear, onDone }: {
   );
 }
 
-function SumLine({ s, selected, countedPeriod }: { s: Sums | undefined; selected: boolean; countedPeriod: boolean }) {
-  if (!s) return <span className="muted">{selected ? "Считаем выбранные…" : "Считаем найденное…"}</span>;
+function SumLine({ s, countedPeriod, includeOwnTransfers }: { s: Sums | undefined; countedPeriod: boolean; includeOwnTransfers: boolean }) {
+  if (!s) return <span className="muted">Считаем выбранные…</span>;
   return (
     <span data-testid="sel-sum">
       <b>
-        {selected ? "Выбрано" : "Найдено"} {s.count}
+        Выбрано {s.count}
       </b>
-      : расходы <BaseMoney amount={s.expense} currencyCode={s.baseCurrency} />, доходы <BaseMoney amount={s.income} currencyCode={s.baseCurrency} />, итог{" "}
+      : {includeOwnTransfers ? "расходы + исходящие переводы" : "расходы"} <BaseMoney amount={s.expense} currencyCode={s.baseCurrency} />,{" "}
+      {includeOwnTransfers ? "доходы + входящие переводы" : "доходы"} <BaseMoney amount={s.income} currencyCode={s.baseCurrency} />, итог{" "}
       <b className={s.total < 0 ? "minus" : s.total > 0 ? "plus" : undefined}>
         <BaseMoney amount={s.total} currencyCode={s.baseCurrency} signed />
       </b>
-      {countedPeriod && <span className="muted"> · {selected ? "выбранные операции целиком" : "учтено за период"}</span>}
+      {countedPeriod && <span className="muted"> · выбранные операции целиком</span>}
       {s.missingRates.length > 0 && <span className="warn"> · нет курса {s.missingRates.join(", ")}: такие не вошли</span>}
     </span>
   );

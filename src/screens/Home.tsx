@@ -16,9 +16,8 @@ import { BaseMoney, Money } from "../components/Money";
 import { TemplatesCard } from "../components/Templates";
 import { OccurrenceItem } from "../components/Reminders";
 import { TxnTable } from "../components/TxnTable";
-import { WithoutTransfersSwitch } from "../components/WithoutTransfersSwitch";
+import { TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
 import { api } from "../lib/api";
-import { WITHOUT_TRANSFERS } from "../lib/journalFilters";
 import { addDays, formatDate, monthTitle, today } from "../lib/dates";
 import { useAccounts, useBudget, useMonthOf, useSettings } from "../lib/queries";
 import { overviewLayout, parseLayout, toSetting, type HomeBlock, type HomeLayout } from "../lib/homeLayout";
@@ -92,10 +91,10 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const [overspendSlot, setOverspendSlot] = useState<HTMLDivElement | null>(null);
   const [explain, setExplain] = useState<ExplainKind | null>(null);
   const settings = useSettings().data;
-  const withoutTransfers = settings?.home_without_transfers === "1";
+  const includeOwnTransfers = settings?.home_show_transfer_turnover === "1";
   const client = useQueryClient();
   const transferMode = useMutation({
-    mutationFn: (enabled: boolean) => withBudgetWrite(generation, () => api.setSetting("home_without_transfers", enabled ? "1" : "0")),
+    mutationFn: (enabled: boolean) => withBudgetWrite(generation, () => api.setSetting("home_show_transfer_turnover", enabled ? "1" : "0")),
     networkMode: "always",
     onSuccess: () => client.invalidateQueries({ queryKey: ["settings"], exact: true }),
   });
@@ -177,7 +176,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const tileFrom = homeKind === "month" ? period?.start : custom?.from;
   const tileTo = homeKind === "month" ? period?.end : custom?.to;
   const periodOperations = tileFrom && tileTo
-    ? { dateFrom: tileFrom, dateTo: tileTo, types: WITHOUT_TRANSFERS, counted: true }
+    ? { dateFrom: tileFrom, dateTo: tileTo, counted: true }
     : undefined;
   const openPeriodOperations = (type: "income" | "expense") => {
     if (tileFrom && tileTo) {
@@ -185,11 +184,10 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     }
   };
   const visible = (block: HomeBlock) => modules.blockOn(block) && !layout.hidden.includes(block);
-  const recentFilter = withoutTransfers ? periodOperations : undefined;
   const recent = useQuery({
-    queryKey: ["transactions", "recent", withoutTransfers, recentFilter],
-    queryFn: () => api.listTransactions({ ...recentFilter, limit: 8 }),
-    enabled: !!settings && visible("recent") && (!withoutTransfers || !!periodOperations),
+    queryKey: ["transactions", "recent"],
+    queryFn: () => api.listTransactions({ limit: 8 }),
+    enabled: !!settings && visible("recent"),
     staleTime: AGGREGATE_STALE_MS,
   });
   const limitBlock = (["tiles", "plans", "summary"] as const).find(visible);
@@ -254,9 +252,13 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
     </>
   );
-  const showPeriod = visible("tiles") || withoutTransfers;
+  const showPeriod = visible("tiles") || includeOwnTransfers;
   const periodError = homeKind === "month" ? monthRange.error : range.error;
   const controlError = transferMode.error ?? setPeriod.error ?? periodError;
+  const openFlows = <button type="button" className="link home-period-operations" data-testid="home-period-operations"
+    disabled={!periodOperations} onClick={() => periodOperations && showTransactions({ ...periodOperations, includeOwnTransfers })}>
+    Открыть операции за период
+  </button>;
   const periodPicker = (
     <div className="home-period">
       {showPeriod && <>
@@ -274,8 +276,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         </div>
         <Hint of="home.period" />
       </>}
-      <WithoutTransfersSwitch checked={withoutTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-without-transfers"
-        title="Показывать операции за выбранный период без переводов между счетами"
+      <TransferTotalsSwitch checked={includeOwnTransfers} disabled={!settings} busy={transferMode.isPending} testId="home-include-own-transfers"
         onChange={enabled => transferMode.mutate(enabled)} />
       <ErrorText error={controlError && String(controlError)} />
       {showPeriod && custom && (
@@ -283,6 +284,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
           {custom.kind === "payday" && !custom.payday ? "Крупного дохода за 45 дней нет — считаем месяц" : `${formatDate(custom.from)} – ${formatDate(custom.to)}`}
         </span>
       )}
+      {includeOwnTransfers && periodOperations && <TransferTotals filter={periodOperations} includeOwnTransfers screen="home" />}
+      {includeOwnTransfers && !visible("tiles") && openFlows}
     </div>
   );
   const incomeTile = (
@@ -333,10 +336,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         data-testid="explain-saldo" onClick={() => setExplain("saldo")}>{shown ? <BaseMoney amount={shown.income - shown.expense} currencyCode={shown.baseCurrency} signed animate /> : "—"}</button>
       <div className="hint">Доходы минус расходы</div>
       {sparks && <Sparkline values={spark.saldo} />}
-      {withoutTransfers && <button type="button" className="link home-period-operations" data-testid="home-period-operations"
-        disabled={!periodOperations} onClick={() => periodOperations && showTransactions(periodOperations)}>
-        Открыть операции за период
-      </button>}
+      {openFlows}
       {!!shown?.missingRates.length && <div className="hint warn">В этом периоде есть операции без курса {shown.missingRates.join(", ")}.</div>}
     </div>
   );
@@ -434,12 +434,12 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
             <div className={overview ? "card home-composed-recent" : "card"} data-testid="home-recent">
               <div className={overview ? "home-composed-heading" : undefined}>
                 <h2 data-txn-focus tabIndex={-1}>
-                  {withoutTransfers ? "Последние операции без переводов" : "Последние операции"}
+                  Последние операции
                   <Hint of="home.recent" />
                 </h2>
-                {(overview || withoutTransfers) && <button type="button" className="btn small primary" data-testid="home-all-transactions"
-                  disabled={withoutTransfers && !periodOperations} onClick={() => showTransactions(recentFilter ?? {})}>
-                  {withoutTransfers ? "Все за период" : "Все операции"} <ArrowUpRight size={15} aria-hidden="true" />
+                {(overview || includeOwnTransfers) && <button type="button" className="btn small primary" data-testid="home-all-transactions"
+                  onClick={() => showTransactions({ includeOwnTransfers })}>
+                  Все операции <ArrowUpRight size={15} aria-hidden="true" />
                 </button>}
               </div>
               {!visible("tiles") && periodPicker}

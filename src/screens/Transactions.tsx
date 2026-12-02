@@ -2,9 +2,8 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { Hint } from "../components/Hint";
-import { BaseMoney } from "../components/Money";
 import { SelectionBar } from "../components/SelectionBar";
-import { WithoutTransfersSwitch } from "../components/WithoutTransfersSwitch";
+import { TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
 import { isTyping } from "../lib/hotkeys";
 import { journalTransactionFilter, readJournalFilter, saveJournalFilter, type JournalFilter } from "../lib/journalFilters";
 import { rowIds } from "../lib/receipt";
@@ -20,7 +19,7 @@ import { AccountSelect, CategorySelect } from "../components/Fields";
 import { ErrorText } from "../components/Modal";
 import { parseView, SavedViews } from "../components/SavedViews";
 import { TxnTable } from "../components/TxnTable";
-import { api, QUICK_FILTERS, TXN_TYPES, type QuickFilter, type TxnFilter, type TxnType } from "../lib/api";
+import { api, QUICK_FILTERS, TXN_TYPES, type QuickFilter, type TxnType } from "../lib/api";
 import { formatDate, monthBounds, monthTitle, shiftMonth, today } from "../lib/dates";
 import { useAccounts, useCategories, useCurrencies, useSettings } from "../lib/queries";
 import { AGGREGATE_STALE_MS } from "../lib/queryPolicy";
@@ -244,8 +243,8 @@ export function Transactions() {
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
-  const withoutTransfers = !!f.withoutTransfers;
-  const allExceptTransfers = withoutTransfers && !f.types?.length;
+  const includeOwnTransfers = !!f.includeOwnTransfers;
+  const allExceptTransfers = !!f.withoutTransfers && !f.types?.length;
   if (allExceptTransfers) chips.push({ id: "chip-type", label: "Без переводов", clear: () => set({ withoutTransfers: undefined }) });
   if (f.types?.length) {
     const label = f.types.map((type) => {
@@ -278,8 +277,6 @@ export function Transactions() {
 
   const hasConditions = chips.length > 0 || !!f.search;
   const hasScope = hasConditions || !!f.dateFrom || !!f.dateTo;
-  // Итог найденного исторически показывается при отклонении от исходного текущего месяца.
-  const showFilteredTotal = hasConditions || f.dateFrom !== from || f.dateTo !== to;
   const emptyPage = page.isSuccess && !page.isFetching && !finding && page.data.total === 0;
   const journal = useQuery({
     queryKey: ["transactions", { limit: 1 }],
@@ -309,7 +306,7 @@ export function Transactions() {
     setSearch("");
     setMinAmountDraft(null);
     setLimit(PAGE);
-    setF({});
+    setF({ includeOwnTransfers: f.includeOwnTransfers });
   };
   const showAllButton = (
     <button type="button" className="link" data-testid="txn-show-all" onClick={showAll}>
@@ -360,8 +357,8 @@ export function Transactions() {
             setSel(EMPTY_SEL);
             setSearch(e.target.value);
           }} />
-          <WithoutTransfersSwitch checked={withoutTransfers} onChange={(next) => set({ withoutTransfers: next || undefined })}
-            testId="txn-without-transfers" title="Скрыть переводы между своими счетами и показать итоги по выбранным условиям" />
+          <TransferTotalsSwitch checked={includeOwnTransfers} onChange={next => setF(current => ({ ...current, includeOwnTransfers: next || undefined }))}
+            testId="txn-include-own-transfers" />
           <button type="button" className={panelOpen ? "btn small active" : "btn small"} aria-expanded={panelOpen} data-open={panelOpen || undefined} data-testid="filters-toggle" onClick={() => togglePanel(!panelOpen)} title="Счёт, категория, тип и другие условия">
             <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" /> Фильтры{chips.length > 0 ? ` · ${chips.length}` : ""}
           </button>
@@ -391,7 +388,7 @@ export function Transactions() {
                 : { withoutTransfers: undefined, types: value ? [value as TxnType] : undefined, counted: undefined });
             }}>
               <option value="">Все типы</option>
-              <option value="withoutTransfers">Без переводов</option>
+              <option value="withoutTransfers">Скрыть строки переводов</option>
               {f.types && f.types.length > 1 && <option value="multiple" disabled>Несколько типов</option>}
               {(Object.keys(TXN_TYPES) as TxnType[]).map((t) => (
                 <option key={t} value={t}>
@@ -462,8 +459,8 @@ export function Transactions() {
             </div>
           )}
         </header>
-        {withoutTransfers && scopeReady && page.isSuccess && !finding && <JournalFlowSummary filter={activeFilter} />}
-        {f.counted && activeFilter.types?.includes("expense") && (
+        {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} screen="txn" />}
+        {f.counted && (!activeFilter.types || activeFilter.types.includes("expense")) && (
           <p className="hint">
             Возвраты подобраны по дате учёта, распределённые расходы — по датам их частей.{" "}
             {f.budgetMonth || f.dateFrom || f.dateTo ? "У распределённой покупки видны полное списание и сумма, учтённая за период." : "В таблице показаны исходные даты и полные суммы операций."}
@@ -493,8 +490,9 @@ export function Transactions() {
       </div>
       <SelectionBar
         ids={finding ? [] : [...sel.ids]}
-        filter={{ ...activeFilter, limit: undefined, offset: undefined }}
-        filtered={!withoutTransfers && showFilteredTotal && page.isSuccess && !finding}
+        countedPeriod={Boolean(f.counted && (f.dateFrom || f.dateTo))}
+        includeOwnTransfers={includeOwnTransfers}
+        accountId={f.accountId}
         onClear={() => {
           cancelSelection();
           selectAllRef.current = false;
@@ -507,22 +505,5 @@ export function Transactions() {
         }}
       />
     </section>
-  );
-}
-
-function JournalFlowSummary({ filter }: { filter: TxnFilter }) {
-  const sums = useQuery({ queryKey: ["sumFiltered", filter], queryFn: () => api.sumFiltered(filter), staleTime: AGGREGATE_STALE_MS });
-  if (sums.isPending) return <p className="hint" role="status">Считаем итоги…</p>;
-  if (sums.isError) return <p className="error" role="alert">Не удалось посчитать итоги. <button type="button" className="link" onClick={() => void sums.refetch()}>Повторить</button></p>;
-  const { income, expense, total, baseCurrency, missingRates } = sums.data;
-  return (
-    <>
-      <dl className="txn-flow-summary" data-testid="txn-flow-summary" aria-label="Итоги без переводов">
-        <div><dt>Доходы</dt><dd data-testid="txn-flow-income"><BaseMoney amount={income} currencyCode={baseCurrency} /></dd></div>
-        <div><dt>Расходы</dt><dd data-testid="txn-flow-expense"><BaseMoney amount={expense} currencyCode={baseCurrency} /></dd></div>
-        <div><dt>Разница</dt><dd data-testid="txn-flow-net"><BaseMoney amount={total} currencyCode={baseCurrency} signed /></dd></div>
-      </dl>
-      {missingRates.length > 0 && <p className="warn">Итоги неполные. Добавьте курсы для {missingRates.join(", ")}.</p>}
-    </>
   );
 }

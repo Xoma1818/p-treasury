@@ -269,15 +269,25 @@ fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
         let c = db.conn();
         let mut upgraded = settings::all(c).unwrap();
         assert_eq!(
+            upgraded.remove("home_show_transfer_turnover").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
             upgraded.remove("home_without_transfers").as_deref(),
             Some("0")
         );
         assert_eq!(upgraded, previous_settings);
         assert_eq!(accounts::balance(c, &card, None).unwrap(), balance);
         settings::set(c, "home_without_transfers", "1").unwrap();
+        settings::set(c, "home_show_transfer_turnover", "1").unwrap();
+        assert!(settings::set(c, "home_show_transfer_turnover", "2").is_err());
         assert!(settings::set(c, "home_without_transfers", "2").is_err());
     }
     let reopened = Storage::open(&path, &options).unwrap();
+    assert_eq!(
+        settings::all(reopened.conn()).unwrap()["home_show_transfer_turnover"],
+        "1"
+    );
     assert_eq!(
         settings::all(reopened.conn()).unwrap()["home_without_transfers"],
         "1"
@@ -1002,5 +1012,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(32), "invest_plan_currency");
     assert_eq!(at(33), "spending_exclusions");
     assert_eq!(at(34), "home_without_transfers");
-    assert_eq!(LATEST_VERSION, 34);
+    assert_eq!(at(35), "home_transfer_turnover");
+    assert_eq!(LATEST_VERSION, 35);
 }

@@ -2,7 +2,7 @@ import type { TxnFilter, TxnType } from "./api";
 import type { TxnJump } from "./store";
 
 export const WITHOUT_TRANSFERS: TxnType[] = ["expense", "income", "adjustment"];
-export type JournalFilter = TxnFilter & Pick<TxnJump, "subscription"> & { withoutTransfers?: boolean };
+export type JournalFilter = TxnFilter & Pick<TxnJump, "subscription" | "includeOwnTransfers"> & { withoutTransfers?: boolean };
 
 /** Переходы и сохранённые виды 0.46.0 передают набор типов вместо переключателя. */
 export function readJournalFilter(filter: JournalFilter): JournalFilter {
@@ -19,7 +19,7 @@ export function saveJournalFilter({ search: _search, ...filter }: JournalFilter)
   return { ...rest, types: WITHOUT_TRANSFERS };
 }
 
-export function journalTransactionFilter({ subscription, withoutTransfers, ...filter }: JournalFilter, paymentIds?: string[]): TxnFilter {
+export function journalTransactionFilter({ subscription, withoutTransfers, includeOwnTransfers: _totals, ...filter }: JournalFilter, paymentIds?: string[]): TxnFilter {
   if (subscription) filter.paymentIds = paymentIds ?? [];
   if (withoutTransfers) {
     filter.types = filter.types?.length ? filter.types.filter((type) => type !== "transfer") : WITHOUT_TRANSFERS;

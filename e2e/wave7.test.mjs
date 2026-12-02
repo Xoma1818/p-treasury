@@ -147,7 +147,8 @@ test("Главная, «Необычно в этом месяце»: карто�
     // Фильтр «категория за месяц»: даты с 1-го числа этого месяца.
     const from = await (await browser.$('[name="dateFrom"]')).getValue().catch(() => "");
     if (from) assert.match(from, new RegExp(`^${now.getFullYear()}-${pad(now.getMonth() + 1)}-`));
-    await waitText(browser, '[data-testid="sel-sum"]', /Найдено \d+: расходы/);
+    await waitText(browser, '[data-testid="txn-count"]', /Показано \d+ из \d+/);
+    await waitText(browser, '[data-testid="txn-flow-expense"]', /₽/);
   }
 });
 
@@ -232,8 +233,11 @@ test("выделение: флажки, Shift-диапазон, полоса «�
   await click(browser, "Показать все операции");
   await fill(browser, "search", "Самокат");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 2 из 2/);
-  // Ничего не выделено, но включён поиск: полоса показывает итог по найденному.
-  await waitText(browser, '[data-testid="sel-sum"]', /Найдено 2: расходы 3[\s ]080 ₽, доходы 0 ₽, итог −3[\s ]080 ₽/);
+  // Без выделения итог найденного показан над таблицей.
+  await waitText(browser, '[data-testid="txn-flow-expense"]', money("3 080 ₽"));
+  await waitText(browser, '[data-testid="txn-flow-income"]', money("0 ₽"));
+  await waitText(browser, '[data-testid="txn-flow-net"]', money("−3 080 ₽"));
+  assert.equal(await browser.$('[data-testid="sel-bar"]').isExisting(), false);
   const boxes = await browser.$$('[data-testid="txn-select"]');
   await boxes[0].click();
   await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 1: расходы 1[\s ]540 ₽/);
@@ -243,7 +247,8 @@ test("выделение: флажки, Shift-диапазон, полоса «�
     assert.ok(await browser.$(`//*[@data-testid="sel-bar"]//button[normalize-space()="${b}"]`).isExisting(), `кнопка «${b}»`);
   }
   await browser.keys("Escape");
-  await waitText(browser, '[data-testid="sel-sum"]', /Найдено 2/);
+  await browser.$('[data-testid="sel-sum"]').waitForExist({ reverse: true });
+  await waitText(browser, '[data-testid="txn-count"]', /Показано 2 из 2/);
 
   // Shift-щелчок выделяет диапазон строк.
   await click(browser, "Показать все операции");
@@ -412,7 +417,7 @@ test("фильтр «Тег» в Операциях и Ctrl+K находит т�
   await openFilters(browser);
   await pickLike("filterTag", "#дача");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 1 из 1/);
-  await waitText(browser, '[data-testid="sel-sum"]', /Найдено 1: расходы 4[\s ]500 ₽/);
+  await waitText(browser, '[data-testid="txn-flow-expense"]', money("4 500 ₽"));
   await click(browser, "Показать все операции");
   await waitText(browser, '[data-testid="txn-count"]', /Показано \d+ из \d+/);
 

@@ -186,6 +186,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "home_without_transfers",
         sql: include_str!("../../migrations/0034_home_without_transfers.sql"),
     },
+    Migration {
+        version: 35,
+        name: "home_transfer_turnover",
+        sql: include_str!("../../migrations/0035_home_transfer_turnover.sql"),
+    },
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

@@ -473,6 +473,7 @@ fn parse(
             linked_to: None,
             maybe: 0,
             to_transfer: false,
+            transfer_group: None,
         };
         let fields = if record.len() != headers.len() {
             Err("число столбцов отличается от заголовка".into())
@@ -568,6 +569,7 @@ fn parse(
             payee.as_deref().unwrap_or("")
         );
         parsed.push(Parsed {
+            transfer_sides: Vec::new(),
             row,
             input,
             spending_exclusion: None,
