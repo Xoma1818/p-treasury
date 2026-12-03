@@ -3,7 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { click, clickControl, openSection, start, stop, waitText } from "./app.mjs";
+import { click, clickControl, openSection, start, stop, waitContent, waitText } from "./app.mjs";
 
 const dialog = '//*[@role="dialog"]';
 const byTest = name => `[data-testid="${name}"]`;
@@ -100,7 +100,7 @@ test("Архивный счёт возвращается только вмест
 
   await pick(mixed);
   await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 1, с ошибками 1/);
-  await waitText(browser, byTest("statement-save"), /Загрузить 1.*пропустить 1 с ошибками/i);
+  await waitContent(browser, byTest("statement-save"), /Загрузить 1.*пропустить 1 с ошибками/i);
   await clickControl(browser, await field("statement-save"), "Загрузить одну строку");
   await waitText(browser, byTest("import-done"), /Загружено операций: 1.*пропущено с ошибками: 1/i);
   await check(false, 104500, 3, 20000, 15500);

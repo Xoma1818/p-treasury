@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { start, stop, openSection, openSettings, onboard, choose, click, waitText, money, appPid, closeLikeUser, openFilters } from "./app.mjs";
+import { start, stop, openSection, openSettings, onboard, choose, click, waitContent, waitText, money, appPid, closeLikeUser, openFilters } from "./app.mjs";
 
 const pad = (n) => String(n).padStart(2, "0");
 const now = new Date();
@@ -77,7 +77,7 @@ test("импорт CSV: три строки с ошибкой в дате вид
   await waitText(browser, '[data-testid="import-summary"]', /строк 7, без ошибок 4, с ошибками 3/);
   const bad = await browser.$$('[data-testid="import-row"][data-error="1"]');
   assert.equal(bad.length, 3);
-  await waitText(browser, '[data-testid="statement-save"]', /Загрузить 4.*пропустить 3 с ошибками/i);
+  await waitContent(browser, '[data-testid="statement-save"]', /Загрузить 4.*пропустить 3 с ошибками/i);
   assert.ok(await browser.$('[data-testid="statement-save"]').isEnabled());
 
   // Исправили даты в файле и проверили снова.
