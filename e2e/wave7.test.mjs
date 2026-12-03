@@ -121,6 +121,8 @@ test("«Открыть» у дубля открывает операцию", asy
 
 test("«Удалить второй» у дубля отменяется через Ctrl+Z", async () => {
   await openSection(browser, "Операции");
+  // Две записи примера датированы двумя и тремя днями ранее и могут попасть в разные месяцы.
+  await click(browser, "Показать все операции");
   await fill(browser, "search", "Самокат");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 2 из 2/);
   await openSection(browser, "Главная");
@@ -130,6 +132,7 @@ test("«Удалить второй» у дубля отменяется чер�
   await keys("Control", "z");
   await waitText(browser, checkRow("duplicate"), /Самокат/);
   await openSection(browser, "Операции");
+  await click(browser, "Показать все операции");
   await fill(browser, "search", "Самокат");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 2 из 2/);
 });

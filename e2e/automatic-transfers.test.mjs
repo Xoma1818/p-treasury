@@ -116,9 +116,11 @@ test("Выписка автоматически различает своих и
     await closePreview();
     assert.deepEqual((await ledger()).items, corrected);
 
-    const sbp = browser.$('//tr[@data-testid="txn-row"][contains(., "Пополнение по СБП")]');
-    await sbp.click({ button: "right" });
-    await click(browser, "Считать доходом");
+    const sbpDate = browser.$('//tr[@data-testid="txn-row"][contains(., "Пополнение по СБП")]/td[@class="date"]');
+    await sbpDate.scrollIntoView({ block: "center" });
+    await sbpDate.waitForClickable();
+    await sbpDate.click({ button: "right" });
+    await click(browser, "Считать доходом", '//*[@role="menu"]');
     const normal = await checkState(today, -70200, 64500, 6, 34500, 30000);
     assert.equal(normal.find(row => row.amount === 4500).unpairedOwnTransfer, false);
     await openFile(cardOnly, /уже загружено раньше 2/);
