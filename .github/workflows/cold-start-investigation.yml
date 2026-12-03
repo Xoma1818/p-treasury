@@ -39,7 +39,10 @@ jobs:
         env:
           EXPECTED_SHA256: ${{ inputs.exe_sha256 }}
         run: |
-          $exe = (Resolve-Path 'portable/Kazna.exe').Path
+          $bin = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'kazna-verified-bin')
+          $exe = Join-Path $bin.FullName 'Kazna.exe'
+          Copy-Item -LiteralPath 'portable/Kazna.exe' -Destination $exe
+          $null = New-Item -ItemType File (Join-Path $bin.FullName 'portable')
           $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           Write-Host "Executable SHA-256: $digest"
           if ($digest -ne $env:EXPECTED_SHA256) {
