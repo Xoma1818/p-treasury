@@ -1,7 +1,16 @@
 name: Исследование холодного запуска Kazna на Server 2025
 
 on:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Номер сборки с артефактом kazna-windows-portable
+        required: true
+        type: string
+      exe_sha256:
+        description: SHA-256 проверяемого Kazna.exe
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -9,14 +18,12 @@ permissions:
 
 jobs:
   cold-start:
-    if: github.head_ref == 'codex/server-cold-start'
     runs-on: windows-2025
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         machine: [1, 2]
-        build: [original, current]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -24,17 +31,18 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: kazna-windows-portable
-          run-id: ${{ matrix.build == 'original' && '46056226520' || '47100167289' }}
+          run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
           path: portable
       - name: Четыре запуска с новыми профилями
         shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ inputs.exe_sha256 }}
         run: |
-          Write-Host "Build: ${{ matrix.build }}"
           $exe = (Resolve-Path 'portable/Kazna.exe').Path
           $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           Write-Host "Executable SHA-256: $digest"
-          if ('${{ matrix.build }}' -eq 'original' -and $digest -ne '8a595db70a2bafa7140c6aabbafe38c8c65aec15a93a17d77092cfceb65975af') {
+          if ($digest -ne $env:EXPECTED_SHA256) {
             throw "Unexpected executable hash: $digest"
           }
 
@@ -79,7 +87,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: cold-start-${{ matrix.build }}-server-${{ matrix.machine }}-run-${{ github.run_attempt }}
+          name: cold-start-server-${{ matrix.machine }}-run-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kazna-cold-start/
           if-no-files-found: warn
           retention-days: 14

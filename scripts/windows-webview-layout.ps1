@@ -177,10 +177,11 @@ try {
 } catch {
     $layoutFailed = $true
     Write-Warning "Failed at $stage after $($deadline.ElapsedMilliseconds) ms (Kazna PID $($process.Id))."
-    if ($ProbeStartup -and $stage -eq 'initial geometry') { Write-StartupMarkers 'initial geometry failure' }
+    $probeFailure = $ProbeStartup -and $stage -in 'initial geometry', 'initial image'
+    if ($probeFailure) { Write-StartupMarkers "$stage failure" }
     try { Write-WebViewDiagnostics $process } catch { Write-Warning 'WebView2 diagnostics unavailable.' }
     try { Save-ClientImage $process 'failure' } catch { Write-Warning "Could not capture failure: $_" }
-    if ($ProbeStartup -and $stage -eq 'initial geometry' -and !$process.HasExited) {
+    if ($probeFailure -and !$process.HasExited) {
         try { Invoke-StartupProbe $process } catch { Write-Warning "Startup probe incomplete: $_" }
     }
     throw
