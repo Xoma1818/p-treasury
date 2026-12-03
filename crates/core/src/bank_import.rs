@@ -1133,8 +1133,9 @@ fn pair_bank_sides(
                         || from.counterpart.is_some()
                         || to.counterpart.is_some())
                     && (from.group == to.group
-                        || (from.broker && from.group == Some("own") && broker_movement(to.group))
-                        || (to.broker && to.group == Some("own") && broker_movement(from.group))
+                        || ((from.broker != to.broker)
+                            && ((from.group == Some("own") && broker_movement(to.group))
+                                || (to.group == Some("own") && broker_movement(from.group))))
                         || from.counterpart.is_some()
                         || to.counterpart.is_some())
                     && from.counterpart.is_none_or(|id| id == to.account)
@@ -1219,7 +1220,7 @@ fn pair_bank_sides(
                 .entry((a.currency.as_str(), amount, op.income, op.date.as_str()))
                 .or_default()
                 .push(i);
-        } else if !a.investment && broker_movement(groups[i]) {
+        } else if !a.investment && (broker_movement(groups[i]) || groups[i] == Some("own")) {
             card_rows.push((i, a, amount));
         }
     }
@@ -1232,9 +1233,15 @@ fn pair_bank_sides(
                 broker_rows.get(&(a.currency.as_str(), amount, !ops[i].income, day.as_str()))
             {
                 for &j in rows {
-                    if overrides
-                        .get(&ops[i].line)
-                        .is_none_or(|id| id == &accounts[j].unwrap().id)
+                    // Две общие подписи «между своими счетами» в разные дни
+                    // связываем лишь при явном выборе второго счёта.
+                    if (broker_movement(groups[i])
+                        || broker_movement(groups[j])
+                        || overrides.contains_key(&ops[i].line)
+                        || overrides.contains_key(&ops[j].line))
+                        && overrides
+                            .get(&ops[i].line)
+                            .is_none_or(|id| id == &accounts[j].unwrap().id)
                         && overrides.get(&ops[j].line).is_none_or(|id| id == &a.id)
                     {
                         targets.push(j);
@@ -1620,7 +1627,7 @@ pub(crate) fn parse_with_transfers(
         .filter(|(i, _)| !pair.contains_key(i) && !second.contains_key(i) && !known.contains_key(i))
         .filter_map(|(i, op)| {
             let (a, amount) = accs[i].zip(amounts[i])?;
-            (broker_movement(groups[i]) || (a.broker && groups[i] == Some("own"))).then_some((
+            (broker_movement(groups[i]) || groups[i] == Some("own")).then_some((
                 a.id.as_str(),
                 op.date.as_str(),
                 amount,
@@ -1874,7 +1881,7 @@ pub(crate) fn parse_with_transfers(
                             confirmed_move = Some(id);
                         }
                     } else if new_broker_side
-                        && broker_movement(groups[i])
+                        && (broker_movement(groups[i]) || groups[i] == Some("own"))
                         && !account.investment
                         && other.broker
                     {
@@ -4053,32 +4060,68 @@ mod tests {
     #[test]
     fn ambiguous_broker_legs_in_one_file_cannot_post_the_same_balance_twice() {
         use crate::csv_import;
-        let mut db = Storage::open_in_memory().unwrap();
-        crate::categories::seed_defaults(db.conn()).unwrap();
-        let card = account(db.conn(), "Карта");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("две-стороны.csv");
-        fs::write(&path, "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;-100;RUB;Переводы;Пополнение инвестиций\nИнвесткопилка;11.11.2026;100;RUB;Переводы;Инвесткопилка\nБрокерский счёт;12.11.2026;100;RUB;Переводы;Инвесткопилка\n").unwrap();
-        let p = csv_import::preview(db.conn(), &path, None).unwrap();
-        let broker = p.planned_accounts[0].id.clone();
-        assert!(p.rows.iter().all(|r| r.unpaired_own_transfer));
-        for (i, other) in [(0, &broker), (1, &card)] {
-            let overrides = [(p.rows[i].line, other.clone())].into();
-            let manual =
-                csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides)
-                    .unwrap();
-            assert!(manual.rows[i].error.is_some());
+        for label in ["Пополнение инвестиций", "Между своими счетами"]
+        {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            let card = account(db.conn(), "Карта");
+            fs::write(&path, format!("Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;-100;RUB;Переводы;{label}\nИнвесткопилка;11.11.2026;100;RUB;Переводы;Инвесткопилка\nБрокерский счёт;12.11.2026;100;RUB;Переводы;Инвесткопилка\n")).unwrap();
+            let p = csv_import::preview(db.conn(), &path, None).unwrap();
+            let broker = p.planned_accounts[0].id.clone();
+            assert!(p.rows.iter().all(|r| r.unpaired_own_transfer));
+            for (i, other) in [(0, &broker), (1, &card)] {
+                let overrides = [(p.rows[i].line, other.clone())].into();
+                let manual =
+                    csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides)
+                        .unwrap();
+                assert!(manual.rows[i].error.is_some());
+            }
+            assert_eq!(
+                csv_import::import(db.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                3
+            );
+            assert_eq!(
+                [&card, &broker].map(|id| accounts::balance(db.conn(), id, None).unwrap()),
+                [-10_000, 20_000]
+            );
         }
-        assert_eq!(
-            csv_import::import(db.conn_mut(), &path, false, None)
-                .unwrap()
-                .added,
-            3
-        );
-        assert_eq!(
-            [&card, &broker].map(|id| accounts::balance(db.conn(), id, None).unwrap()),
-            [-10_000, 20_000]
-        );
+    }
+
+    #[test]
+    fn broker_label_on_the_broker_alone_pairs_a_unique_card_movement() {
+        use crate::csv_import;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("брокер.csv");
+        for broker_day in ["10.11.2026", "11.11.2026"] {
+            for card_amount in [-100, 100] {
+                let mut db = Storage::open_in_memory().unwrap();
+                crate::categories::seed_defaults(db.conn()).unwrap();
+                let card = account(db.conn(), "Карта");
+                let broker_amount = -card_amount;
+                fs::write(&path, format!("Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;{card_amount};RUB;Переводы;Между своими счетами\nИнвесткопилка;{broker_day};{broker_amount};RUB;Переводы;Инвесткопилка\n")).unwrap();
+                let broker = csv_import::preview(db.conn(), &path, None)
+                    .unwrap()
+                    .planned_accounts[0]
+                    .id
+                    .clone();
+                let result = csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+                assert_eq!(result.added, 1);
+                assert_eq!(
+                    [&card, &broker].map(|id| accounts::balance(db.conn(), id, None).unwrap()),
+                    [card_amount * 100, broker_amount * 100]
+                );
+                assert_eq!(
+                    csv_import::preview(db.conn(), &path, None)
+                        .unwrap()
+                        .duplicates,
+                    2
+                );
+            }
+        }
     }
 
     #[test]
