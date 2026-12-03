@@ -2133,10 +2133,15 @@ pub fn import_preview(
     self_account_id: Option<String>,
     csv_mapping: Option<csv_import::profiles::CsvMapping>,
     transfer_overrides: Option<csv_import::TransferOverrides>,
+    restore_archived_accounts: Option<bool>,
 ) -> CmdResult<StatementPreview> {
+    let restore = restore_archived_accounts.unwrap_or_default();
     let transfer_overrides = transfer_overrides.unwrap_or_default();
     let (_dir, snapshot, file_digest) = statement_snapshot(Path::new(&path))?;
     if let Some(mapping) = csv_mapping {
+        if restore {
+            return Err("восстановление счетов относится к выписке Т-Банка".into());
+        }
         if !transfer_overrides.is_empty() {
             return Err("выбор своих переводов относится к банковской выписке".into());
         }
@@ -2150,12 +2155,13 @@ pub fn import_preview(
         });
     }
     let preview = with_db(&state, |db| {
-        csv_import::preview_with_transfers(
+        csv_import::preview_with_recovery(
             db.conn(),
             &snapshot,
             account_id.as_deref(),
             self_account_id.as_deref(),
             &transfer_overrides,
+            restore,
         )
     })?;
     let file_digest = match &preview.bank_plan_digest {
@@ -2180,9 +2186,14 @@ pub fn import_csv(
     csv_mapping: Option<csv_import::profiles::CsvImportOptions>,
     bank_decisions: Option<csv_import::BankImportDecisions>,
     transfer_overrides: Option<csv_import::TransferOverrides>,
+    restore_archived_accounts: Option<bool>,
 ) -> CmdResult<import_log::Saved> {
+    let restore = restore_archived_accounts.unwrap_or_default();
     let transfer_overrides = transfer_overrides.unwrap_or_default();
     if let Some(options) = csv_mapping {
+        if restore {
+            return Err("восстановление счетов относится к выписке Т-Банка".into());
+        }
         if !transfer_overrides.is_empty() {
             return Err("выбор своих переводов относится к банковской выписке".into());
         }
@@ -2209,6 +2220,7 @@ pub fn import_csv(
             account_id.as_deref(),
             self_account_id.as_deref(),
             csv_import::BankReview {
+                restore_archived_accounts: restore,
                 expected_plan: bank_plan,
                 decisions: &bank_decisions,
                 overrides: &transfer_overrides,

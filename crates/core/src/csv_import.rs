@@ -68,9 +68,20 @@ pub struct Row {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountToRestore {
+    #[serde(flatten)]
+    pub account: bank_import::StatementAccount,
+    /// Строки, которые добавляют или преобразуют движение на этом счёте.
+    pub lines: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub rows: Vec<Row>,
     pub planned_accounts: Vec<bank_import::PlannedAccount>,
+    pub accounts_to_restore: Vec<AccountToRestore>,
+    pub account_issues: Vec<bank_import::AccountIssue>,
     pub needs_fallback_account: bool,
     /// Число доступных исходных сторон Т-Банка с явной отметкой аналитики.
     pub analytics_rows: usize,
@@ -272,6 +283,8 @@ pub(crate) struct RefundRow {
 #[derive(Debug, Default)]
 pub(crate) struct Extra {
     pub(crate) planned_accounts: Vec<bank_import::PlannedAccount>,
+    pub(crate) accounts_to_restore: Vec<bank_import::StatementAccount>,
+    pub(crate) account_issues: Vec<bank_import::AccountIssue>,
     pub(crate) needs_fallback_account: bool,
     pub(crate) categories: NewCategories,
     pub(crate) refunds: Refunds,
@@ -1262,16 +1275,21 @@ fn parse_any(
     account_id: Option<&str>,
     self_id: Option<&str>,
     overrides: &TransferOverrides,
+    restore: bool,
 ) -> Result<Parsed3> {
     if let Some((bank, ops)) = bank_import::read(path)? {
+        if restore && bank != bank_import::Bank::Tbank {
+            return invalid("восстановление счетов относится к выписке Т-Банка");
+        }
         if ops.is_empty() {
             return invalid("в выписке нет проведённых операций");
         }
-        let (parsed, extra) =
-            bank_import::parse_with_transfers(conn, bank, &ops, account_id, self_id, overrides)?;
+        let (parsed, extra) = bank_import::parse_with_transfers(
+            conn, bank, &ops, account_id, self_id, overrides, restore,
+        )?;
         return Ok((parsed, extra, Some((bank, ops))));
     }
-    if !overrides.is_empty() {
+    if restore || !overrides.is_empty() {
         return invalid("выбор своих переводов относится к банковской выписке");
     }
     let is_csv = path
@@ -1308,9 +1326,20 @@ pub fn preview_with_transfers(
     self_id: Option<&str>,
     overrides: &TransferOverrides,
 ) -> Result<Preview> {
+    preview_with_recovery(conn, path, account_id, self_id, overrides, false)
+}
+
+pub fn preview_with_recovery(
+    conn: &Connection,
+    path: &Path,
+    account_id: Option<&str>,
+    self_id: Option<&str>,
+    overrides: &TransferOverrides,
+    restore: bool,
+) -> Result<Preview> {
     preview_parsed(
         conn,
-        parse_any(conn, path, account_id, self_id, overrides)?,
+        parse_any(conn, path, account_id, self_id, overrides, restore)?,
         account_id,
         self_id,
     )
@@ -1390,8 +1419,40 @@ fn describe_plan(
         ),
         None => (0, None),
     };
+    let mut restore_lines: BTreeMap<_, Vec<usize>> = extra
+        .accounts_to_restore
+        .iter()
+        .map(|a| (a.id.as_str(), Vec::new()))
+        .collect();
+    if !restore_lines.is_empty() {
+        for (p, row) in parsed
+            .iter()
+            .zip(&rows)
+            .filter(|(_, row)| row.linked_to.is_none())
+        {
+            if let Some(t) = &p.input {
+                for id in std::iter::once(t.account_id.as_str()).chain(t.to_account_id.as_deref()) {
+                    if let Some(lines) = restore_lines.get_mut(id) {
+                        lines.push(row.line);
+                    }
+                }
+            }
+        }
+    }
     let mut preview = Preview {
         planned_accounts: extra.planned_accounts.clone(),
+        accounts_to_restore: extra
+            .accounts_to_restore
+            .iter()
+            .filter_map(|account| {
+                let lines = restore_lines.remove(account.id.as_str())?;
+                (!lines.is_empty()).then(|| AccountToRestore {
+                    account: account.clone(),
+                    lines,
+                })
+            })
+            .collect(),
+        account_issues: extra.account_issues.clone(),
         needs_fallback_account: extra.needs_fallback_account,
         analytics_rows: parsed
             .iter()
@@ -1503,11 +1564,13 @@ pub fn import_with_decisions(
             expected_plan,
             decisions,
             overrides: &BTreeMap::new(),
+            restore_archived_accounts: false,
         },
     )
 }
 
 pub struct BankReview<'a> {
+    pub restore_archived_accounts: bool,
     pub expected_plan: Option<&'a str>,
     pub decisions: &'a BankImportDecisions,
     pub overrides: &'a TransferOverrides,
@@ -1522,18 +1585,39 @@ pub fn import_reviewed(
     review: BankReview<'_>,
 ) -> Result<import_log::Saved> {
     let BankReview {
+        restore_archived_accounts,
         expected_plan,
         decisions,
         overrides,
     } = review;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let data = parse_any(&tx, path, account_id, self_id, overrides)?;
+    let mut data = parse_any(
+        &tx,
+        path,
+        account_id,
+        self_id,
+        overrides,
+        restore_archived_accounts,
+    )?;
     if let Some(expected) = expected_plan {
         let review = describe_plan(&tx, &data, account_id, self_id)?;
         if review.bank_plan_digest.as_deref() != Some(expected) {
             return invalid("совпадения или настройки импорта изменились. Проверьте выписку снова");
         }
-    } else if !decisions.is_empty() || !overrides.is_empty() {
+        data.1.accounts_to_restore = review
+            .accounts_to_restore
+            .into_iter()
+            .filter(|a| {
+                a.lines.iter().any(|line| {
+                    !matches!(
+                        decisions.get(line),
+                        Some(BankImportDecision::Skip | BankImportDecision::Link { .. })
+                    )
+                })
+            })
+            .map(|a| a.account)
+            .collect();
+    } else if restore_archived_accounts || !decisions.is_empty() || !overrides.is_empty() {
         return invalid("сначала проверьте выписку в предпросмотре");
     }
     let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, decisions)?;
@@ -1601,12 +1685,7 @@ fn apply_parsed(
     extra
         .categories
         .retain(|(i, _)| saves_operation(&parsed[*i]));
-    if !decisions.is_empty()
-        && extra
-            .planned_accounts
-            .iter()
-            .any(|account| account.is_broker)
-    {
+    if !decisions.is_empty() {
         let used: HashSet<&str> = parsed
             .iter()
             .filter(|p| saves_operation(p))
@@ -1615,7 +1694,11 @@ fn apply_parsed(
             .collect();
         extra
             .planned_accounts
-            .retain(|account| !account.is_broker || used.contains(account.id.as_str()));
+            .retain(|account| used.contains(account.id.as_str()));
+    }
+    let restored = extra.accounts_to_restore.len();
+    for a in &extra.accounts_to_restore {
+        crate::accounts::set_archived(conn, &a.id, false)?;
     }
     bank_import::create_accounts(conn, &extra.planned_accounts)?;
     create_categories(conn, &mut parsed, &extra.categories)?;
@@ -1627,7 +1710,7 @@ fn apply_parsed(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let saved = save_reviewed_rows(
+    let mut saved = save_reviewed_rows(
         conn,
         import_log::Origin::Manual,
         &name,
@@ -1640,6 +1723,7 @@ fn apply_parsed(
     if let (Some((bank, _)), Some(id)) = (&bank, self_id) {
         bank_import::remember_self(conn, *bank, Some(id).filter(|id| !id.is_empty()))?;
     }
+    saved.restored_accounts = restored;
     Ok(saved)
 }
 

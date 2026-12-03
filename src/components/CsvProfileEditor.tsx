@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api, type Account, type CsvDateFormat, type CsvDelimiter, type CsvEncoding, type CsvMapping } from "../lib/api";
 import { AccountSelect, Field } from "./Fields";
 import { ErrorText } from "./Modal";
+import { HIDDEN_AMOUNT } from "../lib/money";
 
 type Column = number | null;
 type Columns = {
@@ -36,9 +37,10 @@ function sameHeaders(a: string[], b: string[]) {
 
 type Applied = { mapping: CsvMapping; accountId: string };
 
-export function CsvProfileEditor({ path, accounts, initial, pending, onPreview, onClose }: {
+export function CsvProfileEditor({ path, accounts, showAmounts, initial, pending, onPreview, onClose }: {
   path: string;
   accounts: Account[];
+  showAmounts: boolean;
   initial: Applied | null;
   pending: boolean;
   onPreview: (applied: Applied) => void;
@@ -203,7 +205,8 @@ export function CsvProfileEditor({ path, accounts, initial, pending, onPreview, 
         <div className="import-table" role="region" aria-label="Пример первых строк" tabIndex={0}>
           <table className="table">
             <thead><tr>{sample.data.headers.map((header, index) => <th key={index}>{header || `Столбец ${index + 1}`}</th>)}</tr></thead>
-            <tbody>{sample.data.rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{cell}</td>)}</tr>)}</tbody>
+            <tbody>{sample.data.rows.map((row, index) => <tr key={index}>{row.map((cell, column) =>
+              <td key={column}>{showAmounts ? cell : HIDDEN_AMOUNT}</td>)}</tr>)}</tbody>
           </table>
         </div>
       )}

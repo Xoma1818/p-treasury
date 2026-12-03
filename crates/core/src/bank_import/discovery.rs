@@ -18,12 +18,81 @@ pub struct PlannedAccount {
     pub is_broker: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementAccount {
+    pub id: String,
+    pub name: String,
+    pub currency_code: String,
+}
+
+impl From<&Account> for StatementAccount {
+    fn from(a: &Account) -> Self {
+        Self {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            currency_code: a.currency.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountIssue {
+    pub source_name: String,
+    pub currency_code: String,
+    pub reason: &'static str,
+    pub message: String,
+    pub accounts: Vec<StatementAccount>,
+}
+
+pub(super) struct Archive<'a> {
+    pub accounts: &'a [Account],
+    pub restore: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Discovery {
     pub targets: BTreeMap<String, String>,
-    pub errors: BTreeMap<String, String>,
+    pub errors: BTreeMap<String, AccountIssue>,
     pub planned: Vec<PlannedAccount>,
+    pub restore: Vec<StatementAccount>,
+    pub blocked_brokers: BTreeMap<String, AccountIssue>,
     pub needs_fallback: bool,
+}
+
+impl Discovery {
+    fn propose_restore(&mut self, account: &Account, accounts: &mut Vec<Account>) {
+        if !accounts.iter().any(|a| a.id == account.id) {
+            accounts.push(account.clone());
+            self.restore.push(account.into());
+        }
+    }
+
+    fn archived_source(
+        &mut self,
+        key: String,
+        source_name: &str,
+        account: &Account,
+        active: &mut Vec<Account>,
+        restore: bool,
+    ) {
+        if restore {
+            self.propose_restore(account, active);
+            self.targets.insert(key, account.id.clone());
+        } else {
+            self.errors.insert(
+                key,
+                AccountIssue {
+                    source_name: source_name.to_owned(),
+                    currency_code: account.currency.clone(),
+                    reason: "archived",
+                    message: format!("счёт «{}» для строк «{source_name}» в архиве", account.name),
+                    accounts: vec![account.into()],
+                },
+            );
+        }
+    }
 }
 
 pub(super) fn source_key(bank: Bank, op: &Op) -> Option<String> {
@@ -57,6 +126,13 @@ fn default_broker_name(currency: &str) -> String {
     } else {
         format!("Брокерский счёт ({currency})")
     }
+}
+
+fn broker_id(currency: &str) -> String {
+    planned_id(&format!(
+        "tbank:account:{currency}:{}",
+        default_broker_name(currency).to_lowercase()
+    ))
 }
 
 fn unavailable_broker(conn: &Connection, id: &str, currency: &str) -> Result<bool> {
@@ -137,6 +213,7 @@ pub(super) fn discover(
     accounts: &mut Vec<Account>,
     saved: &BTreeMap<String, String>,
     chosen: Option<&str>,
+    archive: &Archive<'_>,
 ) -> Result<Discovery> {
     let mut out = Discovery::default();
     let mut groups: BTreeMap<String, Vec<&Op>> = BTreeMap::new();
@@ -163,13 +240,35 @@ pub(super) fn discover(
         let name = rows[0].account.as_deref().expect("named account");
         let currency = rows[0].currency.as_deref().expect("named account currency");
         let lower = name.trim().to_lowercase();
-        let id = planned_id(&key);
-        let bound = saved.get(&key).unwrap_or(&id);
+        let issue = |reason, message, accounts| AccountIssue {
+            source_name: name.to_string(),
+            currency_code: currency.to_string(),
+            reason,
+            message,
+            accounts,
+        };
+        let is_broker = broker_name(name, currency);
+        let id = if is_broker {
+            broker_id(currency)
+        } else {
+            planned_id(&key)
+        };
+        // Автосозданный брокер мог служить только второй стороной перевода
+        // с другой карты. Его общий ID не подтверждает источник этой выписки.
+        let bound = saved.get(&key).or_else(|| (!is_broker).then_some(&id));
         if let Some(account) = accounts
             .iter()
-            .find(|a| &a.id == bound && a.currency == currency)
+            .find(|a| Some(&a.id) == bound && a.currency == currency)
         {
             out.targets.insert(key, account.id.clone());
+            continue;
+        }
+        if let Some(a) = archive
+            .accounts
+            .iter()
+            .find(|a| Some(&a.id) == bound && a.currency == currency)
+        {
+            out.archived_source(key, name, a, accounts, archive.restore);
             continue;
         }
         let unavailable: Option<String> = conn
@@ -177,12 +276,13 @@ pub(super) fn discover(
                 r.get(0)
             })
             .optional()?;
+        if let Some(unavailable) = unavailable {
+            out.errors.insert(key, issue("currencyMismatch", format!("связанный счёт «{unavailable}» недоступен в {currency}. Проверьте тип и валюту счёта"), vec![]));
+            continue;
+        }
         let named: Vec<_> = accounts
             .iter()
-            .filter(|a| {
-                a.currency == currency
-                    && (a.lower == lower || (broker_name(name, currency) && a.broker))
-            })
+            .filter(|a| a.currency == currency && (a.lower == lower || (is_broker && a.broker)))
             .collect();
         let Some(unit) = currencies::get(conn, currency)
             .map(Some)
@@ -193,17 +293,20 @@ pub(super) fn discover(
         else {
             out.errors.insert(
                 key,
-                format!("валюта счёта «{name}» ({currency}) отсутствует в справочнике"),
+                issue(
+                    "unknownCurrency",
+                    format!("валюта счёта «{name}» ({currency}) отсутствует в справочнике"),
+                    vec![],
+                ),
             );
             continue;
         };
-        let history = if has_history && unavailable.is_none() {
+        let history = if has_history {
             historical_accounts(conn, &rows, unit.minor_units, currency, &already_bound)?
         } else {
             None
         };
         if named.len() == 1
-            && unavailable.is_none()
             && history
                 .as_ref()
                 .is_none_or(|ids| ids.contains(&named[0].id))
@@ -211,38 +314,75 @@ pub(super) fn discover(
             out.targets.insert(key, named[0].id.clone());
             continue;
         }
-        if let Some(unavailable) = unavailable {
-            out.errors.insert(key, format!("связанный счёт «{unavailable}» недоступен в {currency}. Проверьте валюту или восстановите его из архива"));
-            continue;
-        }
         if history.as_ref().is_some_and(|ids| ids.is_empty()) {
-            out.errors.insert(key, format!("строки «{name}» раньше загружались на разные счета. Сверьте предыдущие импорты перед повторной загрузкой"));
+            out.errors.insert(key, issue("conflictingHistory", format!("строки «{name}» раньше загружались на разные счета. Сверьте предыдущие импорты перед повторной загрузкой"), vec![]));
             continue;
         }
-        let candidates =
-            history.unwrap_or_else(|| named.into_iter().map(|a| a.id.clone()).collect());
+        let archived_namesake = |a: &Account| {
+            a.currency == currency
+                && (a.lower == lower || (is_broker && a.id == id))
+                && (!is_broker || a.broker)
+        };
+        let candidates = history.unwrap_or_else(|| {
+            if named.is_empty() {
+                archive
+                    .accounts
+                    .iter()
+                    .filter(|a| archived_namesake(a))
+                    .map(|a| a.id.clone())
+                    .collect()
+            } else {
+                named.into_iter().map(|a| a.id.clone()).collect()
+            }
+        });
         if !candidates.is_empty() {
-            out.needs_fallback = true;
             let active: Vec<_> = accounts
                 .iter()
                 .filter(|a| candidates.contains(&a.id))
                 .collect();
+            if active.is_empty() {
+                let closed: Vec<_> = archive
+                    .accounts
+                    .iter()
+                    .filter(|a| candidates.contains(&a.id) && a.currency == currency)
+                    .collect();
+                // Для архивного счёта с другим именем совпадения старой покупки
+                // недостаточно: владелец проверяет его в архиве отдельно.
+                if let Some(a) = closed
+                    .first()
+                    .filter(|a| closed.len() == 1 && archived_namesake(a))
+                {
+                    out.archived_source(key, name, a, accounts, archive.restore);
+                } else {
+                    out.errors.insert(
+                        key,
+                        issue(
+                            "conflictingHistory",
+                            format!("проверьте в архиве счета для строк «{name}»"),
+                            closed.into_iter().map(Into::into).collect(),
+                        ),
+                    );
+                }
+                continue;
+            }
+            out.needs_fallback = true;
             if let Some(chosen) = chosen.filter(|id| active.iter().any(|a| a.id == *id)) {
                 out.targets.insert(key, chosen.to_string());
             } else {
-                let error = if active.is_empty() {
-                    format!(
-                        "строки «{name}» уже есть на архивном счёте. Восстановите его из архива"
-                    )
-                } else {
-                    let names = active
-                        .iter()
-                        .map(|a| format!("«{}»", a.name))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("для «{name}» уже есть подходящие счета или загруженные строки. Выберите счёт в {currency}: {names}")
-                };
-                out.errors.insert(key, error);
+                let names = active
+                    .iter()
+                    .map(|a| format!("«{}»", a.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let error = format!("для «{name}» уже есть подходящие счета или загруженные строки. Выберите счёт в {currency}: {names}");
+                out.errors.insert(
+                    key,
+                    issue(
+                        "ambiguous",
+                        error,
+                        active.into_iter().map(Into::into).collect(),
+                    ),
+                );
             }
             continue;
         }
@@ -254,16 +394,10 @@ pub(super) fn discover(
         else {
             continue;
         };
-        let is_broker = broker_name(name, currency);
         let name = if is_broker {
             default_broker_name(currency)
         } else {
             name.to_owned()
-        };
-        let id = if is_broker {
-            planned_id(&format!("tbank:account:{currency}:{}", name.to_lowercase()))
-        } else {
-            id
         };
         if is_broker
             && (unavailable_broker(conn, &id, currency)?
@@ -271,7 +405,7 @@ pub(super) fn discover(
                     .iter()
                     .any(|a| a.currency == currency && broker_name(&a.name, currency)))
         {
-            out.errors.insert(key, format!("проверьте тип и архив существующего брокерского счёта в {currency} перед загрузкой «{name}»"));
+            out.errors.insert(key, issue("brokerConflict", format!("проверьте тип и архив существующего брокерского счёта в {currency} перед загрузкой «{name}»"), vec![]));
             continue;
         }
         accounts.push(Account {
@@ -302,6 +436,7 @@ pub(super) fn plan_brokers(
     dates: BTreeMap<String, &str>,
     accounts: &mut Vec<Account>,
     out: &mut Discovery,
+    archive: &Archive<'_>,
 ) -> Result<()> {
     for (currency, first) in dates {
         if accounts
@@ -311,7 +446,28 @@ pub(super) fn plan_brokers(
             continue;
         }
         let name = default_broker_name(&currency);
-        let id = planned_id(&format!("tbank:account:{currency}:{}", name.to_lowercase()));
+        let id = broker_id(&currency);
+        if let Some(a) = archive
+            .accounts
+            .iter()
+            .find(|a| a.id == id && a.currency == currency && a.broker)
+        {
+            if archive.restore {
+                out.propose_restore(a, accounts);
+            } else {
+                out.blocked_brokers.insert(
+                    currency.clone(),
+                    AccountIssue {
+                        source_name: a.name.clone(),
+                        currency_code: currency,
+                        reason: "archived",
+                        message: format!("брокерский счёт «{}» для перевода в архиве", a.name),
+                        accounts: vec![a.into()],
+                    },
+                );
+            }
+            continue;
+        }
         if unavailable_broker(conn, &id, &currency)? {
             continue;
         }
