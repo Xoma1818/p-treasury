@@ -59,6 +59,7 @@ impl Origin {
 #[serde(rename_all = "camelCase")]
 pub struct Saved {
     pub import_id: String,
+    pub restored_accounts: usize,
     pub added: usize,
     /// Строки, сами связанные с уже записанными операциями.
     pub linked: usize,

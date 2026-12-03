@@ -18,6 +18,234 @@ fn count(c: &Connection, table: &str) -> i64 {
         .unwrap()
 }
 
+fn archived(c: &Connection) -> i64 {
+    c.query_row(
+        "SELECT count(*) FROM accounts WHERE archived_at IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn linking_or_skipping_existing_rows_does_not_reopen_an_account() {
+    for action in ["auto", "skip", "link"] {
+        let mut db = Storage::open_in_memory().unwrap();
+        categories::seed_defaults(db.conn()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("review.csv");
+        std::fs::write(
+            &file,
+            format!("{HEADER}Карта;;02.02.2026;-9,50;RUB;Ок;Кафе;;Обед;Да\n"),
+        )
+        .unwrap();
+        let saved = csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+        let input = db
+            .conn()
+            .query_row("SELECT account_id,category_id FROM transactions", [], |r| {
+                Ok(transactions::TxnInput {
+                    kind: "expense".into(),
+                    account_id: r.get(0)?,
+                    category_id: r.get(1)?,
+                    date: "2026-02-01".into(),
+                    amount: 950,
+                    payee: Some("Ручной обед".into()),
+                    note: None,
+                    to_account_id: None,
+                    to_amount: None,
+                })
+            })
+            .unwrap();
+        budget_core::import_log::undo(db.conn(), &saved.import_id).unwrap();
+        let matched = transactions::create(db.conn(), &input).unwrap();
+        if action != "auto" {
+            transactions::create(db.conn(), &input).unwrap();
+        }
+        accounts::set_archived(db.conn(), &input.account_id, true).unwrap();
+        let p = csv_import::preview_with_recovery(
+            db.conn(),
+            &file,
+            None,
+            None,
+            &Default::default(),
+            true,
+        )
+        .unwrap();
+        let mut decisions = csv_import::BankImportDecisions::new();
+        if action == "auto" {
+            assert_eq!((p.linked, p.accounts_to_restore.len()), (1, 0));
+        } else {
+            assert_eq!((p.doubtful, p.accounts_to_restore.len()), (1, 1));
+            assert_eq!(p.accounts_to_restore[0].lines, vec![2]);
+            decisions.insert(
+                2,
+                if action == "link" {
+                    csv_import::BankImportDecision::Link {
+                        transaction_id: matched,
+                    }
+                } else {
+                    csv_import::BankImportDecision::Skip
+                },
+            );
+        }
+        let before = accounts::balance(db.conn(), &input.account_id, None).unwrap();
+        let saved = csv_import::import_reviewed(
+            db.conn_mut(),
+            &file,
+            false,
+            None,
+            None,
+            csv_import::BankReview {
+                restore_archived_accounts: true,
+                expected_plan: p.bank_plan_digest.as_deref(),
+                decisions: &decisions,
+                overrides: &Default::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (saved.added, saved.restored_accounts, archived(db.conn())),
+            (0, 0, 1)
+        );
+        assert_eq!(
+            accounts::balance(db.conn(), &input.account_id, None).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn restores_only_reviewed_statement_accounts_and_broker_in_one_commit() {
+    let mut db = Storage::open_in_memory().unwrap();
+    categories::seed_defaults(db.conn()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("recovery.csv");
+    let operations = "Карта А;;02.02.2026;-2,50;RUB;Ок;Кафе;;Обед;Да\nКарта А;;03.02.2026;-10;RUB;Ок;Переводы;;Пополнение инвестиций;Да\nРезерв;;04.02.2026;11;RUB;Ок;Премия;;Учебная премия;Да\nКарта А;;05.02.2026;0;RUB;Ок;Кафе;;Учебная операция;Да\n";
+    std::fs::write(
+        &file,
+        format!("{HEADER}{operations}Другой счёт;;01.02.2026;1;RUB;Ок;Премия;;Поступление;Да\n"),
+    )
+    .unwrap();
+    let first = csv_import::import(db.conn_mut(), &file, true, None).unwrap();
+    budget_core::import_log::undo(db.conn(), &first.import_id).unwrap();
+    let originals = accounts::list(db.conn(), false).unwrap();
+    for a in &originals {
+        accounts::set_archived(db.conn(), &a.id, true).unwrap();
+    }
+    std::fs::write(&file, format!("{HEADER}{operations}")).unwrap();
+    let default = csv_import::preview(db.conn(), &file, None).unwrap();
+    assert_eq!(
+        (default.valid, default.errors, default.account_issues.len()),
+        (0, 4, 2)
+    );
+    assert!(default
+        .account_issues
+        .iter()
+        .all(|i| i.reason == "archived"));
+    let p =
+        csv_import::preview_with_recovery(db.conn(), &file, None, None, &Default::default(), true)
+            .unwrap();
+    assert_eq!(
+        (
+            p.valid,
+            p.errors,
+            p.accounts_to_restore.len(),
+            p.planned_accounts.len()
+        ),
+        (3, 1, 3, 0)
+    );
+    let broker = p
+        .accounts_to_restore
+        .iter()
+        .find(|a| a.account.name == "Брокерский счёт")
+        .unwrap();
+    assert_eq!(broker.lines, vec![3]);
+    let save = |conn: &mut Connection, plan: Option<&str>, skip_errors| {
+        csv_import::import_reviewed(
+            conn,
+            &file,
+            skip_errors,
+            None,
+            None,
+            csv_import::BankReview {
+                restore_archived_accounts: true,
+                expected_plan: plan,
+                overrides: &Default::default(),
+                decisions: &Default::default(),
+            },
+        )
+    };
+    let state = |c: &Connection| {
+        (
+            archived(c),
+            count(c, "transactions"),
+            count(c, "import_batches"),
+            count(c, "bank_leg_versions"),
+        )
+    };
+    let original = state(db.conn());
+    assert_eq!(original, (4, 0, 1, 0));
+    assert!(save(db.conn_mut(), None, true).is_err());
+    assert!(save(db.conn_mut(), default.bank_plan_digest.as_deref(), true).is_err());
+    assert!(save(db.conn_mut(), p.bank_plan_digest.as_deref(), false).is_err());
+    db.conn().execute_batch("CREATE TRIGGER stop_save BEFORE INSERT ON bank_leg_versions BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+    assert!(save(db.conn_mut(), p.bank_plan_digest.as_deref(), true).is_err());
+    assert_eq!(state(db.conn()), original);
+    assert!(originals
+        .iter()
+        .all(|a| accounts::balance(db.conn(), &a.id, None).unwrap() == 0));
+    db.conn().execute_batch("DROP TRIGGER stop_save").unwrap();
+    let mut journal = budget_core::undo::Journal::default();
+    let saved = journal
+        .record(db.conn_mut(), "Импорт", |conn| {
+            save(conn, p.bank_plan_digest.as_deref(), true)
+        })
+        .unwrap();
+    assert_eq!(
+        (saved.added, saved.restored_accounts, saved.analytics_rows),
+        (3, 3, 3)
+    );
+    assert_eq!(state(db.conn()), (1, 3, 2, 3));
+    for (name, balance) in [
+        ("Карта А", -1250),
+        ("Брокерский счёт", 1000),
+        ("Резерв", 1100),
+        ("Другой счёт", 0),
+    ] {
+        let id = &originals.iter().find(|a| a.name == name).unwrap().id;
+        assert_eq!(accounts::balance(db.conn(), id, None).unwrap(), balance);
+        assert_eq!(
+            accounts::get(db.conn(), id).unwrap().archived,
+            name == "Другой счёт"
+        );
+    }
+    journal.undo(db.conn()).unwrap();
+    assert_eq!(state(db.conn()), original);
+    journal.redo(db.conn()).unwrap();
+    assert_eq!(state(db.conn()), (1, 3, 2, 3));
+    // Архивирование после записи не разрешает дубль и не открывает счёт ради повтора.
+    for a in &originals {
+        accounts::set_archived(db.conn(), &a.id, true).unwrap();
+    }
+    let p =
+        csv_import::preview_with_recovery(db.conn(), &file, None, None, &Default::default(), true)
+            .unwrap();
+    assert_eq!(
+        (p.duplicates, p.errors, p.accounts_to_restore.len()),
+        (3, 1, 0)
+    );
+    let repeat = save(db.conn_mut(), p.bank_plan_digest.as_deref(), true).unwrap();
+    assert_eq!(
+        (
+            repeat.added,
+            repeat.restored_accounts,
+            repeat.analytics_rows
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(state(db.conn()), (4, 3, 2, 3));
+}
+
 #[test]
 fn discovers_three_accounts_and_reimports_confirmed_legs_without_moving_money() {
     let mut db = Storage::open_in_memory().unwrap();

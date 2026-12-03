@@ -1503,6 +1503,14 @@ export interface ImportRow {
 
 export interface ImportPreview {
   plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string; isBroker?: boolean }[];
+  accountsToRestore?: { id: string; name: string; currencyCode: string; lines: number[] }[];
+  accountIssues?: {
+    sourceName: string;
+    currencyCode: string;
+    reason: "archived" | "currencyMismatch" | "ambiguous" | "conflictingHistory" | "unknownCurrency" | "brokerConflict";
+    message: string;
+    accounts: { id: string; name: string; currencyCode: string }[];
+  }[];
   needsFallbackAccount?: boolean;
   analyticsRows?: number;
   fileDigest: string;
@@ -1798,6 +1806,7 @@ export interface ScanResult {
 /** Итог импорта (вручную или из папки). */
 export interface ImportSaved {
   analyticsRows?: number;
+  restoredAccounts?: number;
   importId: string;
   added: number;
   /** Строки, сами связанные с записанными вручную операциями. */
@@ -2311,8 +2320,8 @@ export const api = {
     invoke<void>("export_comparison", { kind, by, periods, path }),
   /** Для автоматического импорта selfAccountId = null. Построчное решение "@own" отмечает свой перевод
    * с одной стороной, "" сохраняет доход/расход, id задаёт второй счёт. Без решения действует правило импорта. */
-  importPreview: (path: string, accountId?: string | null, selfAccountId?: string | null, csvMapping?: CsvMapping | null, transferOverrides?: Record<number, string>) =>
-    invoke<ImportPreview>("import_preview", { path, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, transferOverrides: transferOverrides ?? null }),
+  importPreview: (path: string, accountId?: string | null, selfAccountId?: string | null, csvMapping?: CsvMapping | null, transferOverrides?: Record<number, string>, restoreArchivedAccounts = false) =>
+    invoke<ImportPreview>("import_preview", { path, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, transferOverrides: transferOverrides ?? null, restoreArchivedAccounts }),
   importCsv: async (
     path: string,
     fileDigest: string,
@@ -2322,10 +2331,11 @@ export const api = {
     csvMapping?: CsvImportOptions | null,
     bankDecisions?: Record<number, BankImportDecision>,
     transferOverrides?: Record<number, string>,
+    restoreArchivedAccounts = false,
   ) => {
     // WebDriver-only scheduling hook; the result always comes from the real command.
     if (navigator.webdriver) await window.__ptBeforeImport?.();
-    return invoke<ImportSaved>("import_csv", { path, fileDigest, skipErrors, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, bankDecisions: bankDecisions ?? null, transferOverrides: transferOverrides ?? null });
+    return invoke<ImportSaved>("import_csv", { path, fileDigest, skipErrors, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, bankDecisions: bankDecisions ?? null, transferOverrides: transferOverrides ?? null, restoreArchivedAccounts });
   },
   inspectCsvProfile: (path: string, delimiter?: CsvDelimiter, encoding?: CsvEncoding) =>
     invoke<CsvSample>("inspect_csv_profile", { path, delimiter: delimiter ?? null, encoding: encoding ?? null }),

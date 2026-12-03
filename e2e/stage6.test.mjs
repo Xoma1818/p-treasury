@@ -77,7 +77,8 @@ test("импорт CSV: три строки с ошибкой в дате вид
   await waitText(browser, '[data-testid="import-summary"]', /строк 7, без ошибок 4, с ошибками 3/);
   const bad = await browser.$$('[data-testid="import-row"][data-error="1"]');
   assert.equal(bad.length, 3);
-  assert.equal(await (await browser.$('//*[@role="dialog"]//button[normalize-space()="Загрузить 4"]')).isEnabled(), false, "с ошибками целиком не грузим");
+  await waitText(browser, '[data-testid="statement-save"]', /Загрузить 4.*пропустить 3 с ошибками/i);
+  assert.ok(await browser.$('[data-testid="statement-save"]').isEnabled());
 
   // Исправили даты в файле и проверили снова.
   const fixed = [...good, [ru(daysAgo(30)), "Расход", "Карта", "Коммунальные платежи", "", "", "6230", ""], [ru(daysAgo(29)), "Расход", "Карта", "Такси", "", "", "350", ""], [ru(daysAgo(28)), "Расход", "Карта", "Такси", "", "", "350", ""]];

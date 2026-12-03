@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { click, clickControl, openSection, start, stop, waitText } from "./app.mjs";
+
+const dialog = '//*[@role="dialog"]';
+const byTest = name => `[data-testid="${name}"]`;
+
+test("Архивный счёт возвращается только вместе с подтверждённой выпиской", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "kazna-statement-"));
+  const { browser } = await start(dir, { homeDefaults: true, env: {
+    WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview"),
+    PTREASURY_VAULT_DIR: join(dir, "vault"),
+  } });
+  t.after(() => stop(browser));
+  const field = name => browser.$(byTest(name));
+  const invoke = async (name, input = {}) => {
+    const response = await browser.executeAsync((cmd, args, done) => {
+      window.__TAURI_INTERNALS__.invoke(cmd, args).then(
+        value => done({ value }), error => done({ error: String(error) }),
+      );
+    }, name, input);
+    assert.equal(response.error, undefined, name);
+    return response.value;
+  };
+  await browser.$('[name="baseCurrency"]').waitForDisplayed({ timeout: 15000 });
+  const { today } = await invoke("app_info");
+  const accountName = "Учебная карта";
+  await invoke("finish_onboarding", { setup: {
+    baseCurrency: "RUB", defaultCategories: true,
+    accounts: [{ name: accountName, type: "debit", currencyCode: "RUB", openingBalance: 100000,
+      openingDate: today, creditLimit: null, includeInTotal: true }],
+  } });
+  const accounts = () => invoke("list_accounts", { includeArchived: true });
+  const [{ id: accountId }] = await accounts();
+  await invoke("archive_account", { id: accountId, archived: true });
+  const check = async (archived, balance, count, income, expense) => {
+    const list = await accounts();
+    assert.deepEqual(list.map(a => [a.id, a.archived, a.balance]), [[accountId, archived, balance]]);
+    const ledger = await invoke("list_transactions", { filter: { accountId, limit: 10 } });
+    assert.equal(ledger.total, count);
+    const summary = await invoke("period_summary", { from: today, to: today });
+    assert.deepEqual([summary.income, summary.expense], [income, expense]);
+    return ledger.items.map(row => row.id).sort();
+  };
+  const header = "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Статус;Категория;Описание;Учёт в аналитике";
+  const row = (amount, category, title) => [
+    accountName, today.split("-").reverse().join(".") + " 10:00:00", amount, "RUB", "Ок", category, title, "Да",
+  ].join(";");
+  const statement = join(dir, "Учебная выписка.csv");
+  const mixed = join(dir, "Выписка с ошибкой.csv");
+  const empty = join(dir, "Пустая выписка.csv");
+  await writeFile(statement, [header, row("-125", "Продукты", "Учебная покупка"), row("200", "Доход", "Учебный доход")].join("\n"));
+  await writeFile(mixed, [header, row("-30", "Продукты", "Вторая покупка"), row("0", "Продукты", "Нулевая сумма")].join("\n"));
+  await writeFile(empty, header + "\n");
+  await browser.refresh();
+  await openSection(browser, "Операции");
+  // В WebDriver подставляем только результат системного выбора. Предпросмотр и запись идут через окно.
+  const pick = async path => {
+    if (!(await browser.$('[role="dialog"]').isExisting())) {
+      if (await field("txn-import").isExisting()) await field("txn-import").click();
+      else { await field("head-more").click(); await click(browser, "Загрузить выписку"); }
+    }
+    await browser.execute(p => { window.__ptPick = [p]; }, path);
+    await click(browser, "Выбрать файл", dialog);
+  };
+  const close = () => click(browser, "Закрыть", dialog);
+  await check(true, 100000, 0, 0, 0);
+  await pick(statement);
+  await waitText(browser, byTest("import-restore-plan"), /Учебная карта/);
+  await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 2/);
+  await check(true, 100000, 0, 0, 0);
+  if (process.env.KAZNA_QA_SCREENSHOTS) {
+    await browser.saveScreenshot(join(process.env.KAZNA_QA_SCREENSHOTS, "statement-recovery.png"));
+  }
+  await clickControl(browser, await field("statement-keep-archived"), "Оставить счета закрытыми");
+  await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 0, с ошибками 2/);
+  await waitText(browser, byTest("import-problems"), /архив/i);
+  assert.equal(await field("statement-save").isExisting(), false);
+  await close();
+  await check(true, 100000, 0, 0, 0);
+
+  await pick(statement);
+  await waitText(browser, byTest("import-restore-plan"), /Учебная карта/);
+  await clickControl(browser, await field("statement-save"), "Загрузить выписку");
+  await waitText(browser, byTest("import-done"), /Загружено операций: 2/);
+  const ids = await check(false, 107500, 2, 20000, 12500);
+  await close();
+  await pick(statement);
+  await waitText(browser, byTest("import-summary"), /уже загружено раньше 2/);
+  assert.equal(await field("import-restore-plan").isExisting(), false);
+  if (await field("statement-save").isExisting()) {
+    await clickControl(browser, await field("statement-save"), "Повторная загрузка");
+    await waitText(browser, byTest("import-done"), /Загружено операций: 0/);
+  }
+  assert.deepEqual(await check(false, 107500, 2, 20000, 12500), ids);
+  await close();
+
+  await pick(mixed);
+  await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 1, с ошибками 1/);
+  await waitText(browser, byTest("statement-save"), /Загрузить 1.*пропустить 1 с ошибками/i);
+  await clickControl(browser, await field("statement-save"), "Загрузить одну строку");
+  await waitText(browser, byTest("import-done"), /Загружено операций: 1.*пропущено с ошибками: 1/i);
+  await check(false, 104500, 3, 20000, 15500);
+  await close();
+
+  await writeFile(mixed, [header, row("0", "Продукты", "Исправляемая строка")].join("\n"));
+  await pick(mixed);
+  await waitText(browser, byTest("import-summary"), /строк 1, без ошибок 0, с ошибками 1/);
+  await waitText(browser, byTest("import-problems"), /сумм/i);
+  assert.equal(await field("statement-save").isExisting(), false);
+  await writeFile(mixed, [header, row("-40", "Продукты", "Исправляемая строка")].join("\n"));
+  await clickControl(browser, await field("statement-recover"), "Проверить снова");
+  await waitText(browser, byTest("import-summary"), /строк 1, без ошибок 1/);
+  await close();
+  await check(false, 104500, 3, 20000, 15500);
+
+  await pick(empty);
+  await waitText(browser, `${dialog}//*[@role="alert"]`, /нет.*(строк|операций)/i);
+  assert.equal(await field("statement-save").isExisting(), false);
+  await check(false, 104500, 3, 20000, 15500);
+});
