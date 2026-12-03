@@ -15,6 +15,7 @@ pub struct PlannedAccount {
     pub name: String,
     pub currency_code: String,
     pub opening_date: String,
+    pub is_broker: bool,
 }
 
 #[derive(Default)]
@@ -41,6 +42,37 @@ pub(super) fn source_key(bank: Bank, op: &Op) -> Option<String> {
 /// Пространство имён отличается от UUID обычных счетов.
 fn planned_id(key: &str) -> String {
     format!("statement-{:x}", Sha256::digest(key.as_bytes()))
+}
+
+fn broker_name(name: &str, currency: &str) -> bool {
+    let normal = name.trim().to_lowercase().replace('ё', "е");
+    normal == "инвесткопилка"
+        || normal == "брокерский счет"
+        || normal == format!("брокерский счет ({})", currency.to_lowercase())
+}
+
+fn default_broker_name(currency: &str) -> String {
+    if currency == "RUB" {
+        "Брокерский счёт".into()
+    } else {
+        format!("Брокерский счёт ({currency})")
+    }
+}
+
+fn unavailable_broker(conn: &Connection, id: &str, currency: &str) -> Result<bool> {
+    let mut query = conn.prepare_cached(
+        "SELECT name, id=?1 OR (type='investment' AND coalesce(invest_kind,'broker')='broker')
+         FROM accounts WHERE id=?1 OR (currency_code=?2 AND archived_at IS NOT NULL)",
+    )?;
+    for row in query.query_map(params![id, currency], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+    })? {
+        let (name, broker) = row?;
+        if broker || broker_name(&name, currency) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// До появления именованных привязок одна и та же выписка могла быть записана
@@ -147,7 +179,10 @@ pub(super) fn discover(
             .optional()?;
         let named: Vec<_> = accounts
             .iter()
-            .filter(|a| a.lower == lower && a.currency == currency)
+            .filter(|a| {
+                a.currency == currency
+                    && (a.lower == lower || (broker_name(name, currency) && a.broker))
+            })
             .collect();
         let Some(unit) = currencies::get(conn, currency)
             .map(Some)
@@ -219,22 +254,91 @@ pub(super) fn discover(
         else {
             continue;
         };
+        let is_broker = broker_name(name, currency);
+        let name = if is_broker {
+            default_broker_name(currency)
+        } else {
+            name.to_owned()
+        };
+        let id = if is_broker {
+            planned_id(&format!("tbank:account:{currency}:{}", name.to_lowercase()))
+        } else {
+            id
+        };
+        if is_broker
+            && (unavailable_broker(conn, &id, currency)?
+                || accounts
+                    .iter()
+                    .any(|a| a.currency == currency && broker_name(&a.name, currency)))
+        {
+            out.errors.insert(key, format!("проверьте тип и архив существующего брокерского счёта в {currency} перед загрузкой «{name}»"));
+            continue;
+        }
         accounts.push(Account {
             id: id.clone(),
-            name: name.into(),
-            lower,
+            name: name.clone(),
+            lower: name.to_lowercase(),
             currency: currency.into(),
             minor: unit.minor_units,
+            investment: is_broker,
+            broker: is_broker,
         });
         out.targets.insert(key, id.clone());
         out.planned.push(PlannedAccount {
             id,
-            name: name.into(),
+            name,
             currency_code: currency.into(),
             opening_date: first.clone(),
+            is_broker,
         });
     }
     Ok(out)
+}
+
+/// В предпросмотр добавляем счёт только как возможное назначение: после
+/// сопоставления сохранятся лишь счета, реально используемые новыми операциями.
+pub(super) fn plan_brokers(
+    conn: &Connection,
+    dates: BTreeMap<String, &str>,
+    accounts: &mut Vec<Account>,
+    out: &mut Discovery,
+) -> Result<()> {
+    for (currency, first) in dates {
+        if accounts
+            .iter()
+            .any(|a| a.currency == currency && (a.broker || broker_name(&a.name, &currency)))
+        {
+            continue;
+        }
+        let name = default_broker_name(&currency);
+        let id = planned_id(&format!("tbank:account:{currency}:{}", name.to_lowercase()));
+        if unavailable_broker(conn, &id, &currency)? {
+            continue;
+        }
+        let Some(unit) = currencies::list(conn)?
+            .into_iter()
+            .find(|unit| unit.code == currency)
+        else {
+            continue;
+        };
+        accounts.push(Account {
+            id: id.clone(),
+            lower: name.to_lowercase(),
+            name: name.clone(),
+            currency: currency.clone(),
+            minor: unit.minor_units,
+            broker: true,
+            investment: true,
+        });
+        out.planned.push(PlannedAccount {
+            id,
+            name,
+            currency_code: currency,
+            opening_date: first.into(),
+            is_broker: true,
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn create_accounts(conn: &Connection, planned: &[PlannedAccount]) -> Result<()> {
@@ -244,13 +348,18 @@ pub(crate) fn create_accounts(conn: &Connection, planned: &[PlannedAccount]) -> 
             &account.id,
             &AccountInput {
                 name: account.name.clone(),
-                kind: "debit".into(),
+                kind: if account.is_broker {
+                    "investment"
+                } else {
+                    "debit"
+                }
+                .into(),
                 currency_code: account.currency_code.clone(),
                 opening_date: account.opening_date.clone(),
                 opening_balance: 0,
                 credit_limit: None,
                 include_in_total: true,
-                invest_kind: None,
+                invest_kind: account.is_broker.then(|| "broker".into()),
             },
         )?;
     }

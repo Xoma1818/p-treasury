@@ -51,7 +51,7 @@ function BankRowNote({ items, view }: { items: Txn[]; view: JournalFilter }) {
     : "Вне итога · нет банковской строки в выборке"}</div>;
 }
 
-const canSetSpendingRule = (t: Txn) => t.refund ? !t.refundOf : t.type === "expense";
+const canSetSpendingRule = (t: Txn) => t.refund ? !t.refundOf : t.type === "expense" && !t.unpairedOwnTransfer;
 const ruleName = (t: Txn) => t.splitId ? "Учёт чека" : t.refund ? "Учёт возврата" : "Учёт траты";
 
 /** Запрашиваем связь только для открытого меню, а не для всех строк журнала. */
@@ -102,14 +102,33 @@ export function TxnTable({
   const contextRow = useRef<HTMLTableRowElement | null>(null);
   const catMap = useCategoryMap();
   const remove = useAction((t: Txn) => (t.splitId ? api.deleteReceipt(t.splitId) : api.deleteTransaction(t.id)));
+  const setOwnTransfer = useAction(api.setUnpairedOwnTransfer, undefined, { singleSubmit: true });
+  const ownTransferRow = useRef<string | null>(null);
   // Г2: правая кнопка — все действия с операцией в одном меню.
   const menuFor = (t: Txn, row: HTMLTableRowElement, wholeReceipt: boolean): CtxItem[] => {
     const items: CtxItem[] = [{ text: "Открыть", onClick: () => open({ mode: "edit", txn: t, wholeReceipt }) }];
+    if ((t.type === "expense" || t.type === "income") && !t.debtId && !t.refund && !t.splitId && !t.spreadMonths && !setOwnTransfer.busy) {
+      items.push({
+        text: t.unpairedOwnTransfer ? (t.type === "income" ? "Считать доходом" : "Считать расходом") : "Отметить как свой перевод",
+        onClick: () => {
+          ownTransferRow.current = t.id;
+          const container = row.closest(".card") ?? row.closest("table");
+          row.focus();
+          void setOwnTransfer.runAsync(t.id, !t.unpairedOwnTransfer).then(() => {
+            if (row.isConnected || document.activeElement !== document.body) return;
+            // Строка может перейти в другую группу или выпасть из текущего фильтра.
+            const next = container?.querySelector<HTMLElement>(`[data-txn-id="${CSS.escape(t.id)}"]`)
+              ?? container?.querySelector<HTMLElement>('[data-testid="txn-row"], [data-txn-focus]');
+            next?.focus();
+          }).catch(() => {});
+        },
+      });
+    }
     if (canSetSpendingRule(t)) items.push({
       text: ruleName(t) + "…",
       onClick: () => setSpendingRule(t),
     });
-    if (t.type !== "adjustment" && !t.refund && !t.splitId)
+    if (t.type !== "adjustment" && !t.refund && !t.splitId && !t.unpairedOwnTransfer)
       items.push({
         text: "Повторить сегодня",
         onClick: () =>
@@ -123,7 +142,7 @@ export function TxnTable({
       text: <RepeatMenuLabel id={t.id} />,
       onClick: () => { repeatRow.current = row; setRepeatSource(t); },
     });
-    if (t.type === "expense" && !t.debtId && !t.spreadMonths && !t.refund) items.push({ text: "Вернуть…", onClick: () => open({ mode: "refund", purchase: t, choosePart: wholeReceipt }) });
+    if (t.type === "expense" && !t.debtId && !t.spreadMonths && !t.refund && !t.unpairedOwnTransfer) items.push({ text: "Вернуть…", onClick: () => open({ mode: "refund", purchase: t, choosePart: wholeReceipt }) });
     if (t.payee) items.push({ text: `Все с «${t.payee}»`, onClick: () => showTransactions({ payee: t.payee! }) });
     if (t.type !== "adjustment") items.push({ text: "Найти похожие…", onClick: () => setSimilar(t) });
     // Платёж по долгу удаляется в карточке долга (ядро здесь откажет): вместо «Удалить» — «Открыть долг».
@@ -170,6 +189,7 @@ export function TxnTable({
       : t.type === "transfer" ? (analytics?.accountId ? "Настройка действует на выбранный счёт." : "Настройка действует на обе стороны перевода.") : "";
     const refundDate = bankView && t.bankLegs?.find(leg => leg.refundPurchaseDate)?.refundPurchaseDate;
     const ruleHint = refundDate ? `При включении возврат уменьшает траты за ${formatDate(refundDate)}, если покупка учтена.`
+      : !bankView && t.unpairedOwnTransfer ? "В режиме «Без переводов» свои переводы исключены из итогов."
       : !bankView && (t.type === "adjustment" || (t.type === "transfer" && t.debtId)) ? "В обычном учёте Kazna это движение остатка."
       : "Даты и остатки на счетах сохраняются.";
     const main = (
@@ -205,6 +225,7 @@ export function TxnTable({
         tabIndex={movable || compact === "overview" ? 0 : -1}
         className={["clickable", movable && "draggable", selected && "selected", r.kind === "receipt" && "receipt"].filter(Boolean).join(" ")}
         data-testid="txn-row"
+        data-txn-id={t.id}
         data-receipt={r.kind === "receipt" ? r.parts.length : undefined}
         aria-selected={selection ? selected : undefined}
         {...(movable ? calendarTxn.source({ id: t.id, date: t.date }) : {})}
@@ -244,7 +265,7 @@ export function TxnTable({
                       </>
                     ) : (
                       <>
-                        {(t.type === "expense" || t.type === "income") && <LookMark look={lookOf(t.categoryId, catMap)} size={20} />}
+                        {!t.unpairedOwnTransfer && (t.type === "expense" || t.type === "income") && <LookMark look={lookOf(t.categoryId, catMap)} size={20} />}
                         {overviewPayee || describe(t)}
                       </>
                     )}
@@ -253,7 +274,7 @@ export function TxnTable({
                         onClick={(e) => { e.stopPropagation(); setSpendingRule(t); }}>
                         {excluded ? spendingLabel : <ListMinus size={15} aria-hidden="true" />}
                       </button>
-                    ) : !bankView && excluded && t.type !== "transfer" && <span className="tag-chip">{spendingLabel}</span>}
+                    ) : !bankView && excluded && t.type !== "transfer" && !t.unpairedOwnTransfer && <span className="tag-chip">{spendingLabel}</span>}
                     {t.refund && (
                       <span className="event-tag" title={bankView ? "Возврат покупки" : excluded ? "Вне расходов" : t.countDate ? "Учтён в месяце покупки" : "Учтён в месяце возврата"} data-testid="txn-refund-tag">
                         возврат
@@ -279,6 +300,7 @@ export function TxnTable({
                   {!compact && r.kind === "txn" && subLine(t, cols) && <div className="sub">{subLine(t, cols)}</div>}
                   {!compact && r.kind === "receipt" && <div className="sub">{r.parts.map((p) => p.categoryName).join(", ")}</div>}
                   {bankView && <BankRowNote items={parts} view={bankView} />}
+                  {ownTransferRow.current === t.id && <ErrorText error={setOwnTransfer.error} />}
                   {analytics && inclusion?.hasOverride && (
                     <button type="button" className="link txn-rule-reset" data-testid="txn-analytics-reset"
                       aria-label="Вернуть исходные правила учёта операции" aria-disabled={analytics.busy}
@@ -297,7 +319,9 @@ export function TxnTable({
             case "note":
               return <td key={c} className="sub" data-col="note">{t.note}</td>;
             case "account":
-              return <td key={c} className="sub">{t.type === "transfer" ? `${t.accountName} → ${t.toAccountName}` : t.accountName}</td>;
+              return <td key={c} className="sub">{t.type === "transfer" ? `${t.accountName} → ${t.toAccountName}` : t.accountName}
+                {t.unpairedOwnTransfer && <div className="hint">{t.type === "income" ? "Зачисление" : "Списание"} · второй счёт не указан</div>}
+              </td>;
             case "amount":
               return (
                 <td key={c} className="num">
@@ -361,6 +385,7 @@ export function TxnTable({
     <>
       {/* Отказ удаления из меню правой кнопки виден, а не теряется молча. */}
       <ErrorText error={remove.error} />
+      {!cols.includes("what") && <ErrorText error={setOwnTransfer.error} />}
       {spendingRule && <SpendingRuleDialog target={{ txn: spendingRule }} categories={catMap} onClose={() => setSpendingRule(null)} />}
       {similar && <FindSimilar txn={similar} onClose={() => setSimilar(null)} />}
       {repeatSource && <RepeatPlanDialog source={repeatSource} onClose={() => {
@@ -429,6 +454,7 @@ function subLine(t: Txn, cols: Col[]): string {
 }
 
 function describe(t: Txn): string {
+  if (t.unpairedOwnTransfer) return "Свой перевод";
   switch (t.type) {
     case "transfer":
       return "Перевод";

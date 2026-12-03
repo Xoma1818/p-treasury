@@ -518,6 +518,9 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
               </>
             ) : (
               <>
+                {editing?.unpairedOwnTransfer && type === editing.type && <p className="hint" data-testid="txn-own-transfer-note">
+                  Свой перевод · {type === "income" ? "зачисление" : "списание"}. Чтобы указать второй счёт, выберите вкладку «Перевод».
+                </p>}
                 <Field label="Получатель">
                   {(id) => (
                     <>
@@ -676,7 +679,7 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
             {(showMore || pinTags) && !split && tagsField}
             {showMore ? (
               <>
-              {type === "expense" && !receiptParts && !split && (!editing || !editing.debtId) && (
+              {type === "expense" && !receiptParts && !split && !editing?.debtId && !editing?.unpairedOwnTransfer && (
                 <div className="spread" data-testid="spread">
                   <label className="check">
                     <input type="checkbox" name="spreadOn" checked={spread !== null} onChange={(e) => setSpread(e.target.checked ? "12" : null)} />
@@ -804,7 +807,7 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
               Открыть долг
             </button>
           )}
-          {editing && editing.type === "expense" && !editing.debtId && !editing.spreadMonths && (
+          {editing && editing.type === "expense" && !editing.debtId && !editing.spreadMonths && !editing.unpairedOwnTransfer && (
             <button type="button" className="btn" data-testid="txn-refund" disabled={write.busy} onClick={() => openTxnForm({ mode: "refund", purchase: editing, choosePart: state.mode === "edit" && state.wholeReceipt })} title="Деньги за покупку вернулись">
               Вернуть…
             </button>

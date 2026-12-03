@@ -473,6 +473,7 @@ fn parse(
             linked_to: None,
             maybe: 0,
             to_transfer: false,
+            unpaired_own_transfer: false,
             transfer_group: None,
         };
         let fields = if record.len() != headers.len() {

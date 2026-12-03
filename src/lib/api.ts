@@ -182,6 +182,8 @@ export interface BankLeg {
 
 export interface Txn {
   bankLegs?: BankLeg[];
+  /** Известно движение лишь по одному из своих счетов. Направление задаёт type. */
+  unpairedOwnTransfer?: boolean;
   inclusionOverride: boolean | null;
   toInclusionOverride: boolean | null;
   effectiveIncluded: boolean;
@@ -1495,11 +1497,12 @@ export interface ImportRow {
   maybe: number;
   /** Уже загружена расходом или доходом, а это перевод своих денег: станет переводом. */
   toTransfer: boolean;
-  transferGroup?: "own" | "savings" | "broker" | "other";
+  transferGroup?: "own" | "externalOwn" | "savings" | "broker" | "other";
+  unpairedOwnTransfer?: boolean;
 }
 
 export interface ImportPreview {
-  plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string }[];
+  plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string; isBroker?: boolean }[];
   needsFallbackAccount?: boolean;
   analyticsRows?: number;
   fileDigest: string;
@@ -2141,6 +2144,7 @@ export const api = {
   splitExpense: (input: SplitInput, reminder?: ReminderPaymentCreation) =>
     invoke<{ expenseId: string | null; debtIds: string[] }>("split_expense", { input, reminder: reminder ?? null }),
   updateTransaction: (id: string, input: TxnInput) => invoke<void>("update_transaction", { id, input }),
+  setUnpairedOwnTransfer: (id: string, own: boolean) => invoke<void>("set_unpaired_own_transfer", { id, own }),
   deleteTransaction: (id: string) => invoke<void>("delete_transaction", { id }),
   payeeHints: (kind: TxnType, query: string) => invoke<PayeeHint[]>("payee_hints", { kind, query }),
   transactionDefaults: (kind: TxnType) => invoke<Defaults>("transaction_defaults", { kind }),
@@ -2305,7 +2309,8 @@ export const api = {
     invoke<void>("export_report", { report, from, to, path, filter: filter ?? null }),
   exportComparison: (kind: CategoryKind, by: CompareBy, periods: ComparePeriods, path: string) =>
     invoke<void>("export_comparison", { kind, by, periods, path }),
-  /** `selfAccountId`: второй счёт для переводов «Между своими счетами»; null — запомненный, "" — не переводить. */
+  /** Для автоматического импорта selfAccountId = null. Построчное решение "@own" отмечает свой перевод
+   * с одной стороной, "" сохраняет доход/расход, id задаёт второй счёт. Без решения действует правило импорта. */
   importPreview: (path: string, accountId?: string | null, selfAccountId?: string | null, csvMapping?: CsvMapping | null, transferOverrides?: Record<number, string>) =>
     invoke<ImportPreview>("import_preview", { path, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, transferOverrides: transferOverrides ?? null }),
   importCsv: async (

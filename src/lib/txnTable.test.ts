@@ -67,10 +67,15 @@ describe("Г8: таблица операций", () => {
       t("refund", { type: "income", refund: true, amount: 40 }),
       t("excluded-refund", { type: "income", refund: true, amount: 35, effectiveIncluded: false }),
       t("transfer", { type: "transfer", amount: 100000 }),
+      t("own-in", { type: "income", unpairedOwnTransfer: true, amount: 45000 }),
+      t("own-out", { unpairedOwnTransfer: true, amount: 16000 }),
     ];
     const [group] = groupRows(rows, "day");
-    expect(group.rows).toHaveLength(5);
+    expect(group.rows).toHaveLength(7);
     expect(group.total).toEqual({ amount: -210, currencyCode: "RUB", symbol: "₽", minorUnits: 2 });
     expect(groupRows([rows[0]], "day")[0].total).toBeNull();
+    const transfers = groupRows(rows, "category").find(g => g.key === "transfer");
+    expect(transfers?.rows.map(r => r.key)).toEqual(["transfer", "own-in", "own-out"]);
+    expect(transfers?.total).toBeNull();
   });
 });

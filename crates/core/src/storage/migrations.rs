@@ -201,6 +201,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "operation_inclusion",
         sql: include_str!("../../migrations/0037_operation_inclusion.sql"),
     },
+    Migration {
+        version: 38,
+        name: "unpaired_own_transfer",
+        sql: include_str!("../../migrations/0038_unpaired_own_transfer.sql"),
+    },
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

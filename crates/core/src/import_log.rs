@@ -89,6 +89,7 @@ fn candidates(
     conn: &Connection,
     t: &TxnInput,
     reserved: Option<&HashSet<String>>,
+    unpaired_own: bool,
 ) -> Result<Vec<Candidate>> {
     // Точная дата полного перевода уже проверена в transfer_repeat. Близкая
     // дата требует решения; сравниваем оба счёта и суммы по обеим сторонам.
@@ -128,10 +129,20 @@ fn candidates(
         "SELECT t.id FROM transactions t
          WHERE t.account_id = ?1 AND t.type = ?2 AND t.amount = ?5 AND t.split_id IS NULL
            AND {near} AND {free}
+           AND (?6 OR NOT t.unpaired_own_transfer)
+           AND (NOT ?6 OR (NOT t.refund AND t.debt_id IS NULL AND t.spread_months IS NULL
+                AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of=t.id)))
          ORDER BY abs(julianday(t.date) - julianday(?3)), t.created_at, t.id"
     ))?;
     for id in stmt.query_map(
-        params![t.account_id, t.kind, t.date, SAME_DAYS, t.amount],
+        params![
+            t.account_id,
+            t.kind,
+            t.date,
+            SAME_DAYS,
+            t.amount,
+            unpaired_own
+        ],
         |r| r.get::<_, String>(0),
     )? {
         out.push(Candidate {
@@ -141,7 +152,7 @@ fn candidates(
         });
     }
     // Разбитый чек: сумма частей равна сумме строки.
-    if t.kind == "expense" {
+    if t.kind == "expense" && !unpaired_own {
         let mut stmt = conn.prepare(&format!(
             "SELECT min(t.id), t.split_id FROM transactions t
              WHERE t.account_id = ?1 AND t.type = ?2 AND t.split_id IS NOT NULL
@@ -272,13 +283,22 @@ fn plan(
     bank: bool,
     inputs: &[TxnInput],
     reserved: &ReservedSources,
+    unpaired_own: &[bool],
 ) -> Result<Vec<(Vec<Candidate>, bool)>> {
     if !bank {
         return Ok(vec![(Vec::new(), false); inputs.len()]);
     }
     let found: Vec<Vec<Candidate>> = inputs
         .iter()
-        .map(|t| candidates(conn, t, reserved.get(&t.account_id)))
+        .enumerate()
+        .map(|(i, t)| {
+            candidates(
+                conn,
+                t,
+                reserved.get(&t.account_id),
+                unpaired_own.get(i) == Some(&true),
+            )
+        })
         .collect::<Result<_>>()?;
     let mut claims = HashMap::new();
     for (input, list) in inputs.iter().zip(&found) {
@@ -294,8 +314,10 @@ fn plan(
     let sure: Vec<bool> = found
         .iter()
         .zip(inputs)
-        .map(|(list, input)| {
+        .enumerate()
+        .map(|(i, (list, input))| {
             input.kind != "transfer"
+                && unpaired_own.get(i) != Some(&true)
                 && list.len() == 1
                 && !list[0].transfer
                 && claims[&candidate_key(input, &list[0])] == 1
@@ -319,8 +341,9 @@ pub(crate) fn marks(
     bank: bool,
     inputs: &[TxnInput],
     reserved: &ReservedSources,
+    unpaired_own: &[bool],
 ) -> Result<Vec<Mark>> {
-    plan(conn, bank, inputs, reserved)?
+    plan(conn, bank, inputs, reserved, unpaired_own)?
         .into_iter()
         .map(|(list, sure)| {
             Ok(match (list.first(), sure) {
@@ -389,6 +412,7 @@ pub fn save_with_raw(
             raws,
             transfer_sides: &[],
             exclusions: &[],
+            unpaired_own: &[],
             purchase_keys: &[],
             skipped,
             reserved: &ReservedSources::new(),
@@ -400,6 +424,7 @@ pub fn save_with_raw(
 pub(crate) struct ImportEntries<'a> {
     pub(crate) inputs: &'a [TxnInput],
     pub(crate) transfer_sides: &'a [Vec<BankSide>],
+    pub(crate) unpaired_own: &'a [bool],
     pub(crate) raws: &'a [Option<String>],
     pub(crate) exclusions: &'a [Option<ImportedExclusion>],
     pub(crate) purchase_keys: &'a [Option<String>],
@@ -413,6 +438,26 @@ pub(crate) struct BankSide {
     pub(crate) account_id: String,
     pub(crate) kind: &'static str,
     pub(crate) payee: String,
+}
+
+pub(crate) fn save_transfer_sides(
+    conn: &Connection,
+    import_id: &str,
+    id: &str,
+    date: &str,
+    amount: i64,
+    sides: &[BankSide],
+) -> Result<()> {
+    for side in sides {
+        conn.execute(
+            "INSERT INTO import_links
+                (transaction_id, account_id, import_id, kind, bank_date, bank_amount, bank_payee, auto)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+             ON CONFLICT(transaction_id,account_id) DO NOTHING",
+            params![id, side.account_id, import_id, side.kind, date, amount, side.payee],
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) struct BankReview<'a> {
@@ -494,13 +539,14 @@ pub(crate) fn save_entries(
         inputs,
         raws,
         transfer_sides,
+        unpaired_own,
         exclusions,
         purchase_keys,
         skipped,
         reserved,
         review,
     } = entries;
-    let found = plan(conn, bank.is_some(), inputs, reserved)?;
+    let found = plan(conn, bank.is_some(), inputs, reserved, unpaired_own)?;
     let decisions = write_decisions(inputs, &found, review.as_ref())?;
     let skipped = skipped
         + decisions
@@ -531,6 +577,10 @@ pub(crate) fn save_entries(
         let raw = source_payee.or(t.payee.as_deref());
         match decision {
             WriteDecision::Link(candidate, automatic) => {
+                if unpaired_own.get(i) == Some(&true) && !candidate.transfer {
+                    remember_convert(conn, &import_id, &candidate.id, "update", None)?;
+                    transactions::set_unpaired_own_transfer(conn, &candidate.id, true)?;
+                }
                 link(conn, candidate, t, source_payee, &import_id, automatic)?;
                 if let Some(review) = &review {
                     out.statement_ids
@@ -560,6 +610,9 @@ pub(crate) fn save_entries(
             None => "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
         };
         conn.execute(assign_batch, params![id, import_id])?;
+        if unpaired_own.get(i) == Some(&true) {
+            transactions::set_unpaired_own_transfer(conn, &id, true)?;
+        }
         // Ключ строки банка: повтор узнаётся и после правки записи (B3).
         conn.execute(
             "INSERT OR REPLACE INTO import_keys
@@ -568,13 +621,8 @@ pub(crate) fn save_entries(
             params![id, t.account_id, t.kind, t.date, t.amount, raw],
         )?;
         out.added += 1;
-        for side in transfer_sides.get(i).into_iter().flatten() {
-            conn.execute(
-                "INSERT INTO import_links
-                   (transaction_id, account_id, import_id, kind, bank_date, bank_amount, bank_payee, auto)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
-                params![id, side.account_id, import_id, side.kind, t.date, t.amount, side.payee],
-            )?;
+        if let Some(sides) = transfer_sides.get(i) {
+            save_transfer_sides(conn, &import_id, &id, &t.date, t.amount, sides)?;
         }
         if let Some(Some(key)) = purchase_keys.get(i) {
             conn.execute(
@@ -1165,8 +1213,8 @@ fn restore_exprs(conn: &Connection) -> Result<(Vec<String>, Vec<String>)> {
         .iter()
         .map(|c| {
             let v = format!("json_extract(row_json, '$.\"{c}\"')");
-            // Снимки до схемы 33 не содержат нового обязательного поля.
-            if c == "spending_excluded" {
+            // Снимки до схем 33 и 38 не содержат этих обязательных флагов.
+            if c == "spending_excluded" || c == "unpaired_own_transfer" {
                 return format!("coalesce({v}, 0)");
             }
             match fks.iter().find(|(from, _, _)| from == c) {
@@ -1572,6 +1620,7 @@ mod tests {
                     raws: &[],
                     transfer_sides: &[],
                     exclusions: &[],
+                    unpaired_own: &[],
                     purchase_keys: &[],
                     skipped: 0,
                     reserved: &ReservedSources::new(),
@@ -1650,6 +1699,7 @@ mod tests {
                 raws: &[],
                 transfer_sides: &[],
                 exclusions: &[],
+                unpaired_own: &[],
                 purchase_keys: &[],
                 skipped: 0,
                 reserved: &ReservedSources::new(),
@@ -1756,6 +1806,7 @@ mod tests {
                 exclusions: &[],
                 purchase_keys: &[],
                 transfer_sides: &[],
+                unpaired_own: &[],
                 skipped: 0,
                 reserved: &ReservedSources::new(),
                 review: Some(BankReview {
@@ -1854,6 +1905,7 @@ mod tests {
             true,
             std::slice::from_ref(&bank),
             &ReservedSources::new(),
+            &[],
         )
         .unwrap();
         assert!(matches!(preview.as_slice(), [Mark::Link(label, record)]

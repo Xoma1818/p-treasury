@@ -692,6 +692,15 @@ pub fn set_bank_operation_included(
 }
 
 #[tauri::command(async)]
+pub fn set_unpaired_own_transfer(state: State<AppState>, id: String, own: bool) -> CmdResult<()> {
+    with_undo(
+        &state,
+        "Изменение вида перевода",
+        |c| transactions::set_unpaired_own_transfer(c, &id, own),
+    )
+}
+
+#[tauri::command(async)]
 pub fn set_transaction_spending_excluded(
     state: State<AppState>,
     id: String,

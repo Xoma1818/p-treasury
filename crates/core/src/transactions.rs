@@ -72,6 +72,7 @@ pub struct Txn {
     pub effective_included: bool,
     pub inclusion_override: Option<bool>,
     pub to_inclusion_override: Option<bool>,
+    pub unpaired_own_transfer: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counted_share: Option<CountedShare>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +202,7 @@ pub fn create(conn: &Connection, input: &TxnInput) -> Result<String> {
 }
 
 struct Existing {
+    unpaired_own_transfer: bool,
     kind: String,
     account_id: String,
     to_account_id: Option<String>,
@@ -210,7 +212,8 @@ struct Existing {
 
 fn existing(conn: &Connection, id: &str) -> Result<Existing> {
     conn.query_row(
-        "SELECT type, account_id, to_account_id, debt_id, split_id FROM transactions WHERE id = ?1",
+        "SELECT type, account_id, to_account_id, debt_id, split_id, unpaired_own_transfer
+         FROM transactions WHERE id = ?1",
         [id],
         |r| {
             Ok(Existing {
@@ -219,6 +222,7 @@ fn existing(conn: &Connection, id: &str) -> Result<Existing> {
                 to_account_id: r.get(2)?,
                 debt_id: r.get(3)?,
                 split_id: r.get(4)?,
+                unpaired_own_transfer: r.get(5)?,
             })
         },
     )
@@ -228,6 +232,24 @@ fn existing(conn: &Connection, id: &str) -> Result<Existing> {
 
 pub fn update(conn: &Connection, id: &str, input: &TxnInput) -> Result<()> {
     update_fields(conn, id, input, None)
+}
+
+/// Личная отметка для известной стороны своего перевода. Сумма и счёт сохраняются.
+pub fn set_unpaired_own_transfer(conn: &Connection, id: &str, own: bool) -> Result<()> {
+    existing(conn, id)?;
+    let changed = conn.execute(
+        "UPDATE transactions SET unpaired_own_transfer = ?2, updated_at = ?3
+         WHERE id = ?1 AND type IN ('income','expense') AND debt_id IS NULL AND refund = 0
+           AND split_id IS NULL AND spread_months IS NULL
+           AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of = ?1)",
+        params![id, own, time::now_utc()],
+    )?;
+    if changed == 0 {
+        return invalid(
+            "отметка доступна для обычного дохода или расхода без долга, возврата и распределения",
+        );
+    }
+    Ok(())
 }
 
 /// Явное правило расхода. Чек редактируется целиком, поэтому все его части
@@ -317,6 +339,7 @@ fn update_fields(
         "UPDATE transactions SET type = ?2, date = ?3, account_id = ?4, amount = ?5, category_id = ?6,
                 to_account_id = ?7, to_amount = ?8, payee = ?9, note = ?10, updated_at = ?11,
                 spread_months = CASE WHEN ?2 = 'expense' THEN spread_months END,
+                unpaired_own_transfer = CASE WHEN ?2 = type THEN unpaired_own_transfer ELSE 0 END,
                 event_id = CASE WHEN ?12 THEN ?13 ELSE event_id END
          WHERE id = ?1",
         params![
@@ -413,7 +436,7 @@ pub fn delete(conn: &Connection, id: &str) -> Result<()> {
 pub fn set_spread(conn: &Connection, id: &str, months: Option<i64>) -> Result<()> {
     let old = existing(conn, id)?;
     if let Some(n) = months {
-        if old.kind != "expense" {
+        if old.kind != "expense" || old.unpaired_own_transfer {
             return invalid("учитывать по месяцам можно только расход");
         }
         if !(2..=24).contains(&n) {
@@ -561,7 +584,7 @@ const SELECT: &str =
         t.id IN (SELECT id FROM spending_excluded_transactions),
         CASE WHEN t.type = 'transfer' THEN coalesce(o.included, 1)
              ELSE t.id NOT IN (SELECT id FROM analytics_excluded_transactions) END,
-        o.included, dest_rule.included
+        o.included, dest_rule.included, t.unpaired_own_transfer
  FROM transactions t
  JOIN accounts a ON a.id = t.account_id
  JOIN currencies ca ON ca.code = a.currency_code
@@ -612,6 +635,7 @@ fn map(r: &rusqlite::Row) -> rusqlite::Result<Txn> {
         effective_included: r.get(29)?,
         inclusion_override: r.get(30)?,
         to_inclusion_override: r.get(31)?,
+        unpaired_own_transfer: r.get(32)?,
         counted_share: None,
         bank_legs: None,
     })
@@ -644,11 +668,14 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
     }
     let (ty, dt) = if counted {
         (
-            "(CASE WHEN t.refund = 1 THEN 'expense' ELSE t.type END)",
+            "(CASE WHEN t.unpaired_own_transfer = 1 THEN 'transfer' WHEN t.refund = 1 THEN 'expense' ELSE t.type END)",
             "(CASE WHEN t.refund = 1 THEN COALESCE(t.count_date, t.date) ELSE t.date END)",
         )
     } else {
-        ("t.type", "t.date")
+        (
+            "(CASE WHEN t.unpaired_own_transfer = 1 THEN 'transfer' ELSE t.type END)",
+            "t.date",
+        )
     };
     let date_bounds: Vec<_> = [(">=", &f.date_from), ("<=", &f.date_to)]
         .into_iter()
@@ -1092,7 +1119,7 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
     // набор исключений строится один раз для всего запроса.
     let selection = serde_json::to_string(ids).expect("массив строк");
     let mut stmt = conn.prepare(
-        "SELECT CASE WHEN t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
+        "SELECT CASE WHEN t.unpaired_own_transfer = 1 OR t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
                      WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
                 CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
          FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -1130,11 +1157,12 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
                  JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
                  LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}
              )
-             SELECT p.type, p.date, p.amount, a.currency_code, (SELECT count(*) FROM matched)
+             SELECT p.type, p.date, p.amount, a.currency_code, 0
              FROM txn_by_month p JOIN accounts a ON a.id = p.account_id
              WHERE p.id IN (SELECT id FROM matched)
                AND (?{from} IS NULL OR p.date >= ?{from})
-               AND (?{to} IS NULL OR p.date <= ?{to})"
+               AND (?{to} IS NULL OR p.date <= ?{to})
+             UNION ALL SELECT 'excluded', '', 0, '', count(*) FROM matched"
         ))?;
         let mut count = 0;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
@@ -1146,7 +1174,7 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
         return Ok(out);
     }
     let mut stmt = conn.prepare(&format!(
-        "SELECT CASE WHEN t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
+        "SELECT CASE WHEN t.unpaired_own_transfer = 1 OR t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
                      WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
                     CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
              FROM transactions t
@@ -1174,21 +1202,22 @@ pub fn sum_filter_with_transfers(
     args.push(f.account_id.clone().map_or(Value::Null, Value::Text));
     let mut stmt = conn.prepare(&format!(
         "WITH moves AS (
-             SELECT t.id, t.date, t.account_id, t.to_account_id, t.amount, t.to_amount,
+             SELECT t.id, t.type, t.date, t.account_id, t.to_account_id, t.amount, t.to_amount,
                     a.currency_code AS src_currency, dest.currency_code AS dest_currency
              FROM transactions t
              JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
-             JOIN accounts dest ON dest.id = t.to_account_id
+             LEFT JOIN accounts dest ON dest.id = t.to_account_id
              LEFT JOIN categories c ON c.id = t.category_id
-             WHERE t.type = 'transfer' AND t.debt_id IS NULL
-               AND a.type <> 'debt' AND dest.type <> 'debt' AND {where_sql}
+             WHERE ((t.type = 'transfer' AND dest.type <> 'debt') OR
+                    (t.unpaired_own_transfer = 1 AND t.id NOT IN (SELECT id FROM analytics_excluded_transactions)))
+               AND t.debt_id IS NULL AND a.type <> 'debt' AND {where_sql}
          )
-         SELECT 'expense', date, amount, src_currency FROM moves
+         SELECT CASE WHEN type='income' THEN 'income' ELSE 'expense' END, date, amount, src_currency FROM moves
          WHERE (?{scope} IS NULL OR account_id = ?{scope})
            AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.account_id AND o.included=0)
          UNION ALL
          SELECT 'income', date, to_amount, dest_currency FROM moves
-         WHERE (?{scope} IS NULL OR to_account_id = ?{scope})
+         WHERE type='transfer' AND (?{scope} IS NULL OR to_account_id = ?{scope})
            AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.to_account_id AND o.included=0)"
     ))?;
     // Один перевод даёт до двух сумм, но уже входит в count как одна запись.
@@ -1232,8 +1261,8 @@ pub fn payee_hints(
     let q = query.trim().to_lowercase();
     let mut stmt = conn.prepare(
         "SELECT t.payee, t.category_id, t.account_id FROM transactions t
-         WHERE t.payee IS NOT NULL AND t.type = ?1 AND kz_lower(t.payee) LIKE ?2
-           AND t.date = (SELECT max(t2.date) FROM transactions t2 WHERE t2.payee = t.payee AND t2.type = ?1)
+         WHERE t.unpaired_own_transfer = 0 AND t.payee IS NOT NULL AND t.type = ?1 AND kz_lower(t.payee) LIKE ?2
+           AND t.date = (SELECT max(t2.date) FROM transactions t2 WHERE t2.payee = t.payee AND t2.type = ?1 AND t2.unpaired_own_transfer = 0)
          GROUP BY t.payee
          ORDER BY kz_lower(t.payee) LIKE ?3 DESC,
                   (SELECT count(*) FROM transactions t3 WHERE t3.payee = t.payee) DESC, t.payee
@@ -1266,7 +1295,7 @@ pub fn defaults(conn: &Connection, kind: &str) -> Result<Defaults> {
         .query_row(
             "SELECT t.account_id, t.category_id, t.to_account_id FROM transactions t
              JOIN accounts a ON a.id = t.account_id
-             WHERE t.type = ?1 AND a.archived_at IS NULL AND a.type <> 'debt'
+             WHERE t.type = ?1 AND t.unpaired_own_transfer = 0 AND a.archived_at IS NULL AND a.type <> 'debt'
              ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1",
             [kind],
             |r| {
@@ -1666,6 +1695,69 @@ mod tests {
             };
             assert_eq!(sum(&expenses, true), sum(&expenses, false));
         }
+    }
+
+    #[test]
+    fn one_known_transfer_side_changes_cash_and_optional_turnover() {
+        let f = fx();
+        let c = f.db.conn();
+        let raw = Filter::default();
+        let input = txn("expense", "2026-10-20", &f.card, 4200, Some(&f.food));
+        let id = create(c, &input).unwrap();
+        let other = create(
+            c,
+            &txn("income", "2026-10-20", &f.usd, 100, Some(&f.salary)),
+        )
+        .unwrap();
+        let balance = accounts::balance(c, &f.card, None).unwrap();
+        set_unpaired_own_transfer(c, &id, true).unwrap();
+        set_unpaired_own_transfer(c, &other, true).unwrap();
+        let period = Filter {
+            counted: true,
+            types: vec!["transfer".into()],
+            ..Default::default()
+        };
+        for filter in [&raw, &period] {
+            let sums = sum_filter(c, filter).unwrap();
+            assert_eq!((sums.count, sums.income, sums.expense), (2, 0, 0));
+            assert_eq!(list(c, filter).unwrap().total, 2);
+            assert_eq!(
+                sum_filter_with_transfers(c, filter, true)
+                    .unwrap()
+                    .missing_rates,
+                ["USD"]
+            );
+        }
+        assert_eq!(sum_ids(c, &[id.clone(), other]).unwrap().expense, 0);
+        currencies::set_rate(c, "2026-10-20", "USD", "RUB", "90").unwrap();
+        let turnover = sum_filter_with_transfers(c, &period, true).unwrap();
+        assert_eq!((turnover.income, turnover.expense), (9000, 4200));
+        let scoped = Filter {
+            account_id: Some(f.card.clone()),
+            ..Default::default()
+        };
+        let turnover = sum_filter_with_transfers(c, &scoped, true).unwrap();
+        assert_eq!((turnover.income, turnover.expense), (0, 4200));
+        set_spending_excluded(c, &id, true).unwrap();
+        for filter in [&raw, &period] {
+            assert_eq!(
+                sum_filter_with_transfers(c, filter, true).unwrap().expense,
+                0
+            );
+        }
+        set_spending_excluded(c, &id, false).unwrap();
+
+        assert!(set_spread(c, &id, Some(2)).is_err());
+        let event = trip(c);
+        assert!(!crate::events::candidates(c, &event).unwrap().contains(&id));
+        set_unpaired_own_transfer(c, &id, false).unwrap();
+        assert_eq!(accounts::balance(c, &f.card, None).unwrap(), balance);
+        assert_eq!(sum_filter(c, &raw).unwrap().expense, 4200);
+        assert!(crate::events::candidates(c, &event).unwrap().contains(&id));
+        set_unpaired_own_transfer(c, &id, true).unwrap();
+        update(c, &id, &transfer(&f.card, &f.cash, 4200, None)).unwrap();
+        assert!(!get(c, &id).unwrap().unpaired_own_transfer);
+        assert_eq!(accounts::balance(c, &f.cash, None).unwrap(), 4200);
     }
 
     #[test]

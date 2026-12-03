@@ -253,6 +253,7 @@ pub fn run() {
             commands::create_transaction,
             commands::update_transaction,
             commands::set_transaction_spending_excluded,
+            commands::set_unpaired_own_transfer,
             commands::set_bank_operation_included,
             commands::delete_transaction,
             commands::payee_hints,

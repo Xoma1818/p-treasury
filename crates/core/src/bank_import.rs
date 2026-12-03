@@ -64,6 +64,8 @@ pub(crate) struct Op {
     pub own: bool,
     /// Исходная категория банка до переименования пользователем.
     pub bank_transfer: bool,
+    /// Явное брокерское пополнение в исходной или личной категории выписки.
+    broker_category: Option<&'static str>,
     /// Только явная отметка из выписки. Отсутствие не равно «Нет».
     pub in_analytics: Option<bool>,
 }
@@ -214,6 +216,7 @@ fn tbank_rows(rows: Vec<Vec<String>>, first_line: usize) -> Result<Vec<Op>> {
             card: (digits.len() >= 4).then(|| digits[digits.len() - 4..].to_string()),
             account: Some(get(c_account)).filter(|a| !a.is_empty()),
             bank_transfer: transfer_category(&get(c_cat)),
+            broker_category: broker_label(&get(c_own)).or_else(|| broker_label(&get(c_cat))),
             in_analytics: match get(c_analytics).to_lowercase().as_str() {
                 "да" => Some(true),
                 "нет" => Some(false),
@@ -453,6 +456,7 @@ pub(crate) fn sber_pdf(lines: &[Line]) -> Option<Vec<Op>> {
                 account: None,
                 own: false,
                 bank_transfer: transfer_category(&c[3]),
+                broker_category: None,
                 in_analytics: None,
             });
             desc_x = None;
@@ -562,11 +566,14 @@ struct Account {
     lower: String,
     currency: String,
     minor: u32,
+    investment: bool,
+    broker: bool,
 }
 
 fn accounts(conn: &Connection) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.name, a.currency_code, c.minor_units FROM accounts a
+        "SELECT a.id, a.name, a.currency_code, c.minor_units, a.type='investment',
+                a.type='investment' AND coalesce(a.invest_kind,'broker')='broker' FROM accounts a
          JOIN currencies c ON c.code = a.currency_code
          WHERE a.type <> 'debt' AND a.archived_at IS NULL ORDER BY a.sort_order, a.name",
     )?;
@@ -578,6 +585,8 @@ fn accounts(conn: &Connection) -> Result<Vec<Account>> {
             name,
             currency: r.get(2)?,
             minor: r.get(3)?,
+            investment: r.get(4)?,
+            broker: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -610,36 +619,47 @@ pub(crate) fn remember_self(conn: &Connection, bank: Bank, account_id: Option<&s
     )
 }
 
-/// Второй свой счёт для переводов: выбранный (`Some("")` — «не знаю») или запомненный.
-pub(crate) fn self_account(
-    conn: &Connection,
-    bank: Bank,
-    chosen: Option<&str>,
-) -> Result<Option<String>> {
-    Ok(match chosen {
-        Some("") => None,
-        Some(id) => Some(id.to_string()),
-        None => remembered(conn)?.get(&self_key(bank)).cloned(),
-    })
-}
-
+/// Старые версии откладывали такие файлы в папке автозагрузки.
 pub(crate) const NEED_TRANSFER_CHOICE: &str =
     "выберите второй счёт для перевода своих денег или явно укажите, как записать его в «Импорте операций»";
 
 /// Принадлежность устанавливают явные описания банка. Флаг его аналитики,
 /// MCC и перевод по СБП сами по себе не указывают, кому принадлежит второй счёт.
+fn broker_label(text: &str) -> Option<&'static str> {
+    match text.trim().to_lowercase().replace('ё', "е").as_str() {
+        "пополнение инвестиций"
+        | "пополнения инвестиций"
+        | "пополнение брокерского счета"
+        | "пополнения брокерского счета"
+        | "пополнение брокерских счетов"
+        | "вывод с брокерского счета" => Some("broker"),
+        "инвесткопилка"
+        | "пополнение инвесткопилки"
+        | "вывод с инвесткопилки"
+        | "вывод из инвесткопилки" => Some("savings"),
+        _ => None,
+    }
+}
+
+fn broker_movement(group: Option<&str>) -> bool {
+    matches!(group, Some("broker" | "savings"))
+}
+
 fn transfer_group(op: &Op) -> Option<&'static str> {
+    if let Some(group) = broker_label(&op.payee).or(op.broker_category) {
+        return Some(group);
+    }
     match op.payee.trim().to_lowercase().replace('ё', "е").as_str() {
         "между своими счетами"
         | "перевод между своими счетами"
         | "перевод между своими картами"
         | "перевод самому себе" => Some("own"),
-        "инвесткопилка"
-        | "пополнение инвесткопилки"
-        | "вывод с инвесткопилки"
-        | "вывод из инвесткопилки" => Some("savings"),
-        "пополнение брокерского счета" | "вывод с брокерского счета" => {
-            Some("broker")
+        "перевод между счетами" if op.bank_transfer => Some("own"),
+        "себе в другой банк"
+        | "перевод себе в другой банк"
+        | "со своего счета в другом банке"
+        | "перевод со своего счета в другом банке" => {
+            Some("externalOwn")
         }
         _ if op.bank_transfer || transfer_category(&op.category) => Some("other"),
         _ => None,
@@ -654,7 +674,25 @@ fn transfer_category(category: &str) -> bool {
 /// У 0.47 есть только день операции. Новые выписки позволяют различить
 /// одинаковые оплаты в разное время, даже при выгрузке части дня.
 #[derive(Default)]
-struct StatementTimes(HashMap<String, HashMap<String, String>>);
+struct StatementTimes {
+    stamps: HashMap<String, HashMap<String, String>>,
+    /// У ручного перевода исходного описания банка до первого сопоставления нет.
+    transfer_payees: HashMap<String, HashMap<String, HashSet<String>>>,
+}
+
+/// Исходное описание строки для сравнений в SQLite. Старый ключ без имени
+/// или неизвестный служебный формат не доказывает совпадение либо различие.
+fn source_payee_sql() -> String {
+    let csv = crate::csv_import::profiles::SOURCE_KEY_PREFIX;
+    let link = crate::import_log::RAW_LINK_PREFIX;
+    let csv_payload = format!("substr(bank_payee,length('{csv}')+1)");
+    let separator = format!("instr({csv_payload},char(31))");
+    format!("nullif(CASE
+        WHEN substr(bank_payee,1,length('{link}'))='{link}' THEN substr(bank_payee,length('{link}')+1)
+        WHEN substr(bank_payee,1,length('{csv}'))='{csv}' THEN
+            CASE WHEN {separator}>0 THEN substr({csv_payload},{separator}+1) END
+        WHEN substr(bank_payee,1,1)<>char(31) THEN bank_payee END,'')")
+}
 
 impl StatementTimes {
     fn load(conn: &Connection, ops: &[Op]) -> Result<Self> {
@@ -666,14 +704,47 @@ impl StatementTimes {
                  UNION ALL SELECT account_id,id,source_stamp FROM import_deleted WHERE source_stamp IS NOT NULL")?;
             for one in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
                 let (account, source, stamp) = one?;
-                index.0.entry(account).or_default().insert(source, stamp);
+                index
+                    .stamps
+                    .entry(account)
+                    .or_default()
+                    .insert(source, stamp);
             }
+        }
+        let mut names = conn.prepare(&format!(
+            "SELECT transaction_id,account_id,{} FROM (
+             SELECT k.transaction_id,k.account_id,k.bank_payee FROM import_keys k
+             JOIN transactions t ON t.id=k.transaction_id AND t.type='transfer'
+             WHERE k.kind IN ('income','expense')
+             UNION ALL SELECT id,account_id,bank_payee FROM import_deleted
+               WHERE kind='transfer' AND bank_payee<>''
+             UNION ALL SELECT l.transaction_id,l.account_id,l.bank_payee FROM import_links l
+             JOIN transactions t ON t.id=l.transaction_id AND t.type='transfer')",
+            source_payee_sql()
+        ))?;
+        for row in names.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
+        })? {
+            let (id, account, Some(raw)) = row? else {
+                continue;
+            };
+            index
+                .transfer_payees
+                .entry(id)
+                .or_default()
+                .entry(account)
+                .or_default()
+                .insert(raw);
         }
         Ok(index)
     }
 
+    fn matches_transfer_payee(&self, id: &str, account: &str, raw: &str) -> Option<bool> {
+        Some(self.transfer_payees.get(id)?.get(account)?.contains(raw))
+    }
+
     fn rank(&self, account: &str, id: &str, stamp: Option<&str>) -> Option<u8> {
-        match stamp.zip(self.0.get(account).and_then(|ids| ids.get(id))) {
+        match stamp.zip(self.stamps.get(account).and_then(|ids| ids.get(id))) {
             Some((wanted, known)) => (wanted == known).then_some(0),
             None => Some(1),
         }
@@ -690,13 +761,16 @@ fn transfer_repeat(
     plain: &TxnInput,
     raw: &str,
     known: &StatementTimes,
-    stamps: &[(&str, Option<&str>)],
+    stamps: &[(&str, Option<&str>, &str)],
     seen: &mut HashSet<RepeatSource>,
 ) -> Result<Option<RepeatSource>> {
     let to = t.to_account_id.as_deref().unwrap_or("");
     // Для зачисления из другой выписки to_parsed уже определил исходящий счёт.
     let rank = |id: &str| {
-        stamps.iter().try_fold(0, |rank, (account, stamp)| {
+        stamps.iter().try_fold(0, |rank, (account, stamp, payee)| {
+            if known.matches_transfer_payee(id, account, payee) == Some(false) {
+                return None;
+            }
             known.rank(account, id, *stamp).map(|side| rank + side)
         })
     };
@@ -735,7 +809,7 @@ fn transfer_repeat(
                 &t.account_id
             };
             let mut possible = Vec::new();
-            for found in existing_sources(conn, plain, Some(raw))? {
+            for found in existing_sources(conn, plain, Some(raw), None)? {
                 if found.source.deleted {
                     let previous: Option<String> = conn.query_row(
                         "SELECT to_account_id FROM import_deleted WHERE id = ?1",
@@ -779,14 +853,15 @@ fn plain_to_convert(
     times: &StatementTimes,
     stamp: Option<&str>,
 ) -> Result<Option<String>> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT t.id FROM import_keys k JOIN transactions t ON t.id = k.transaction_id
          WHERE k.account_id = ?1 AND k.kind = ?2 AND k.bank_date = ?3 AND k.bank_amount = ?4
-           AND k.bank_payee = ?5 AND t.type = k.kind AND t.account_id = k.account_id
+           AND {} = ?5 AND t.type = k.kind AND t.account_id = k.account_id
            AND t.split_id IS NULL AND t.refund = 0 AND t.debt_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of = t.id)
          ORDER BY t.created_at, t.id",
-    )?;
+        source_payee_sql()
+    ))?;
     let ids = stmt
         .query_map(
             params![plain.account_id, plain.kind, plain.date, plain.amount, raw],
@@ -813,11 +888,12 @@ fn plain_blocked(
     times: &StatementTimes,
     stamp: Option<&str>,
 ) -> Result<bool> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT k.transaction_id FROM import_keys k
          WHERE k.account_id = ?1 AND k.kind = ?2 AND k.bank_date = ?3 AND k.bank_amount = ?4
-           AND k.bank_payee = ?5",
-    )?;
+           AND {} = ?5",
+        source_payee_sql()
+    ))?;
     let ids = stmt
         .query_map(
             params![plain.account_id, plain.kind, plain.date, plain.amount, raw],
@@ -841,8 +917,20 @@ pub(crate) fn remember(
     if let Some(id) = account_id {
         map.insert(bank.key().into(), id.into());
     }
+    let existing: HashSet<String> = conn
+        .prepare("SELECT id FROM accounts")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut card_accounts = HashMap::<&str, HashSet<&str>>::new();
     for (op, parsed) in ops.iter().zip(rows) {
+        if parsed
+            .row
+            .account_id
+            .as_ref()
+            .is_none_or(|id| !existing.contains(id))
+        {
+            continue;
+        }
         if let (Some(key), Some(id), None) = (
             discovery::source_key(bank, op),
             &parsed.row.account_id,
@@ -948,6 +1036,20 @@ fn transfer_like(op: &Op) -> bool {
     transfer_group(op).is_some()
 }
 
+fn statement_days(date: &str) -> impl Iterator<Item = String> {
+    crate::time::parse_date(date)
+        .ok()
+        .into_iter()
+        .flat_map(|day| {
+            (-crate::import_log::SAME_DAYS..=crate::import_log::SAME_DAYS).filter_map(
+                move |offset| {
+                    day.checked_add_signed(chrono::Duration::days(offset))
+                        .map(|d| d.to_string())
+                },
+            )
+        })
+}
+
 /// Операции выписки → строки предпросмотра, готовые операции и то, что
 /// добавит загрузка: новые категории и возвраты покупок. `account_id` —
 /// счёт, выбранный для этой выписки; без него — запомненный.
@@ -979,6 +1081,7 @@ fn pair_bank_sides(
     struct Leg<'a> {
         income: bool,
         account: &'a str,
+        broker: bool,
         group: Option<&'a str>,
         counterpart: Option<&'a str>,
     }
@@ -994,7 +1097,14 @@ fn pair_bank_sides(
         let leg = Leg {
             income: op.income,
             account: &account.id,
-            group: groups[i],
+            broker: account.broker,
+            // «Инвесткопилка» и «Пополнение инвестиций» могут быть разными
+            // подписями двух сторон одного брокерского движения.
+            group: if broker_movement(groups[i]) {
+                Some("broker")
+            } else {
+                groups[i]
+            },
             counterpart: overrides.get(&op.line).map(String::as_str),
         };
         buckets
@@ -1017,7 +1127,15 @@ fn pair_bank_sides(
         for (i, (from, _)) in debits.iter().enumerate() {
             for (j, (to, _)) in credits.iter().enumerate() {
                 if from.account != to.account
+                    && (!broker_movement(from.group)
+                        || !broker_movement(to.group)
+                        || from.broker != to.broker
+                        || from.counterpart.is_some()
+                        || to.counterpart.is_some())
                     && (from.group == to.group
+                        || ((from.broker != to.broker)
+                            && ((from.group == Some("own") && broker_movement(to.group))
+                                || (to.group == Some("own") && broker_movement(from.group))))
                         || from.counterpart.is_some()
                         || to.counterpart.is_some())
                     && from.counterpart.is_none_or(|id| id == to.account)
@@ -1085,6 +1203,64 @@ fn pair_bank_sides(
             used_in[j] += count;
         }
     }
+    // При соседних банковских датах связываем лишь взаимно однозначные
+    // строки между подтверждённым брокером и картой.
+    let mut broker_rows: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut card_rows = Vec::new();
+    for (i, op) in ops
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| own(*i) && !pair.contains_key(i) && !second.contains_key(i))
+    {
+        let Some((a, amount)) = accounts[i].zip(amounts[i]) else {
+            continue;
+        };
+        if a.broker && (broker_movement(groups[i]) || groups[i] == Some("own")) {
+            broker_rows
+                .entry((a.currency.as_str(), amount, op.income, op.date.as_str()))
+                .or_default()
+                .push(i);
+        } else if !a.investment && (broker_movement(groups[i]) || groups[i] == Some("own")) {
+            card_rows.push((i, a, amount));
+        }
+    }
+    let mut possible = Vec::new();
+    let mut claims = HashMap::new();
+    for (i, a, amount) in card_rows {
+        let mut targets = Vec::new();
+        for day in statement_days(&ops[i].date) {
+            if let Some(rows) =
+                broker_rows.get(&(a.currency.as_str(), amount, !ops[i].income, day.as_str()))
+            {
+                for &j in rows {
+                    // Две общие подписи «между своими счетами» в разные дни
+                    // связываем лишь при явном выборе второго счёта.
+                    if (broker_movement(groups[i])
+                        || broker_movement(groups[j])
+                        || overrides.contains_key(&ops[i].line)
+                        || overrides.contains_key(&ops[j].line))
+                        && overrides
+                            .get(&ops[i].line)
+                            .is_none_or(|id| id == &accounts[j].unwrap().id)
+                        && overrides.get(&ops[j].line).is_none_or(|id| id == &a.id)
+                    {
+                        targets.push(j);
+                        *claims.entry(j).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        if let [j] = targets.as_slice() {
+            possible.push((i, *j));
+        }
+    }
+    for (i, j) in possible {
+        if claims[&j] == 1 {
+            let (debit, credit) = if ops[i].income { (j, i) } else { (i, j) };
+            pair.insert(debit, credit);
+            second.insert(credit, debit);
+        }
+    }
     (pair, second)
 }
 
@@ -1095,48 +1271,132 @@ fn known_transfer_sides(
     ops: &[Op],
     accounts: &[Option<&Account>],
     amounts: &[Option<i64>],
+    times: &StatementTimes,
     overrides: &crate::csv_import::TransferOverrides,
     own: impl Fn(usize) -> bool,
 ) -> Result<HashMap<usize, (String, String)>> {
     let mut by_stamp: HashMap<_, Vec<(String, String)>> = HashMap::new();
-    if !ops.iter().any(|o| o.source_stamp.is_some()) {
+    if !ops
+        .iter()
+        .any(|o| o.source_stamp.is_some() || broker_movement(transfer_group(o)))
+        && !accounts.iter().flatten().any(|a| a.broker)
+    {
         return Ok(HashMap::new());
     }
     let mut stmt = conn.prepare(
-        "SELECT b.account_id,b.source_stamp,b.signed_amount,t.id,other.account_id FROM bank_legs b
+        "SELECT b.account_id,b.source_stamp,b.signed_amount,t.id,
+                CASE WHEN b.account_id=t.account_id THEN t.to_account_id ELSE t.account_id END,b.bank_date,
+                src.type='investment' OR dest.type='investment' FROM bank_legs b
          JOIN transactions t ON t.id=b.transaction_id AND t.type='transfer'
-         JOIN bank_legs other ON other.transaction_id=t.id AND other.account_id<>b.account_id
-         WHERE b.source_stamp IS NOT NULL ORDER BY t.id DESC",
+         JOIN accounts src ON src.id=t.account_id JOIN accounts dest ON dest.id=t.to_account_id
+         WHERE b.account_id IN (t.account_id,t.to_account_id) AND (src.type='investment' OR dest.type='investment'
+            OR (b.source_stamp IS NOT NULL AND EXISTS (SELECT 1 FROM bank_legs other WHERE other.transaction_id=t.id
+                AND other.account_id<>b.account_id))) ORDER BY t.id DESC",
     )?;
     for row in stmt.query_map([], |r| {
-        Ok(((r.get(0)?, r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?)))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get(2)?,
+            (r.get(3)?, r.get(4)?),
+            r.get::<_, String>(5)?,
+            r.get::<_, bool>(6)?,
+        ))
     })? {
-        let (key, side) = row?;
-        by_stamp.entry(key).or_default().push(side);
+        let (account, stamp, amount, side, date, invest) = row?;
+        if let Some(stamp) = stamp {
+            by_stamp
+                .entry((account.clone(), stamp, amount))
+                .or_default()
+                .push(side.clone());
+        }
+        if invest {
+            by_stamp
+                .entry((account, date, amount))
+                .or_default()
+                .push(side);
+        }
     }
     let mut found = HashMap::new();
     for (i, op) in ops.iter().enumerate().filter(|(i, _)| own(*i)) {
-        let Some(((account, stamp), amount)) =
-            accounts[i].zip(op.source_stamp.as_ref()).zip(amounts[i])
-        else {
+        let Some((account, amount)) = accounts[i].zip(amounts[i]) else {
             continue;
         };
         let key = (
             account.id.clone(),
-            stamp.clone(),
+            op.source_stamp.clone().unwrap_or_else(|| op.date.clone()),
             if op.income { amount } else { -amount },
         );
         let Some(sides) = by_stamp.get_mut(&key) else {
             continue;
         };
-        if let Some(pos) = sides
-            .iter()
-            .rposition(|(_, other)| overrides.get(&op.line).is_none_or(|id| id == other))
-        {
+        if let Some(pos) = sides.iter().rposition(|(id, other)| {
+            times.matches_transfer_payee(id, &account.id, &op.payee) == Some(true)
+                && overrides.get(&op.line).is_none_or(|id| id == other)
+        }) {
             found.insert(i, sides.swap_remove(pos));
         }
     }
     Ok(found)
+}
+
+/// В другой выписке могла быть только одна фактическая сторона пополнения.
+/// Ищем уже распознанный свой перевод по брокеру, направлению и сумме в его валюте.
+/// При нескольких возможных переводах просим выбрать вторую карту.
+fn previous_broker_side(
+    conn: &Connection,
+    broker: &str,
+    on_broker: bool,
+    op: &Op,
+    amount: i64,
+    reserved: &HashSet<String>,
+    counterpart: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    let signed = if op.income { -amount } else { amount };
+    let mut query = conn.prepare_cached(
+        "SELECT t.id,b.account_id,b.source_stamp
+         FROM transactions t JOIN bank_legs b ON b.transaction_id=t.id
+         WHERE abs(julianday(b.bank_date)-julianday(?1))<=?5 AND b.signed_amount=?2 AND (
+             (?3 AND t.type='transfer' AND b.account_id<>?4
+                AND (CASE WHEN ?2<0 THEN t.to_account_id ELSE t.account_id END)=?4
+                AND NOT EXISTS (SELECT 1 FROM bank_legs other WHERE other.transaction_id=t.id AND other.account_id=?4))
+             OR (NOT ?3 AND t.unpaired_own_transfer AND t.account_id=?4 AND b.account_id=?4))",
+    )?;
+    let mut found = BTreeMap::new();
+    for row in query.query_map(
+        params![
+            op.date,
+            signed,
+            on_broker,
+            broker,
+            crate::import_log::SAME_DAYS
+        ],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )? {
+        let (id, account, stamp) = row?;
+        if !reserved.contains(&id) && counterpart.is_none_or(|wanted| wanted == account) {
+            found.insert(id, (account, stamp));
+        }
+    }
+    if found.len() > 1
+        && op.source_stamp.is_some()
+        && found.values().any(|(_, stamp)| *stamp == op.source_stamp)
+    {
+        found.retain(|_, (_, stamp)| *stamp == op.source_stamp);
+    }
+    if found.len() > 1 {
+        return Err(Error::Validation("рядом с этой датой несколько брокерских переводов той же суммы. Сверьте уже загруженные стороны перевода в журнале".into()));
+    }
+    Ok(found
+        .into_iter()
+        .next()
+        .map(|(id, (account, _))| (id, account)))
 }
 
 pub(crate) fn parse_with_transfers(
@@ -1149,7 +1409,7 @@ pub(crate) fn parse_with_transfers(
 ) -> Result<(Vec<Parsed>, crate::csv_import::Extra)> {
     let mut accounts = accounts(conn)?;
     let saved = remembered(conn)?;
-    let discovery = discovery::discover(conn, bank, ops, &mut accounts, &saved, account_id)?;
+    let mut discovery = discovery::discover(conn, bank, ops, &mut accounts, &saved, account_id)?;
     let lk = crate::csv_import::lookup(conn)?;
     let mut cats: HashMap<(String, String), (String, String)> = HashMap::new();
     let mut stmt = conn.prepare(
@@ -1197,13 +1457,46 @@ pub(crate) fn parse_with_transfers(
             .or(chosen)
     };
     let amount_of = |op: &Op, minor: u32| money::parse_amount(&op.amount, minor).map(i64::abs);
-    let self_acc = self_account(conn, bank, self_id)?.and_then(|id| by_id(&id));
 
     // Обе стороны перевода себе в одной выписке (выгрузка со всех счетов):
     // списание с одного счёта и поступление той же суммы в тот же день на
     // другой — один перевод. `pair[i] = j`: строка `j` — его вторая сторона.
-    let accs: Vec<Option<&Account>> = ops.iter().map(account_of).collect();
+    let source_ids: Vec<_> = ops
+        .iter()
+        .map(|op| account_of(op).map(|a| a.id.clone()))
+        .collect();
     let groups: Vec<_> = ops.iter().map(transfer_group).collect();
+    if bank == Bank::Tbank {
+        let mut dates = BTreeMap::new();
+        for (i, op) in ops
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| broker_movement(groups[*i]) && !o.date.is_empty())
+        {
+            let Some(source) = source_ids[i].as_deref().and_then(by_id) else {
+                continue;
+            };
+            if source.investment
+                || op
+                    .currency
+                    .as_ref()
+                    .is_some_and(|cur| cur != &source.currency)
+            {
+                continue;
+            }
+            let first = dates
+                .entry(source.currency.clone())
+                .or_insert(op.date.as_str());
+            *first = (*first).min(op.date.as_str());
+        }
+        discovery::plan_brokers(conn, dates, &mut accounts, &mut discovery)?;
+    }
+    let by_id = |id: &str| accounts.iter().find(|a| a.id == id);
+    let self_acc = self_id.and_then(by_id);
+    let accs: Vec<_> = source_ids
+        .iter()
+        .map(|id| id.as_deref().and_then(by_id))
+        .collect();
     let mut remaining = overrides.len();
     for (i, op) in ops.iter().enumerate() {
         if let Some(id) = overrides.get(&op.line) {
@@ -1215,6 +1508,7 @@ pub(crate) fn parse_with_transfers(
                 )));
             }
             if !id.is_empty()
+                && id != crate::csv_import::UNPAIRED_OWN
                 && !by_id(id)
                     .zip(accs[i])
                     .is_some_and(|(other, a)| other.id != a.id && other.currency == a.currency)
@@ -1246,9 +1540,76 @@ pub(crate) fn parse_with_transfers(
                 .filter(|amount| *amount > 0)
         })
         .collect();
-    let known = known_transfer_sides(conn, ops, &accs, &amounts, overrides, own)?;
+    let times = StatementTimes::load(conn, ops)?;
+    let known = known_transfer_sides(conn, ops, &accs, &amounts, &times, overrides, own)?;
+    // При повторном импорте личный выбор «Доход / расход» у известной строки
+    // остаётся в силе, в том числе если новая выписка содержит встречную сторону.
+    let mut keep_separate = HashSet::new();
+    let mut previous_one_side = HashSet::new();
+    let source_payee = source_payee_sql();
+    let mut saved_plain = conn.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM import_keys k JOIN transactions t ON t.id=k.transaction_id
+         LEFT JOIN bank_legs b ON b.transaction_id=t.id AND b.account_id=k.account_id
+         WHERE k.account_id=?1 AND k.kind=?2 AND k.bank_date=?3 AND k.bank_amount=?4 AND {source_payee}=?5
+         AND t.type=k.kind AND NOT t.unpaired_own_transfer
+         AND (?6 IS NULL OR b.source_stamp IS NULL OR b.source_stamp=?6))
+         OR EXISTS(SELECT 1 FROM transactions t WHERE t.account_id=?1 AND t.type=?2
+             AND t.import_id IS NULL AND (
+                (t.date=?3 AND t.amount=?4 AND t.payee=?5)
+                OR EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id=t.id AND l.account_id=?1
+                    AND l.kind=?2 AND l.bank_date=?3 AND l.bank_amount=?4 AND {source_payee}=?5)
+                OR EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id AND b.account_id=?1
+                    AND b.bank_date=?3 AND b.signed_amount=CASE ?2 WHEN 'income' THEN ?4 ELSE -?4 END
+                    AND b.source_stamp=?6)))",
+    ))?;
+    if self_id.is_none() {
+        let mut saved_one = conn.prepare_cached(&format!(
+            "SELECT EXISTS(SELECT 1 FROM transactions t JOIN bank_legs b ON b.transaction_id=t.id
+             WHERE t.unpaired_own_transfer AND b.account_id=?1 AND b.bank_date=?2 AND b.signed_amount=?3
+               AND (?4 IS NULL OR b.source_stamp IS NULL OR b.source_stamp=?4)
+               AND (t.payee=?5 OR EXISTS(SELECT 1 FROM import_keys k WHERE k.transaction_id=t.id AND k.account_id=?1 AND {source_payee}=?5)
+                    OR EXISTS(SELECT 1 FROM import_links l WHERE l.transaction_id=t.id AND l.account_id=?1 AND {source_payee}=?5)))"))?;
+        for (i, op) in ops
+            .iter()
+            .enumerate()
+            .filter(|(i, op)| own(*i) && !overrides.contains_key(&op.line))
+        {
+            let Some((a, amount)) = accs[i].zip(amounts[i]) else {
+                continue;
+            };
+            let kind = if op.income { "income" } else { "expense" };
+            if (broker_movement(groups[i]) || (a.broker && groups[i] == Some("own")))
+                && saved_one.query_row(
+                    params![
+                        a.id,
+                        op.date,
+                        if op.income { amount } else { -amount },
+                        op.source_stamp,
+                        op.payee
+                    ],
+                    |r| r.get(0),
+                )?
+            {
+                previous_one_side.insert(i);
+            }
+            if saved_plain.query_row(
+                params![a.id, kind, op.date, amount, op.payee, op.source_stamp],
+                |r| r.get(0),
+            )? {
+                keep_separate.insert(i);
+            }
+        }
+    }
     let (mut pair, mut second) = pair_bank_sides(ops, &accs, &groups, &amounts, overrides, |i| {
-        own(i) && !known.contains_key(&i)
+        // Исходящая сторона в другой банк не может стать парой к приходу на
+        // другую карту этой выписки. Выбор без второго счёта тоже односторонний.
+        own(i)
+            && groups[i] != Some("externalOwn")
+            && overrides
+                .get(&ops[i].line)
+                .is_none_or(|id| id != crate::csv_import::UNPAIRED_OWN)
+            && !known.contains_key(&i)
+            && !keep_separate.contains(&i)
     });
     let mut prior_debits = HashMap::new();
     for (&i, (id, _)) in &known {
@@ -1256,6 +1617,29 @@ pub(crate) fn parse_with_transfers(
             prior_debits.insert(id, i);
         }
     }
+
+    // Не достраиваем встречную сторону, если в самом файле уже есть
+    // фактическое движение другой стороны в той же валюте на ту же сумму,
+    // но однозначно сопоставить строки не удалось.
+    let unresolved_sides: HashSet<_> = ops
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !pair.contains_key(i) && !second.contains_key(i) && !known.contains_key(i))
+        .filter_map(|(i, op)| {
+            let (a, amount) = accs[i].zip(amounts[i])?;
+            (broker_movement(groups[i]) || groups[i] == Some("own")).then_some((
+                a.id.as_str(),
+                op.date.as_str(),
+                amount,
+                op.income,
+            ))
+        })
+        .collect();
+    let has_other_side = |op: &Op, other: &Account, amount: i64| {
+        statement_days(&op.date).any(|day| {
+            unresolved_sides.contains(&(other.id.as_str(), day.as_str(), amount, !op.income))
+        })
+    };
     for (&i, (id, _)) in &known {
         if let Some(&j) = prior_debits.get(id).filter(|_| ops[i].income) {
             pair.insert(j, i);
@@ -1269,23 +1653,23 @@ pub(crate) fn parse_with_transfers(
         planned_accounts: discovery.planned,
         ..Default::default()
     };
-    let times = StatementTimes::load(conn, ops)?;
     let mut transfer_seen = HashSet::new();
     let mut previous_seen = HashMap::new();
-    let mut previous = conn.prepare_cached(
+    let mut previous = conn.prepare_cached(&format!(
         "WITH sides AS (
             SELECT transaction_id FROM import_links WHERE account_id=?1 AND kind=?2
-             AND bank_date=?3 AND bank_amount=?4 AND bank_payee IN (?5,?6)
+             AND bank_date=?3 AND bank_amount=?4 AND {source_payee}=?5
             UNION SELECT transaction_id FROM import_keys WHERE account_id=?1 AND kind=?2
-             AND bank_date=?3 AND bank_amount=?4 AND bank_payee=?5
+             AND bank_date=?3 AND bank_amount=?4 AND {source_payee}=?5
         ) SELECT CASE WHEN t.account_id=?1 THEN t.to_account_id ELSE t.account_id END
           FROM sides JOIN transactions t ON t.id=sides.transaction_id WHERE t.type='transfer'
-          AND (?8 IS NULL OR NOT EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id
-            AND b.account_id=?1 AND b.source_stamp<>?8))
-          ORDER BY t.created_at,t.id LIMIT 1 OFFSET ?7",
-    )?;
+          AND (?7 IS NULL OR NOT EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id
+            AND b.account_id=?1 AND b.source_stamp<>?7))
+          ORDER BY t.created_at,t.id LIMIT 1 OFFSET ?6",
+    ))?;
     let mut transfer_sources = Vec::new();
     let mut converting: HashSet<String> = HashSet::new();
+    let mut used_broker_sides = HashSet::new();
     for (i, op) in ops.iter().enumerate() {
         let account = accs[i];
         let mut row = Row {
@@ -1309,6 +1693,7 @@ pub(crate) fn parse_with_transfers(
             source_note: None,
             maybe: 0,
             to_transfer: false,
+            unpaired_own_transfer: false,
             transfer_group: groups[i],
         };
         if let Some(&first) = second.get(&i) {
@@ -1332,6 +1717,8 @@ pub(crate) fn parse_with_transfers(
         let mut convert: Option<(String, Option<String>)> = None;
         let mut refund = false;
         let mut transfer: Option<String> = None;
+        let mut prior_broker_credit = None;
+        let mut confirmed_move = None;
         let checked = (|| -> std::result::Result<TxnInput, String> {
             if op.date.is_empty() {
                 return Err("не удалось прочитать дату".into());
@@ -1373,8 +1760,6 @@ pub(crate) fn parse_with_transfers(
             // Перевод себе: вторая сторона в этой же выписке или выбранный второй счёт.
             if own(i) {
                 let remembered_side = if self_id.is_none()
-                    && self_acc.is_some()
-                    && groups[i] == Some("own")
                     && !pair.contains_key(&i)
                     && !overrides.contains_key(&op.line)
                 {
@@ -1397,7 +1782,6 @@ pub(crate) fn parse_with_transfers(
                                 op.date,
                                 amount,
                                 op.payee,
-                                format!("{}{}", crate::import_log::RAW_LINK_PREFIX, op.payee),
                                 *nth,
                                 op.source_stamp
                             ],
@@ -1410,6 +1794,44 @@ pub(crate) fn parse_with_transfers(
                 } else {
                     None
                 };
+                let mut inferred = None;
+                if bank == Bank::Tbank
+                    && (broker_movement(groups[i]) || (account.broker && groups[i] == Some("own")))
+                    && self_id.is_none()
+                    && !pair.contains_key(&i)
+                    && !known.contains_key(&i)
+                    && !keep_separate.contains(&i)
+                    && !previous_one_side.contains(&i)
+                    && !overrides.contains_key(&op.line)
+                    && remembered_side.is_none()
+                {
+                    if account.broker {
+                        if let Some((id, from)) = previous_broker_side(
+                            conn,
+                            &account.id,
+                            true,
+                            op,
+                            amount,
+                            &used_broker_sides,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?
+                        {
+                            inferred = by_id(&from);
+                            used_broker_sides.insert(id.clone());
+                            confirmed_move = Some(id);
+                        }
+                    } else if !account.investment {
+                        let mut brokers = accounts
+                            .iter()
+                            .filter(|a| a.broker && a.currency == account.currency);
+                        if let Some(broker) = brokers.next().filter(|_| brokers.next().is_none()) {
+                            if !has_other_side(op, broker, amount) {
+                                inferred = Some(broker);
+                            }
+                        }
+                    }
+                }
                 let ends = match pair.get(&i) {
                     Some(&j) => accs[j].map(|to| (account, to)),
                     None => overrides
@@ -1417,12 +1839,11 @@ pub(crate) fn parse_with_transfers(
                         .or_else(|| known.get(&i).map(|(_, other)| other))
                         .map(|id| by_id(id))
                         .unwrap_or_else(|| {
-                            // Запомненный общий счёт не является выбором брокерского счёта или копилки.
-                            if self_id.is_some() || groups[i] == Some("own") {
-                                remembered_side.as_deref().map(by_id).unwrap_or(self_acc)
-                            } else {
-                                None
-                            }
+                            remembered_side
+                                .as_deref()
+                                .and_then(by_id)
+                                .or(self_acc)
+                                .or(inferred)
                         })
                         .filter(|s| s.id != account.id && s.currency == account.currency)
                         .map(|s| {
@@ -1434,6 +1855,57 @@ pub(crate) fn parse_with_transfers(
                         }),
                 };
                 if let Some((from, to)) = ends {
+                    let other = if op.income { from } else { to };
+                    let new_broker_side = bank == Bank::Tbank
+                        && !pair.contains_key(&i)
+                        && remembered_side.is_none()
+                        && !known.contains_key(&i);
+                    if new_broker_side
+                        && account.broker
+                        && !other.investment
+                        && (broker_movement(groups[i]) || groups[i] == Some("own"))
+                        && confirmed_move.is_none()
+                    {
+                        if let Some((id, _)) = previous_broker_side(
+                            conn,
+                            &account.id,
+                            true,
+                            op,
+                            amount,
+                            &used_broker_sides,
+                            Some(&other.id),
+                        )
+                        .map_err(|e| e.to_string())?
+                        {
+                            used_broker_sides.insert(id.clone());
+                            confirmed_move = Some(id);
+                        }
+                    } else if new_broker_side
+                        && (broker_movement(groups[i]) || groups[i] == Some("own"))
+                        && !account.investment
+                        && other.broker
+                    {
+                        prior_broker_credit = previous_broker_side(
+                            conn,
+                            &other.id,
+                            false,
+                            op,
+                            amount,
+                            &converting,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())?
+                        .map(|(id, _)| id);
+                    }
+                    if new_broker_side
+                        && (account.broker || other.broker)
+                        && (broker_movement(groups[i]) || groups[i] == Some("own"))
+                        && confirmed_move.is_none()
+                        && prior_broker_credit.is_none()
+                        && has_other_side(op, other, amount)
+                    {
+                        return Err("в этой выписке несколько возможных сторон перевода. Оставьте фактические движения без второго счёта или уточните встречные строки".into());
+                    }
                     transfer = Some(if op.income {
                         format!("из «{}»", from.name)
                     } else {
@@ -1451,6 +1923,8 @@ pub(crate) fn parse_with_transfers(
                         note: None,
                     });
                 }
+                row.unpaired_own_transfer =
+                    self_id != Some("") || overrides.get(&op.line).is_some_and(|id| !id.is_empty());
             }
             // Возврат покупки: та же категория банка и тот же получатель.
             if op.income && !transfer_like(op) && !op.category.trim().is_empty() {
@@ -1543,18 +2017,28 @@ pub(crate) fn parse_with_transfers(
                                 (
                                     accs[side].expect("validated account").id.as_str(),
                                     ops[side].source_stamp.as_deref(),
+                                    ops[side].payee.as_str(),
                                 )
                             })
                             .collect();
-                        let repeat = transfer_repeat(
-                            conn,
-                            &input,
-                            &plain,
-                            &op.payee,
-                            &times,
-                            &stamps,
-                            &mut transfer_seen,
-                        )?;
+                        let actual = confirmed_move
+                            .take()
+                            .or_else(|| known.get(&i).map(|(id, _)| id.clone()));
+                        let repeat = if let Some(id) = actual {
+                            let source = RepeatSource { id, deleted: false };
+                            transfer_seen.insert(source.clone());
+                            Some(source)
+                        } else {
+                            transfer_repeat(
+                                conn,
+                                &input,
+                                &plain,
+                                &op.payee,
+                                &times,
+                                &stamps,
+                                &mut transfer_seen,
+                            )?
+                        };
                         // Вторая сторона из этой же выписки, записанная раньше
                         // отдельно доходом на другом своём счёте.
                         let mut blocked = false;
@@ -1593,6 +2077,7 @@ pub(crate) fn parse_with_transfers(
                                 }
                                 _ => None,
                             },
+                            None if repeat.is_none() => prior_broker_credit.take(),
                             None => None,
                         };
                         let mine = plain_to_convert(
@@ -1674,7 +2159,7 @@ pub(crate) fn parse_with_transfers(
             }
         }
         let mut transfer_sides = Vec::new();
-        if input.as_ref().is_some_and(|input| input.kind == "transfer") {
+        if transfer.is_some() && (input.is_some() || row.duplicate) {
             for side in std::iter::once(i).chain(pair.get(&i).copied()) {
                 transfer_sides.push(crate::import_log::BankSide {
                     account_id: accs[side].expect("validated transfer account").id.clone(),
@@ -1744,7 +2229,7 @@ pub(crate) fn parse_with_transfers(
     // При повторной загрузке показываем выбор, уже сохранённый в журнале,
     // включая ручную смену типа после первого импорта.
     let mut stored = conn.prepare_cached(
-        "SELECT t.type, a.name, a.id, b.name, c.name FROM transactions t
+        "SELECT t.type, a.name, a.id, b.name, c.name, t.unpaired_own_transfer FROM transactions t
          JOIN accounts a ON a.id=t.account_id LEFT JOIN accounts b ON b.id=t.to_account_id
          LEFT JOIN categories c ON c.id=t.category_id WHERE t.id=?1",
     )?;
@@ -1763,10 +2248,12 @@ pub(crate) fn parse_with_transfers(
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             })
             .optional()?;
-        if let Some((kind, from, from_id, to, category)) = saved {
+        if let Some((kind, from, from_id, to, category, unpaired_own)) = saved {
+            parsed.row.unpaired_own_transfer = unpaired_own;
             match kind.as_str() {
                 "transfer" => {
                     parsed.row.kind = "Перевод".into();
@@ -1790,11 +2277,6 @@ pub(crate) fn parse_with_transfers(
             parsed.row.category_source = Some("Из сохранённой операции");
         }
     }
-    extra.needs_transfer_choice = self_id != Some("")
-        && out
-            .iter()
-            .enumerate()
-            .any(|(i, row)| own(i) && row.input.as_ref().is_some_and(|t| t.kind != "transfer"));
     Ok((out, extra))
 }
 
@@ -1804,7 +2286,7 @@ pub(crate) fn parse_with_transfers(
 /// разбивки повторная выписка не добавит покупку второй раз.
 #[cfg(test)]
 pub(crate) fn exists(conn: &Connection, t: &TxnInput) -> Result<bool> {
-    Ok(!existing_sources(conn, t, None)?.is_empty())
+    Ok(!existing_sources(conn, t, None, None)?.is_empty())
 }
 
 /// Один источник повтора — операция, группа чека или сохранённый ключ удаления.
@@ -1825,18 +2307,14 @@ fn existing_sources(
     conn: &Connection,
     t: &TxnInput,
     raw: Option<&str>,
+    unpaired_own: Option<bool>,
 ) -> Result<Vec<RepeatMatch>> {
     // После ключа строки обычного CSV может храниться получатель из файла.
     // Сумма и дата без непустого совпадающего имени здесь недостаточны.
-    let same_raw = "(bank_payee = nullif(?6, '')
-        OR (substr(bank_payee, 1, length(?7)) = ?7
-            AND instr(substr(bank_payee, length(?7) + 1), char(31)) > 0
-            AND substr(bank_payee, length(?7)
-                + instr(substr(bank_payee, length(?7) + 1), char(31)) + 1)
-              = coalesce(nullif(?6, ''), nullif(?5, '')))
-        OR (substr(bank_payee, 1, length(?8)) = ?8
-            AND substr(bank_payee, length(?8) + 1)
-              = coalesce(nullif(?6, ''), nullif(?5, ''))))";
+    let same_raw = format!(
+        "({} = coalesce(nullif(?6, ''), nullif(?5, '')))",
+        source_payee_sql()
+    );
     let same_payee =
         format!("(bank_payee IN (coalesce(?5, ''), coalesce(?6, ?5, '')) OR {same_raw})");
     let sql = format!(
@@ -1863,13 +2341,14 @@ fn existing_sources(
             UNION ALL
             SELECT 0, t.id, 2 FROM transactions t WHERE date = ?1 AND account_id = ?2
               AND type = ?3 AND abs(amount) = ?4 AND coalesce(payee, '') = coalesce(?5, '')
+              AND (?7 IS NULL OR t.unpaired_own_transfer=?7)
               AND split_id IS NULL AND NOT EXISTS (
                   SELECT 1 FROM import_links l WHERE l.transaction_id = t.id AND l.account_id = ?2)
               AND NOT EXISTS (SELECT 1 FROM import_keys k WHERE k.transaction_id = t.id)
             UNION ALL
             SELECT 0, split_id, 2 FROM transactions t WHERE date = ?1
               AND account_id = ?2 AND type = ?3 AND coalesce(payee, '') = coalesce(?5, '')
-              AND split_id IS NOT NULL
+              AND split_id IS NOT NULL AND NOT coalesce(?7,0)
             GROUP BY split_id HAVING sum(abs(amount)) = ?4
               AND sum(EXISTS (SELECT 1 FROM import_links l
                               WHERE l.transaction_id = t.id AND l.account_id = ?2)) = 0
@@ -1890,8 +2369,7 @@ fn existing_sources(
             t.amount,
             t.payee,
             raw,
-            crate::csv_import::profiles::SOURCE_KEY_PREFIX,
-            crate::import_log::RAW_LINK_PREFIX
+            unpaired_own
         ],
         |row| {
             Ok(RepeatMatch {
@@ -1919,9 +2397,12 @@ fn mark_repeats(
     let candidates = parsed
         .iter()
         .map(|row| match &row.input {
-            Some(input) if input.kind != "transfer" => {
-                existing_sources(conn, input, row.raw_payee.as_deref())
-            }
+            Some(input) if input.kind != "transfer" => existing_sources(
+                conn,
+                input,
+                row.raw_payee.as_deref(),
+                Some(row.row.unpaired_own_transfer),
+            ),
             _ => Ok(Vec::new()),
         })
         .collect::<Result<Vec<_>>>()?;
@@ -2143,6 +2624,7 @@ mod tests {
             account: None,
             own: false,
             bank_transfer: false,
+            broker_category: None,
             in_analytics: None,
         });
         (db, account, category, ops)
@@ -2594,7 +3076,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved.linked, 1);
-        assert_eq!(existing_sources(db.conn(), &booked, None).unwrap().len(), 1);
+        assert_eq!(
+            existing_sources(db.conn(), &booked, None, None)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -2867,20 +3354,22 @@ mod tests {
                 .join("Operations Sun Nov 01 2026-Wed Nov 04 2026.xlsx"),
         )
         .unwrap();
+        // Старая общая привязка не назначает произвольный счёт для данного файла.
+        let savings = account(db.conn(), "Накопительный");
+        remember_self(db.conn(), Bank::Tbank, Some(&savings)).unwrap();
         let first = crate::auto_import::scan(db.conn_mut(), dir.path()).unwrap();
-        assert_eq!(first.added, 0);
-        // Именованный счёт программа создаст сама. До решения по неполному
-        // переводу ни счёт, ни движения не записываются.
-        assert_eq!(first.files[0].error.as_deref(), Some(NEED_TRANSFER_CHOICE));
-        assert_eq!(accounts::list(db.conn(), false).unwrap().len(), 0);
+        assert_eq!(first.files[0].error, None);
+        assert_eq!(first.added, 14);
+        let accounts = accounts::list(db.conn(), false).unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(
+            accounts.iter().find(|a| a.id == savings).unwrap().balance,
+            0
+        );
         assert!(crate::auto_import::scan(db.conn_mut(), dir.path())
             .unwrap()
             .files
             .is_empty());
-        let savings = account(db.conn(), "Накопительный");
-        remember_self(db.conn(), Bank::Tbank, Some(&savings)).unwrap();
-        let resolved = crate::auto_import::scan(db.conn_mut(), dir.path()).unwrap();
-        assert_eq!(resolved.added, 14, "{resolved:?}");
         assert_eq!(
             crate::import_log::history(db.conn(), 1).unwrap()[0].added,
             14
@@ -2908,8 +3397,8 @@ mod tests {
         // До явного решения редактируется только план.
         let p = crate::csv_import::preview(db.conn(), &path, None).unwrap();
         assert_eq!((p.self_transfers, p.self_account_id.as_deref()), (3, None));
-        assert!(p.needs_transfer_choice);
-        assert!(crate::csv_import::import(db.conn_mut(), &path, true, None).is_err());
+        assert!(!p.needs_transfer_choice);
+        assert_eq!(p.rows.iter().filter(|r| r.unpaired_own_transfer).count(), 3);
         assert!(crate::import_log::history(db.conn(), 1).unwrap().is_empty());
         assert_eq!(p.rows[13].kind, "Расход");
 
@@ -2951,9 +3440,9 @@ mod tests {
             n("SELECT count(*) FROM import_suggestions WHERE kind = 'transfer'"),
             0
         );
-        // Запомнено: следующая выписка сразу с переводами, повтор — ничего.
+        // Повтор учитывает решение у ранее записанной строки.
         let p = crate::csv_import::preview(c, &path, None).unwrap();
-        assert_eq!(p.self_account_id.as_deref(), Some(savings.as_str()));
+        assert_eq!(p.self_account_id, None);
         assert_eq!((p.valid, p.duplicates), (0, 14));
         assert_eq!(
             crate::csv_import::import(db.conn_mut(), &path, false, None)
@@ -2976,6 +3465,90 @@ mod tests {
         crate::csv_import::import_with(db.conn_mut(), &path, false, None, Some("")).unwrap();
         let p = crate::csv_import::preview_with(db.conn(), &path, None, Some(&savings)).unwrap();
         assert_eq!((p.valid, p.duplicates, p.to_transfers), (0, 11, 3));
+    }
+
+    #[test]
+    fn explicit_personal_and_external_self_stay_separate_in_a_broader_statement() {
+        use crate::csv_import::{self, BankReview};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("учебная.csv");
+        let header =
+            "Имя счёта;Дата операции;Сумма операции;Валюта операции;Статус;Категория;Описание\n";
+        let row = |account, clock, amount, payee| {
+            format!("{account};03.11.2026 {clock};{amount};RUB;Ок;Переводы;{payee}\n")
+        };
+        let personal = row("Карта А", "10:00:00", "-90", "Между своими счетами");
+        let external = row("Карта А", "12:00:00", "-70", "Себе в другой банк");
+        let masked = row("Карта Б", "15:00:00", "50", "Пополнение по СБП");
+        let first = format!("{header}{personal}{external}{masked}");
+        std::fs::write(&path, &first).unwrap();
+        let overrides = [(2, String::new()), (4, csv_import::UNPAIRED_OWN.into())].into();
+        let p =
+            csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides).unwrap();
+        assert_eq!(
+            p.rows
+                .iter()
+                .map(|r| r.unpaired_own_transfer)
+                .collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        let saved = csv_import::import_reviewed(
+            db.conn_mut(),
+            &path,
+            false,
+            None,
+            None,
+            BankReview {
+                expected_plan: p.bank_plan_digest.as_deref(),
+                decisions: &BTreeMap::new(),
+                overrides: &overrides,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.added, 3);
+        let later = format!(
+            "{first}{}{}",
+            row("Карта Б", "10:00:01", "90", "Между своими счетами"),
+            row("Карта Б", "12:00:01", "70", "Между своими счетами")
+        );
+        std::fs::write(&path, &later).unwrap();
+        let repeat = csv_import::preview(db.conn(), &path, None).unwrap();
+        assert_eq!(
+            (repeat.valid, repeat.duplicates, repeat.to_transfers),
+            (2, 3, 0)
+        );
+        assert_eq!(
+            repeat
+                .rows
+                .iter()
+                .map(|r| r.unpaired_own_transfer)
+                .collect::<Vec<_>>(),
+            [false, true, true, true, true]
+        );
+        csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+        let sums = crate::transactions::sum_filter(db.conn(), &Default::default()).unwrap();
+        assert_eq!((sums.income, sums.expense), (0, 9_000));
+        let amounts: BTreeMap<_, _> = accounts::list(db.conn(), false)
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.name, a.balance))
+            .collect();
+        assert_eq!(
+            amounts,
+            [
+                ("Карта А".to_owned(), -16_000),
+                ("Карта Б".to_owned(), 21_000)
+            ]
+            .into()
+        );
+        assert_eq!(
+            csv_import::import(db.conn_mut(), &path, false, None)
+                .unwrap()
+                .added,
+            0
+        );
     }
 
     /// Обе стороны перевода себе в одной выписке (карты на разных счетах) —
@@ -3076,7 +3649,7 @@ mod tests {
         )
         .unwrap();
         let auto = preview(&db, &BTreeMap::new());
-        assert!(auto.needs_transfer_choice);
+        assert!(!auto.needs_transfer_choice);
         assert_eq!(
             auto.rows
                 .iter()
@@ -3162,6 +3735,664 @@ mod tests {
         );
     }
 
+    #[test]
+    fn wider_statement_keeps_manual_match_and_records_the_missing_side() {
+        use crate::csv_import::{self, BankImportDecision, BankReview};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("свои.csv");
+        let header =
+            "Имя счёта;Дата операции;Сумма операции;Валюта операции;Статус;Категория;Описание\n";
+        let debit = "Карта А;10.11.2026 11:11:00;-100;RUB;Ок;Переводы;Между своими счетами\n";
+        let credit = "Карта Б;10.11.2026 11:11:01;100;RUB;Ок;Переводы;Между своими счетами\n";
+        for first_side in [debit, credit] {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            for name in ["Карта А", "Карта Б"] {
+                account(db.conn(), name);
+            }
+            std::fs::write(&path, format!("{header}{first_side}")).unwrap();
+            let (bank, ops) = read(&path).unwrap().unwrap();
+            let (mut parsed, extra) = to_parsed(db.conn(), bank, &ops, None, None).unwrap();
+            csv_import::create_categories(db.conn(), &mut parsed, &extra.categories).unwrap();
+            let mut manual = parsed.remove(0).input.unwrap();
+            manual.payee = Some("Ручная запись".into());
+            let id = crate::transactions::create(db.conn(), &manual).unwrap();
+            let review = csv_import::preview(db.conn(), &path, None).unwrap();
+            assert_eq!((review.linked, review.doubtful), (0, 1));
+            let saved = csv_import::import_reviewed(
+                db.conn_mut(),
+                &path,
+                false,
+                None,
+                None,
+                BankReview {
+                    expected_plan: review.bank_plan_digest.as_deref(),
+                    decisions: &[(
+                        2,
+                        BankImportDecision::Link {
+                            transaction_id: id.clone(),
+                        },
+                    )]
+                    .into(),
+                    overrides: &BTreeMap::new(),
+                },
+            )
+            .unwrap();
+            assert_eq!((saved.added, saved.linked), (0, 1));
+            assert!(
+                crate::transactions::get(db.conn(), &id)
+                    .unwrap()
+                    .unpaired_own_transfer
+            );
+            std::fs::write(&path, format!("{header}{debit}{credit}")).unwrap();
+            let next = csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+            assert_eq!((next.added, next.converted), (1, 0));
+            let balances: BTreeMap<_, _> = accounts::list(db.conn(), false)
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.name, a.balance))
+                .collect();
+            assert_eq!(
+                balances,
+                [
+                    ("Карта А".to_owned(), -10_000),
+                    ("Карта Б".to_owned(), 10_000)
+                ]
+                .into()
+            );
+            assert_eq!(
+                csv_import::preview(db.conn(), &path, None)
+                    .unwrap()
+                    .duplicates,
+                2
+            );
+            crate::import_log::undo(db.conn(), &saved.import_id).unwrap();
+            assert!(
+                !crate::transactions::get(db.conn(), &id)
+                    .unwrap()
+                    .unpaired_own_transfer
+            );
+        }
+    }
+
+    #[test]
+    fn broker_topups_and_savings_share_one_investment_account() {
+        use crate::{bank_analytics, csv_import, transactions};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let card = account(db.conn(), "Карта А");
+        let second = account(db.conn(), "Карта Б");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("банк.csv");
+        let header = "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Ваша категория;Описание;Учёт в аналитике\n";
+        let row = |account, amount, category, custom, payee, flag| {
+            format!(
+                "{account};10.11.2026 12:00:00;{amount};RUB;{category};{custom};{payee};{flag}\n"
+            )
+        };
+        let debit = row(
+            "Карта А",
+            "-100",
+            "Переводы",
+            "Пополнения инвестиций",
+            "Учебное начисление",
+            "Да",
+        );
+        let savings = row(
+            "Карта А",
+            "-100",
+            "Переводы",
+            "",
+            "Пополнение инвесткопилки",
+            "Нет",
+        );
+        let withdrawal = row(
+            "Карта Б",
+            "100",
+            "Переводы",
+            "",
+            "Вывод из инвесткопилки",
+            "Да",
+        );
+        let sample = format!("{header}{debit}{savings}{withdrawal}");
+        fs::write(&file, &sample).unwrap();
+        let p = csv_import::preview(db.conn(), &file, None).unwrap();
+        assert_eq!(p.planned_accounts.len(), 1);
+        let broker = p.planned_accounts[0].id.clone();
+        assert!(p.planned_accounts[0].is_broker);
+        assert_eq!(accounts::list(db.conn(), false).unwrap().len(), 2);
+        assert!(p.rows.iter().all(|r| r.kind == "Перевод" && !r.duplicate));
+        let saved = csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+        assert_eq!(saved.added, 3);
+        assert_eq!(
+            csv_import::import(db.conn_mut(), &file, false, None)
+                .unwrap()
+                .added,
+            0
+        );
+        let c = db.conn();
+        let balances = |c: &Connection| {
+            [card.as_str(), second.as_str(), broker.as_str()]
+                .map(|id| accounts::balance(c, id, None).unwrap())
+        };
+        assert_eq!(balances(c), [-20_000, 10_000, 10_000]);
+        let totals = transactions::sum_filter(c, &Default::default()).unwrap();
+        assert_eq!((totals.expense, totals.income), (0, 0));
+        let bank = bank_analytics::sums(c, &Default::default(), true)
+            .unwrap()
+            .sums;
+        assert_eq!((bank.expense, bank.income), (10_000, 10_000));
+        // При повторе сумма, до которой дотрагивались три разных назначения,
+        // должна сохранить каждое фактическое списание.
+        let all = accounts::list(c, false).unwrap();
+        let b = all.iter().find(|a| a.id == broker).unwrap();
+        assert_eq!(
+            (b.kind.as_str(), b.invest_kind.as_deref()),
+            ("investment", Some("broker"))
+        );
+        let undo = csv_import::preview(c, &file, None).unwrap();
+        assert!(undo.planned_accounts.is_empty());
+        crate::import_log::undo(db.conn(), &saved.import_id).unwrap();
+        assert_eq!(balances(db.conn()), [0, 0, 0]);
+    }
+
+    #[test]
+    fn separate_broker_statements_confirm_one_movement_in_either_order() {
+        use crate::csv_import;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("брокер.csv");
+        let header = "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\n";
+        let card = "Карта;10.11.2026 11:59:59;-314;RUB;Переводы;Пополнение инвестиций\n";
+        for (broker, first_credit, combined) in [
+            (
+                "Инвесткопилка;11.11.2026;314;RUB;Пополнения;Инвесткопилка\n",
+                true,
+                false,
+            ),
+            (
+                "Инвесткопилка;11.11.2026;314;RUB;Пополнения;Инвесткопилка\n",
+                false,
+                false,
+            ),
+            (
+                "Брокерский счёт;11.11.2026;314;RUB;Переводы;Между своими счетами\n",
+                false,
+                true,
+            ),
+            (
+                "Инвесткопилка;10.11.2026 12:00:01;314;RUB;Пополнения;Инвесткопилка\n",
+                true,
+                true,
+            ),
+        ] {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            let card_id = account(db.conn(), "Карта");
+            let load = |db: &mut Storage, rows: &str| {
+                fs::write(&path, format!("{header}{rows}")).unwrap();
+                csv_import::import(db.conn_mut(), &path, false, None).unwrap()
+            };
+            let (first, second) = if first_credit {
+                (broker, card)
+            } else {
+                (card, broker)
+            };
+            if combined {
+                assert_eq!(load(&mut db, &format!("{first}{second}")).added, 1);
+            } else {
+                assert_eq!(load(&mut db, first).added, 1);
+                let second_import = load(&mut db, second);
+                assert_eq!(second_import.added, 0);
+                assert_eq!(second_import.converted, usize::from(first_credit));
+            }
+            assert_eq!(load(&mut db, first).added, 0);
+            assert_eq!(load(&mut db, second).added, 0);
+            assert_eq!(load(&mut db, &format!("{card}{broker}")).added, 0);
+            let c = db.conn();
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM transactions", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            let accounts = accounts::list(c, false).unwrap();
+            assert_eq!(accounts.len(), 2);
+            assert_eq!(
+                accounts
+                    .iter()
+                    .find(|a| a.kind == "investment")
+                    .unwrap()
+                    .balance,
+                31_400
+            );
+            assert_eq!(accounts::balance(c, &card_id, None).unwrap(), -31_400);
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM bank_legs", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn broker_confirmation_respects_the_selected_card_and_repeated_statement() {
+        use crate::csv_import::{self, BankReview};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let a = account(db.conn(), "Карта А");
+        let b = account(db.conn(), "Карта Б");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("взносы.csv");
+        let header = "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Ваша категория;Описание\n";
+        let outgoing = |name: &str, day| {
+            format!("{name};{day}.11.2026;-100;RUB;Инвесткопилка;Накопления;Взнос\n")
+        };
+        let credit = "Инвесткопилка;11.11.2026;100;RUB;Переводы;;Инвесткопилка\n";
+        let write = |rows: String| fs::write(&path, format!("{header}{rows}")).unwrap();
+        write(format!(
+            "{}{}",
+            outgoing("Карта А", 10),
+            outgoing("Карта Б", 10)
+        ));
+        assert_eq!(
+            csv_import::import(db.conn_mut(), &path, false, None)
+                .unwrap()
+                .added,
+            2
+        );
+        let broker = accounts::list(db.conn(), false)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.kind == "investment")
+            .unwrap()
+            .id;
+        write(credit.to_owned());
+        let p = csv_import::preview(db.conn(), &path, None).unwrap();
+        assert!(p.rows[0].error.is_some());
+        assert!(csv_import::import(db.conn_mut(), &path, false, None).is_err());
+        assert_eq!(accounts::balance(db.conn(), &broker, None).unwrap(), 20_000);
+        let overrides = [(p.rows[0].line, a.clone())].into();
+        let p =
+            csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides).unwrap();
+        assert_eq!(p.duplicates, 1);
+        csv_import::import_reviewed(
+            db.conn_mut(),
+            &path,
+            false,
+            None,
+            None,
+            BankReview {
+                expected_plan: p.bank_plan_digest.as_deref(),
+                decisions: &BTreeMap::new(),
+                overrides: &overrides,
+            },
+        )
+        .unwrap();
+        write(format!(
+            "{}{credit}{}",
+            outgoing("Карта А", 10),
+            outgoing("Карта А", 12)
+        ));
+        let p = csv_import::preview(db.conn(), &path, None).unwrap();
+        assert_eq!(p.rows[2].category, "на «Брокерский счёт»");
+        let decisions = [(p.rows[2].line, csv_import::BankImportDecision::Add)].into();
+        assert_eq!(
+            csv_import::import_with_decisions(
+                db.conn_mut(),
+                &path,
+                false,
+                None,
+                None,
+                p.bank_plan_digest.as_deref(),
+                &decisions
+            )
+            .unwrap()
+            .added,
+            1
+        );
+        let c = db.conn();
+        assert_eq!(
+            [a, b, broker].map(|id| accounts::balance(c, &id, None).unwrap()),
+            [-20_000, -10_000, 30_000]
+        );
+    }
+
+    #[test]
+    fn ambiguous_broker_legs_in_one_file_cannot_post_the_same_balance_twice() {
+        use crate::csv_import;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("две-стороны.csv");
+        for label in ["Пополнение инвестиций", "Между своими счетами"]
+        {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            let card = account(db.conn(), "Карта");
+            fs::write(&path, format!("Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;-100;RUB;Переводы;{label}\nИнвесткопилка;11.11.2026;100;RUB;Переводы;Инвесткопилка\nБрокерский счёт;12.11.2026;100;RUB;Переводы;Инвесткопилка\n")).unwrap();
+            let p = csv_import::preview(db.conn(), &path, None).unwrap();
+            let broker = p.planned_accounts[0].id.clone();
+            assert!(p.rows.iter().all(|r| r.unpaired_own_transfer));
+            for (i, other) in [(0, &broker), (1, &card)] {
+                let overrides = [(p.rows[i].line, other.clone())].into();
+                let manual =
+                    csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides)
+                        .unwrap();
+                assert!(manual.rows[i].error.is_some());
+            }
+            assert_eq!(
+                csv_import::import(db.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                3
+            );
+            assert_eq!(
+                [&card, &broker].map(|id| accounts::balance(db.conn(), id, None).unwrap()),
+                [-10_000, 20_000]
+            );
+        }
+    }
+
+    #[test]
+    fn broker_label_on_the_broker_alone_pairs_a_unique_card_movement() {
+        use crate::csv_import;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("брокер.csv");
+        for broker_day in ["10.11.2026", "11.11.2026"] {
+            for card_amount in [-100, 100] {
+                let mut db = Storage::open_in_memory().unwrap();
+                crate::categories::seed_defaults(db.conn()).unwrap();
+                let card = account(db.conn(), "Карта");
+                let broker_amount = -card_amount;
+                fs::write(&path, format!("Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;{card_amount};RUB;Переводы;Между своими счетами\nИнвесткопилка;{broker_day};{broker_amount};RUB;Переводы;Инвесткопилка\n")).unwrap();
+                let broker = csv_import::preview(db.conn(), &path, None)
+                    .unwrap()
+                    .planned_accounts[0]
+                    .id
+                    .clone();
+                let result = csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+                assert_eq!(result.added, 1);
+                assert_eq!(
+                    [&card, &broker].map(|id| accounts::balance(db.conn(), id, None).unwrap()),
+                    [card_amount * 100, broker_amount * 100]
+                );
+                assert_eq!(
+                    csv_import::preview(db.conn(), &path, None)
+                        .unwrap()
+                        .duplicates,
+                    2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn broker_destination_keeps_ambiguous_and_manual_choices() {
+        use crate::csv_import::{self, BankReview};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let card = account(db.conn(), "Карта");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("переводы.csv");
+        fs::write(&path,"Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;-200;RUB;Прочие;Пополнение инвестиций\n").unwrap();
+        let p = csv_import::preview(db.conn(), &path, None).unwrap();
+        for &(v, own) in &[("@own", true), ("", false)] {
+            let overrides = [(p.rows[0].line, v.to_string())].into();
+            let p = csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides)
+                .unwrap();
+            assert!(p.planned_accounts.is_empty());
+            let saved = csv_import::import_reviewed(
+                db.conn_mut(),
+                &path,
+                false,
+                None,
+                None,
+                BankReview {
+                    expected_plan: p.bank_plan_digest.as_deref(),
+                    decisions: &BTreeMap::new(),
+                    overrides: &overrides,
+                },
+            )
+            .unwrap();
+            let again = csv_import::preview(db.conn(), &path, None).unwrap();
+            assert_eq!(
+                (
+                    again.duplicates,
+                    again.to_transfers,
+                    again.rows[0].unpaired_own_transfer
+                ),
+                (1, 0, own)
+            );
+            assert!(again.planned_accounts.is_empty());
+            crate::import_log::undo(db.conn(), &saved.import_id).unwrap();
+        }
+        let broker = |c: &Connection, name: &str, kind: &str, cur: &str| {
+            accounts::create(
+                c,
+                &AccountInput {
+                    name: name.into(),
+                    kind: "investment".into(),
+                    currency_code: cur.into(),
+                    opening_balance: 0,
+                    opening_date: "2026-01-01".into(),
+                    credit_limit: None,
+                    include_in_total: true,
+                    invest_kind: Some(kind.into()),
+                },
+            )
+            .unwrap()
+        };
+        broker(db.conn(), "Первый", "broker", "RUB");
+        broker(db.conn(), "Валютный", "broker", "USD");
+        broker(db.conn(), "ИИС", "iis", "RUB");
+        let one = csv_import::preview(db.conn(), &path, None).unwrap();
+        assert_eq!(one.rows[0].category, "на «Первый»");
+        broker(db.conn(), "Второй", "broker", "RUB");
+        let many = csv_import::preview(db.conn(), &path, None).unwrap();
+        assert!(many.rows[0].unpaired_own_transfer);
+        assert!(many.planned_accounts.is_empty());
+        assert_eq!(accounts::balance(db.conn(), &card, None).unwrap(), 0);
+    }
+
+    #[test]
+    fn same_second_transfers_require_the_original_statement_description() {
+        use crate::csv_import;
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("банк.csv");
+        let header =
+            "Имя счёта;Дата операции;Сумма операции;Валюта операции;Статус;Категория;Описание\n";
+        let row = |a, amount, payee| {
+            format!("{a};10.11.2026 12:00:00;{amount};RUB;Ок;Переводы;{payee}\n")
+        };
+        std::fs::write(
+            &path,
+            format!(
+                "{header}{}{}",
+                row("Карта А", "-100", "Между своими счетами"),
+                row("Карта Б", "100", "Между своими счетами")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            csv_import::import(db.conn_mut(), &path, false, None)
+                .unwrap()
+                .added,
+            1
+        );
+        let b = accounts::list(db.conn(), false)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "Карта Б")
+            .unwrap();
+        remember_self(db.conn(), Bank::Tbank, Some(&b.id)).unwrap();
+        let names = [
+            "Себе в другой банк",
+            "Пополнение брокерского счёта",
+            "Инвесткопилка",
+            "Перевод между своими картами",
+        ];
+        for name in names {
+            std::fs::write(&path, format!("{header}{}", row("Карта А", "-100", name))).unwrap();
+            let p = csv_import::preview(db.conn(), &path, None).unwrap();
+            assert_eq!(
+                (p.valid, p.duplicates, p.rows[0].unpaired_own_transfer),
+                (1, 0, !broker_movement(p.rows[0].transfer_group)),
+                "{name}"
+            );
+            assert_eq!(
+                csv_import::import(db.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                1
+            );
+            assert_eq!(
+                csv_import::import(db.conn_mut(), &path, false, None)
+                    .unwrap()
+                    .added,
+                0
+            );
+        }
+        // Новая полная пара по тем же двум счетам также сохраняет обе свои стороны.
+        let pair = format!(
+            "{header}{}{}",
+            row("Карта А", "-100", "Перевод между своими счетами"),
+            row("Карта Б", "100", "Перевод между своими счетами")
+        );
+        std::fs::write(&path, pair).unwrap();
+        assert_eq!(
+            csv_import::import(db.conn_mut(), &path, false, None)
+                .unwrap()
+                .added,
+            1
+        );
+        for name in ["Перевод между своими счетами", "Между своими счетами"]
+        {
+            for (account, amount) in [("Карта А", "-100"), ("Карта Б", "100")] {
+                std::fs::write(&path, format!("{header}{}", row(account, amount, name))).unwrap();
+                let p = csv_import::preview(db.conn(), &path, None).unwrap();
+                assert_eq!(
+                    (p.valid, p.duplicates, p.rows[0].kind.as_str()),
+                    (0, 1, "Перевод")
+                );
+            }
+        }
+        let accounts = accounts::list(db.conn(), false).unwrap();
+        assert_eq!(
+            accounts
+                .iter()
+                .find(|a| a.name == "Карта А")
+                .unwrap()
+                .balance,
+            -60_000
+        );
+    }
+
+    #[test]
+    fn mapped_csv_converted_in_journal_is_one_transfer_in_the_native_statement() {
+        use crate::csv_import::{self, profiles};
+        let dir = tempfile::tempdir().unwrap();
+        let mapped = dir.path().join("таблица.csv");
+        let native = dir.path().join("банк.csv");
+        let payee = "Между своими счетами";
+        std::fs::write(&native, format!("Имя счёта;Дата операции;Сумма операции;Валюта операции;Статус;Категория;Описание\nКарта А;20.10.2026 10:00:00;-100;RUB;Ок;Переводы;{payee}\nКарта Б;20.10.2026 10:00:01;100;RUB;Ок;Переводы;{payee}\n")).unwrap();
+        let old_key = format!("{}{}:2", profiles::SOURCE_KEY_PREFIX, "0".repeat(64));
+        for (original, legacy_key) in [(payee, None), ("", None), ("", Some(old_key.as_str()))] {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            let a = account(db.conn(), "Карта А");
+            let b = account(db.conn(), "Карта Б");
+            std::fs::write(
+                &mapped,
+                format!("Дата;Сумма;Получатель\n20.10.2026;-100;{original}\n"),
+            )
+            .unwrap();
+            let sample = profiles::inspect(&mapped, None, None).unwrap();
+            let opts = profiles::CsvImportOptions {
+                mapping: profiles::CsvMapping {
+                    headers: sample.headers,
+                    delimiter: sample.delimiter,
+                    encoding: sample.encoding,
+                    date_format: profiles::DateFormat::Standard,
+                    date: 0,
+                    amount: profiles::AmountColumn::Signed { column: 1 },
+                    payee: Some(2),
+                    note: None,
+                    currency: None,
+                },
+                decisions: Default::default(),
+            };
+            assert_eq!(
+                profiles::import(db.conn_mut(), &mapped, false, &a, &opts)
+                    .unwrap()
+                    .added,
+                1
+            );
+            let id: String = db
+                .conn()
+                .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+                .unwrap();
+            if let Some(legacy_key) = legacy_key {
+                db.conn()
+                    .execute(
+                        "UPDATE import_keys SET bank_payee=?1 WHERE transaction_id=?2",
+                        params![legacy_key, id],
+                    )
+                    .unwrap();
+            }
+            crate::transactions::update(
+                db.conn(),
+                &id,
+                &TxnInput {
+                    kind: "transfer".into(),
+                    date: "2026-10-20".into(),
+                    account_id: a.clone(),
+                    to_account_id: Some(b.clone()),
+                    amount: 10_000,
+                    to_amount: None,
+                    category_id: None,
+                    payee: None,
+                    note: None,
+                },
+            )
+            .unwrap();
+            for _ in 0..2 {
+                let review = csv_import::preview(db.conn(), &native, None).unwrap();
+                assert_eq!(
+                    (review.valid, review.duplicates),
+                    (0, 2),
+                    "исходное описание {original:?}"
+                );
+                assert_eq!(
+                    csv_import::import(db.conn_mut(), &native, false, None)
+                        .unwrap()
+                        .added,
+                    0
+                );
+            }
+            // У той же стороны могут сохраняться имена и из профиля, и из подтверждённой
+            // банковской связи. Оба узнаются независимо от порядка чтения таблиц.
+            if original == payee {
+                let alias = "Перевод между своими картами";
+                db.conn().execute("UPDATE import_links SET bank_payee=?1 WHERE transaction_id=?2 AND account_id=?3",
+                    params![format!("{}{alias}",crate::import_log::RAW_LINK_PREFIX),id,a]).unwrap();
+                let index = StatementTimes::load(db.conn(), &[]).unwrap();
+                for known in [payee, alias] {
+                    assert_eq!(index.matches_transfer_payee(&id, &a, known), Some(true));
+                }
+                assert_eq!(
+                    index.matches_transfer_payee(&id, &a, "Перевод самому себе"),
+                    Some(false)
+                );
+            }
+            let balances: BTreeMap<_, _> = accounts::list(db.conn(), false)
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.id, a.balance))
+                .collect();
+            assert_eq!(balances, [(a, -10_000), (b, 10_000)].into());
+        }
+    }
+
     fn manual_transfer(c: &Connection, from: &str, to: &str, date: &str) -> String {
         crate::transactions::create(
             c,
@@ -3204,7 +4435,7 @@ mod tests {
             assert_eq!(p.planned_accounts[0].currency_code, "EUR");
             assert_eq!(
                 (p.errors, p.duplicates, p.needs_transfer_choice),
-                (0, 0, true)
+                (0, 0, false)
             );
         }
         let p = write(&[
@@ -3214,7 +4445,7 @@ mod tests {
         ]);
         assert_eq!(
             (p.errors, p.duplicates, p.needs_transfer_choice),
-            (0, 0, true)
+            (0, 0, false)
         );
         let p = write(&[
             ("Карта Б", "-100", "RUB"),
@@ -3644,8 +4875,8 @@ mod tests {
         let a = file("a.csv", format!("{head}{out}"));
         let b = file("b.csv", format!("{head}{inc}"));
         let both = file("both.csv", format!("{head}{out}{inc}"));
-        crate::csv_import::import_with(db.conn_mut(), &a, false, Some(&card), Some("")).unwrap();
-        crate::csv_import::import_with(db.conn_mut(), &b, false, Some(&deposit), Some("")).unwrap();
+        crate::csv_import::import(db.conn_mut(), &a, false, Some(&card)).unwrap();
+        crate::csv_import::import(db.conn_mut(), &b, false, Some(&deposit)).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
         let balance = |c: &Connection, acc: &str| -> i64 {
             n(c, &format!(
@@ -3765,14 +4996,12 @@ mod tests {
             crate::categories::seed_defaults(db.conn()).unwrap();
             let card = account(db.conn(), "Карта *1111");
             let deposit = account(db.conn(), "Вклад *2222");
-            let ia =
-                crate::csv_import::import_with(db.conn_mut(), &a, false, Some(&card), Some(""))
-                    .unwrap()
-                    .import_id;
-            let ib =
-                crate::csv_import::import_with(db.conn_mut(), &b, false, Some(&deposit), Some(""))
-                    .unwrap()
-                    .import_id;
+            let ia = crate::csv_import::import(db.conn_mut(), &a, false, Some(&card))
+                .unwrap()
+                .import_id;
+            let ib = crate::csv_import::import(db.conn_mut(), &b, false, Some(&deposit))
+                .unwrap()
+                .import_id;
             crate::csv_import::import_with(db.conn_mut(), &both, false, Some(&card), None).unwrap();
             let c = db.conn();
             assert_eq!(rows(c), [("transfer".to_string(), card.clone(), 50_000)]);
@@ -3883,8 +5112,8 @@ mod tests {
         let a = file("a.csv", format!("{head}{out}"));
         let b = file("b.csv", format!("{head}{inc}"));
         let both = file("both.csv", format!("{head}{out}{inc}"));
-        crate::csv_import::import_with(db.conn_mut(), &a, false, Some(&card), Some("")).unwrap();
-        crate::csv_import::import_with(db.conn_mut(), &b, false, Some(&deposit), Some("")).unwrap();
+        crate::csv_import::import(db.conn_mut(), &a, false, Some(&card)).unwrap();
+        crate::csv_import::import(db.conn_mut(), &b, false, Some(&deposit)).unwrap();
         let c = db.conn();
         let income: String = c
             .query_row(

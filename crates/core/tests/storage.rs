@@ -102,6 +102,59 @@ fn series_upgrade_preserves_legacy_preferences_and_restores_old_backup() {
 }
 
 #[test]
+fn upgrading_from_048_keeps_existing_transfers_and_personal_choices() {
+    use budget_core::{accounts, transactions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.db");
+    let options = opts(dir.path());
+    let (from, to, balance) = {
+        let old = Storage::open_with(&path, &options, &MIGRATIONS[..37]).unwrap();
+        let from = insert_account(&old);
+        let now = time::now_utc();
+        old.conn().execute(
+            "INSERT INTO accounts (id,name,type,currency_code,opening_balance,opening_date,created_at,updated_at)
+             VALUES ('reserve','Учебный резерв','debit','RUB',0,'2026-01-01',?1,?1)", [&now],
+        ).unwrap();
+        let to = "reserve".to_string();
+        old.conn()
+            .execute_batch(
+                "INSERT INTO categories(id,name,kind,created_at,updated_at)
+                                   VALUES ('gift','Подарок','expense','','')",
+            )
+            .unwrap();
+        old.conn().execute("INSERT INTO transactions(id,type,date,account_id,amount,to_account_id,to_amount,created_at,updated_at)
+             VALUES ('own','transfer','2026-10-20',?1,375,?2,375,'','')", params![from,to]).unwrap();
+        old.conn().execute("INSERT INTO transactions(id,type,date,account_id,amount,category_id,created_at,updated_at)
+             VALUES ('person','expense','2026-10-20',?1,375,'gift','','')", [&from]).unwrap();
+        old.conn()
+            .execute(
+                "INSERT INTO operation_inclusion VALUES ('person',?1,0)",
+                [&from],
+            )
+            .unwrap();
+        let balance = accounts::balance(old.conn(), &from, None).unwrap();
+        (from, to, balance)
+    };
+    let current = Storage::open(&path, &options).unwrap();
+    assert!(current.pre_migration_backup().is_some());
+    let c = current.conn();
+    let matched = transactions::list(c, &Default::default()).unwrap();
+    assert_eq!(matched.total, 2);
+    assert!(matched.items.iter().all(|row| !row.unpaired_own_transfer));
+    let own = transactions::get(c, "own").unwrap();
+    assert_eq!(
+        (own.kind.as_str(), own.to_account_id),
+        ("transfer", Some(to.clone()))
+    );
+    assert_eq!(
+        transactions::get(c, "person").unwrap().inclusion_override,
+        Some(false)
+    );
+    assert_eq!(accounts::balance(c, &from, None).unwrap(), balance);
+    assert_eq!(accounts::balance(c, &to, None).unwrap(), 375);
+}
+
+#[test]
 fn repeat_upgrade_recognizes_paid_series_from_schema_29_and_its_backup() {
     use budget_core::reminders;
 
@@ -1131,5 +1184,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(35), "home_transfer_turnover");
     assert_eq!(at(36), "bank_analytics");
     assert_eq!(at(37), "operation_inclusion");
-    assert_eq!(LATEST_VERSION, 37);
+    assert_eq!(at(38), "unpaired_own_transfer");
+    assert_eq!(LATEST_VERSION, 38);
 }

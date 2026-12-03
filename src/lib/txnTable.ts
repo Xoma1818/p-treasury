@@ -121,7 +121,7 @@ function groupOf(r: TxnRow, g: Group): [string, string] {
   if (g === "day") return [t.date, formatDate(t.date)];
   if (g === "account") return [t.accountId, t.accountName];
   if (r.kind === "receipt") return ["receipt", "Чеки на несколько категорий"];
-  if (t.type === "transfer") return ["transfer", "Переводы"];
+  if (t.type === "transfer" || t.unpairedOwnTransfer) return ["transfer", "Переводы"];
   if (t.type === "adjustment") return ["adjustment", "Корректировки"];
   return [t.categoryId ?? "none", t.categoryName ?? "Без категории"];
 }
@@ -140,7 +140,7 @@ export function groupRows(items: Txn[], g: Group): RowGroup[] {
     }
     grp.rows.push(r);
     for (const t of r.kind === "txn" ? [r.txn] : r.parts) {
-      if (!t.effectiveIncluded || (t.type !== "expense" && t.type !== "income")) continue;
+      if (!t.effectiveIncluded || t.unpairedOwnTransfer || (t.type !== "expense" && t.type !== "income")) continue;
       grp.symbols.add(t.currencyCode);
       grp.total ??= { amount: 0, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits };
       grp.total.amount += t.type === "expense" ? -t.amount : t.amount;

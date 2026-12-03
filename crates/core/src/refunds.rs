@@ -55,7 +55,8 @@ struct Purchase {
 
 fn purchase(conn: &Connection, id: &str) -> Result<Purchase> {
     conn.query_row(
-        "SELECT type, date, account_id, amount, category_id, payee, status, debt_id, refund, spread_months
+        "SELECT CASE WHEN unpaired_own_transfer THEN 'transfer' ELSE type END,
+                date, account_id, amount, category_id, payee, status, debt_id, refund, spread_months
          FROM transactions WHERE id = ?1",
         [id],
         |r| {
