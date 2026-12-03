@@ -73,6 +73,10 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
             .build()?
         }
     };
+    #[cfg(windows)]
+    if let Err(e) = crate::appearance::apply_current(&w) {
+        eprintln!("значок окна быстрого ввода: {e}");
+    }
     w.unminimize()?;
     w.show()?;
     w.set_focus()?;

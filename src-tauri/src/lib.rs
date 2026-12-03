@@ -1,3 +1,4 @@
+mod appearance;
 mod background;
 mod commands;
 mod files;
@@ -149,6 +150,12 @@ pub fn run() {
             }
             *state.lock_db() = db;
             app.manage(state);
+            #[cfg(windows)]
+            app.manage(appearance::WindowsAppearance::new(
+                data_dir,
+                test_dir,
+                portable.is_some(),
+            ));
             // Главное окно создаётся здесь, а не по tauri.conf.json ("create": false):
             // так тестам можно передать аргументы WebView2 (см. test_browser_args).
             if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
@@ -204,6 +211,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            appearance::sync_appearance_icon,
             commands::app_info,
             commands::drag_threshold,
             commands::get_settings,

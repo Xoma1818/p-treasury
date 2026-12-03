@@ -1,5 +1,7 @@
 // Типизированный доступ к командам ядра. UI не пишет SQL и не знает о базе.
 import { invoke } from "@tauri-apps/api/core";
+import type { UiPalette } from "./look";
+import type { Theme } from "./theme";
 declare global { interface Window { __ptBeforeImport?: () => Promise<void>; } }
 
 export interface AppInfo {
@@ -2079,6 +2081,8 @@ export const isTauri = () => "__TAURI_INTERNALS__" in window;
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  syncAppearanceIcon: (palette: UiPalette, theme: Exclude<Theme, "system">) =>
+    invoke<void>("sync_appearance_icon", { palette, theme }),
   dragThreshold: () => invoke<[number, number] | null>("drag_threshold"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),

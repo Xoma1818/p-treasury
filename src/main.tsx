@@ -6,6 +6,7 @@ import { App } from "./App";
 import { QuickWindow } from "./components/QuickWindow";
 import { CrashGuard } from "./components/Crash";
 import { isTauri } from "./lib/api";
+import { installAppearanceIcon } from "./lib/appearanceIcon";
 import { installSeenSections } from "./lib/motion";
 import { budgetQueryDefaults } from "./lib/queryPolicy";
 import { listenForAmountPrivacy } from "./lib/queries";
@@ -25,7 +26,8 @@ import "./pulse-screens.css";
 showLook(savedLook());
 
 // Одна и та же страница служит главному окну и окну быстрого ввода.
-const quick = isTauri() && /^quick(?:-\d+)?$/.test(getCurrentWindow().label);
+const windowLabel = isTauri() ? getCurrentWindow().label : "";
+const quick = /^quick(?:-\d+)?$/.test(windowLabel);
 if (quick) {
   showTheme(savedTheme());
   // Окно может оставаться скрытым между вызовами горячей клавишей.
@@ -37,6 +39,7 @@ if (quick) {
   });
 } else {
   applyTheme(savedTheme());
+  if (windowLabel === "main") installAppearanceIcon();
   installScale();
   installSeenSections();
 }
