@@ -3,7 +3,7 @@ import { FileUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type BankImportDecision, type CsvMapping, type ImportPreview, type ImportRow, type ImportSaved } from "../lib/api";
 import { CsvProfileEditor } from "./CsvProfileEditor";
-import { importRowExplanation } from "../lib/importRowExplanation";
+import { groupImportProblems, importProblem, importRowExplanation, transferPartnerLine } from "../lib/importRowExplanation";
 import { ImportHistoryDialog, MatchesDialog, StatementMatchSide } from "./ImportHistory";
 import { formatDate, monthBounds, today } from "../lib/dates";
 import { baseName, CSV, OFX, pickOpen, pickSave, STATEMENT, XLSX } from "../lib/files";
@@ -105,6 +105,7 @@ const IMPORT_ROW_FILTERS = [
 ] as const;
 
 type ImportRowFilter = (typeof IMPORT_ROW_FILTERS)[number]["value"];
+const IMPORT_PAGE_SIZE = 80;
 
 function importRowFilter(row: ImportRow): Exclude<ImportRowFilter, "all"> {
   if (row.error) return "error";
@@ -126,11 +127,11 @@ function importActionLabel(add: number, link: number, convert: number) {
   return label ? label[0].toUpperCase() + label.slice(1) : "Завершить разбор";
 }
 
-function previewRowStatus(row: ImportRow, bank: boolean, mapped: boolean, showAmounts: boolean, decision?: BankImportDecision) {
+function previewRowStatus(row: ImportRow, bank: boolean, mapped: boolean, showAmounts: boolean, accountMessages: ReadonlySet<string>, decision?: BankImportDecision) {
   if (decision?.action === "link") return "Свяжем с выбранной операцией.";
   if (decision?.action === "add") return "Добавим отдельную операцию.";
   if (decision?.action === "skip") return "Пропустим в этой загрузке.";
-  if (!showAmounts && row.error) return "Проверьте данные строки.";
+  if (row.error && !showAmounts) return importProblem(row.error, false, accountMessages);
   if (mapped && row.duplicate) return "Эта строка из того же файла уже была загружена.";
   if (mapped && row.maybe > 0) return "Похожа на запись в Kazna.";
   return importRowExplanation(row, bank);
@@ -145,14 +146,20 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const [path, setPath] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [activeMapping, setActiveMapping] = useState<CsvMapping | null>(null);
+  const [restoreArchived, setRestoreArchived] = useState(false);
   const [mapperOpen, setMapperOpen] = useState(false);
   const [decisions, setDecisions] = useState<Record<number, BankImportDecision>>({});
   const [reviewLine, setReviewLine] = useState<number | null>(null);
   const summaryFocus = useRef<HTMLHeadingElement>(null);
+  const resultFocus = useRef<HTMLDivElement>(null);
+  const bankFields = useRef<HTMLFieldSetElement>(null);
+  const tableViewport = useRef<HTMLDivElement>(null);
+  const pickerOpen = useRef(false);
   const restoreFocus = useRef(false);
   const settings = useSettings().data;
   const showAmounts = !!settings && settings.hide_amounts !== "1";
   const [rowFilter, setRowFilter] = useState<ImportRowFilter>("all");
+  const [pageIndex, setPageIndex] = useState(0);
   const rowsByFilter = useMemo(() => {
     const groups: Record<ImportRowFilter, ImportRow[]> = {
       all: preview?.rows ?? [],
@@ -166,6 +173,21 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     for (const row of groups.all) groups[importRowFilter(row)].push(row);
     return groups;
   }, [preview]);
+  const bank = !!preview?.bank;
+  const accountMessages = useMemo(() => new Set(preview?.accountIssues?.map(i => i.message)), [preview]);
+  const problems = useMemo(() => groupImportProblems(rowsByFilter.error, showAmounts, accountMessages), [rowsByFilter, showAmounts, accountMessages]);
+  const paired = useMemo(() => rowsByFilter.duplicate.filter(row => transferPartnerLine(row, bank)).length, [rowsByFilter, bank]);
+  const previousRows = rowsByFilter.duplicate.length - paired;
+  const filtered = rowsByFilter[rowFilter];
+  const page = Math.min(pageIndex, Math.max(0, Math.ceil(filtered.length / IMPORT_PAGE_SIZE) - 1));
+  const startRow = page * IMPORT_PAGE_SIZE;
+  useEffect(() => {
+    if (tableViewport.current) tableViewport.current.scrollTop = 0;
+  }, [rowFilter, page, path]);
+  const filterRows = (value: ImportRowFilter) => {
+    setRowFilter(value);
+    setPageIndex(0);
+  };
   const reviewRows = preview?.bank || activeMapping ? rowsByFilter.review : [];
   const remaining = reviewRows.filter((r) => !decisions[r.line]);
   const chosen = Object.values(decisions);
@@ -180,12 +202,16 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const [accountId, setAccountId] = useState<string | null>(null);
   const [transferOverrides, setTransferOverrides] = useState<Record<number, string>>({});
   const [transferLine, setTransferLine] = useState<number | null>(null);
-  const [loaded, setLoaded] = useState<ImportSaved | null>(null);
+  const [loaded, setLoaded] = useState<(ImportSaved & { skippedErrors: number; duplicates: number; paired: number }) | null>(null);
   const result = loaded && [
     `Загружено операций: ${loaded.added}`,
     loaded.converted > 0 && `стали переводами: ${loaded.converted}`,
     loaded.linked > 0 && `связано с вашими записями: ${loaded.linked}`,
+    loaded.duplicates > 0 && `повторов пропущено: ${loaded.duplicates}`,
+    loaded.paired > 0 && `вторых сторон переводов: ${loaded.paired}`,
+    !!loaded.restoredAccounts && `восстановлено счетов: ${loaded.restoredAccounts}`,
     skipped > 0 && `по вашему выбору пропущено: ${skipped}`,
+    loaded.skippedErrors > 0 && `пропущено с ошибками: ${loaded.skippedErrors}`,
     loaded.suggested > 0 && `совпадений на проверку: ${loaded.suggested}`,
     !!loaded.analyticsRows && `строк с банковской аналитикой: ${loaded.analyticsRows}`,
   ].filter(Boolean).join(", ");
@@ -195,48 +221,86 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const [saved, setSaved] = useState<string | null>(null);
   const accounts = (useAccounts().data ?? []).filter((a) => !a.archived);
   const plannedAccounts = preview?.plannedAccounts ?? [];
-  const choices = [...accounts, ...plannedAccounts.map(a => ({ ...a, currencySymbol: a.currencyCode, archived: false }))];
+  const proposedRestore = preview?.accountsToRestore ?? [];
+  const restoreAccounts = proposedRestore.filter(a =>
+    a.lines.some(line => !decisions[line] || decisions[line].action === "add"));
+  const canPlanRestore = !restoreArchived && !!preview?.accountIssues?.some(i => i.reason === "archived" && i.accounts.length);
+  const saveWithAccounts = restoreAccounts.length
+    ? `Восстановить ${restoreAccounts.length} ${plural(restoreAccounts.length, "счёт", "счёта", "счетов")} и ${saveLabel.toLowerCase()}`
+    : saveLabel;
+  const choices = [...accounts, ...[...plannedAccounts, ...proposedRestore].map(a => ({ ...a, currencySymbol: a.currencyCode, archived: false }))];
   const statementAccounts = new Set(preview?.rows.filter(row => !row.error).map(row => row.accountId));
   const showFallback = preview?.bank !== "Т-Банк" || preview?.needsFallbackAccount !== false;
+  const needsAccount = bank && showFallback && (rowsByFilter.error.some(row =>
+    row.error === "выберите счёт для этой выписки") || preview?.accountIssues?.some(i => i.reason === "ambiguous"));
+  const allInvalid = !!preview?.rows.length && preview.errors === preview.rows.length;
   const qc = useQueryClient();
 
   // Предпросмотр, по которому идёт загрузка: пока новый не пришёл, кнопки
   // загрузки выключены, а ответ на устаревший запрос не показывается.
   const [pending, setPending] = useState(false);
   const allAccountedFor = !pending && !mapperOpen && !!preview?.rows.length
-    && rowsByFilter.duplicate.length === preview.rows.length && actionable === 0;
+    && rowsByFilter.duplicate.length > 0 && rowsByFilter.duplicate.length + preview.errors === preview.rows.length && actionable === 0;
   const request = useRef(0);
+  const reading = useRef(false);
   const [localSaveGuard] = useState(() => new ImportSaveGuard());
   const saveGuard = suppliedSaveGuard ?? localSaveGuard;
   const dismiss = () => {
     if (!saveGuard.busy) onClose();
   };
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (loaded && !saving) resultFocus.current?.focus();
+  }, [loaded, saving]);
   const load = async (
     p: string,
     account: string | null = accountId,
     mapping: CsvMapping | null = null,
     overrides: Record<number, string> = transferOverrides,
-    editingTransfer = false,
+    keepChoices = false,
+    restore: boolean | "auto" = restoreArchived,
   ) => {
     if (saveGuard.busy) return;
     const n = ++request.current;
+    reading.current = true;
     setError(null);
     setLoaded(null);
-    if (!editingTransfer) setDecisions({});
+    if (!keepChoices) setDecisions({});
     setReviewLine(null);
     setLoadedAccount(null);
     setPending(true);
     setPath(p);
     try {
-      const r = await api.importPreview(p, account, null, mapping, overrides);
+      let planRestore = restore === true;
+      let r = await api.importPreview(p, account, null, mapping, overrides, planRestore);
       if (n !== request.current) return;
-      if (Object.keys(overrides).length && preview?.fileDigest.split(":")[0] !== r.fileDigest.split(":")[0]) {
-        throw new Error("Файл изменился. Нажмите «Проверить снова» и заново уточните переводы.");
+      // Первый запрос находит прежний счёт. Если весь файл заблокирован, сразу
+      // рассчитываем вариант с восстановлением. Оба запроса только читают данные.
+      if (restore === "auto" && r.errors > 0 && r.errors === r.rows.length &&
+        r.accountIssues?.some(issue => issue.reason === "archived" && issue.accounts.length)) {
+        const original = r;
+        try {
+          r = await api.importPreview(p, account, null, mapping, overrides, true);
+          planRestore = true;
+        } catch (e) {
+          if (n !== request.current) return;
+          setError(String(e));
+        }
+        if (original.fileDigest.split(":")[0] !== r.fileDigest.split(":")[0])
+          throw new Error("Файл изменился во время проверки. Нажмите «Проверить снова».");
+      }
+      if (n !== request.current) return;
+      const hasChoices = Object.keys(overrides).length > 0 || (keepChoices && Object.keys(decisions).length > 0);
+      if (hasChoices && preview?.fileDigest.split(":")[0] !== r.fileDigest.split(":")[0]) {
+        setPreview(null);
+        setTransferOverrides({});
+        setDecisions({});
+        throw new Error("Файл изменился. Нажмите «Проверить снова» и заново проверьте строки.");
       }
       setPreview(r);
+      setRestoreArchived(planRestore);
       setTransferOverrides(overrides);
-      if (editingTransfer && preview) {
+      if (keepChoices && preview) {
         const previous = new Map(preview.rows.map(row => [row.line, row]));
         setDecisions(current => Object.fromEntries(r.rows.filter(row =>
           current[row.line] && row.maybe > 0 && JSON.stringify(previous.get(row.line)) === JSON.stringify(row)
@@ -245,25 +309,36 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         if (rowFilter !== "all" && !r.rows.some(row => importRowFilter(row) === rowFilter)) setRowFilter("all");
       } else {
         setTransferLine(null);
-        setRowFilter("all");
+        filterRows("all");
       }
-      setAccountId(r.accountId);
+      const needsExplicitAccount = !account && r.accountIssues?.some(issue => issue.reason === "ambiguous");
+      setAccountId(needsExplicitAccount ? null : r.accountId);
       setActiveMapping(mapping);
       if (mapping) setMapperOpen(false);
     } catch (e) {
       if (n !== request.current) return;
-      setPreview(null);
-      setTransferOverrides({});
+      if (!keepChoices) {
+        setPreview(null);
+        setTransferOverrides({});
+      }
       setError(String(e));
     } finally {
-      if (n === request.current) setPending(false);
+      if (n === request.current) {
+        reading.current = false;
+        setPending(false);
+      }
     }
   };
+  const previewRecovery = (restore: boolean) => {
+    if (path) void load(path, accountId, activeMapping, transferOverrides, true, restore);
+  };
   const loadNew = (p: string) => {
+    setPreview(null);
     setMapperOpen(false);
     setActiveMapping(null);
     setAccountId(null);
-    return load(p, null, null, {});
+    setRestoreArchived(false);
+    return load(p, null, null, {}, false, "auto");
   };
   const setTransferChoice = (row: ImportRow, choice: string) => {
     if (!path || pending || saving) return;
@@ -293,10 +368,20 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   // Файл, брошенный в окно: сразу предпросмотр.
   useEffect(() => {
     if (initialPath) void loadNew(initialPath);
+    return () => { request.current++; };
   }, [initialPath]);
   const choose = async () => {
-    const p = await pickOpen([STATEMENT, CSV]);
-    if (p) await loadNew(p);
+    if (pickerOpen.current || saveGuard.busy) return;
+    const n = request.current;
+    pickerOpen.current = true;
+    try {
+      const p = await pickOpen([STATEMENT, CSV]);
+      if (p && n === request.current && !saveGuard.busy) void loadNew(p);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      pickerOpen.current = false;
+    }
   };
   const template = async () => {
     setSaved(null);
@@ -310,19 +395,21 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     }
   };
   const commit = async (skipErrors: boolean) => {
-    if (pending || mapperOpen || unresolved || !preview || !path) return;
+    if (reading.current || pending || mapperOpen || unresolved || !preview || !path || !canCommit || allInvalid) return;
     await saveGuard.run(async () => {
     setSaving(true);
     setError(null);
     try {
-      setLoaded(await api.importCsv(
+      const saved = await api.importCsv(
         path, preview.fileDigest, skipErrors,
         preview.bank || activeMapping ? accountId : null,
         null,
         activeMapping ? { ...activeMapping, decisions: Object.fromEntries(Object.entries(decisions).map(([line, d]) => [line, d.action === "add"])) } : null,
         preview.bank ? decisions : undefined,
         preview.bank ? transferOverrides : undefined,
-      ));
+        restoreArchived,
+      );
+      setLoaded({ ...saved, skippedErrors: skipErrors ? preview.errors : 0, duplicates: previousRows, paired });
       setLoadedAccount(preview.bank && statementAccounts.size === 1 ? [...statementAccounts][0] ?? null : activeMapping ? accountId : null);
       setPreview(null);
       await qc.invalidateQueries();
@@ -356,7 +443,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       if (row.linkedTo) for (const match of preview.matches?.[row.line] ?? []) used.add(match.id);
     }
     return <StatementRowReview key={reviewRow.line} row={reviewRow} matches={preview.matches?.[reviewRow.line] ?? []}
-      bank={!!preview.bank} currencySymbol={accounts.find((a) => a.id === reviewRow.accountId)?.currencySymbol}
+      bank={!!preview.bank} currencySymbol={choices.find((a) => a.id === reviewRow.accountId)?.currencySymbol}
       showAmounts={showAmounts} used={used} initial={decisions[reviewRow.line]} hasNext={!!nextRow} onBack={finishReview}
       onAccept={(choice) => {
         setDecisions((previous) => ({ ...previous, [reviewRow.line]: choice }));
@@ -370,15 +457,17 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     <Modal title="Импорт выписки или CSV" onClose={dismiss} dismissDisabled={saving} wide>
       <section className="import-overview-source" aria-labelledby="import-source-title">
         <div className="import-overview-intro">
-          <h2 id="import-source-title">Файл для загрузки</h2>
-          <p className="muted">Сбер — PDF, Т-Банк — CSV или Excel. Для других CSV можно сопоставить столбцы.</p>
+          <h2 id="import-source-title" data-testid={preview?.bank ? "import-bank" : undefined}>
+            {preview?.bank ? `Выписка ${preview.bank}` : "Файл для загрузки"}
+          </h2>
+          {!preview && <p className="muted">Сбер — PDF, Т-Банк — CSV или Excel. Для других CSV можно сопоставить столбцы.</p>}
         </div>
         <div className="import-overview-controls">
           <button type="button" className={preview ? "btn import-overview-pick" : "btn primary import-overview-pick"} disabled={saving} onClick={choose}>
             <DecorativeIcon icon={FileUp} size="control" />
             Выбрать файл
           </button>
-          {path && !mapperOpen && (
+          {path && !mapperOpen && (!allInvalid || canPlanRestore || needsAccount) && (
             <button type="button" className="btn" disabled={pending || saving} onClick={() => load(path, accountId, activeMapping)} title="Перечитать файл после исправлений">
               Проверить снова
             </button>
@@ -401,6 +490,11 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
             Kazna подбирает категории по правилам и данным банка, а новые помечает «(новая)».
             Повторы пропускаются, возвраты отмечаются отдельно. Найденные ручные операции связываются со строками выписки.
           </p>
+          {preview?.rows.some(row => row.transferGroup) && <p className="hint" data-testid="import-transfer-policy">
+            Перевод человеку входит в расходы, от человека — в доходы. Переводы между своими счетами видны в журнале и меняют остатки.
+            В режиме «Без переводов» они исключены из итогов Kazna. Если банк не указал владельца, учтём сумму как доход или расход.
+            Это можно уточнить в строке ниже.
+          </p>}
         </details>
         <PendingStatus busy={pending}>Проверяем файл…</PendingStatus>
       </section>
@@ -409,48 +503,25 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
           key={path}
           path={path}
           accounts={accounts}
+          showAmounts={showAmounts}
           initial={activeMapping && accountId ? { mapping: activeMapping, accountId } : null}
           pending={pending}
           onPreview={({ mapping, accountId }) => { void load(path, accountId, mapping, {}); }}
           onClose={() => { setMapperOpen(false); setError(null); }}
         />
       )}
-      {preview?.bank && (
-        <fieldset className="row import-bank" disabled={saving} style={{ border: 0, padding: 0, margin: 0 }}>
-          <span className="bank-chip" data-testid="import-bank">
-            Выписка {preview.bank}
-          </span>
-          {plannedAccounts.length > 0 && <div className="import-account-plan" data-testid="import-planned-accounts">
-            <strong>Новые счета · {plannedAccounts.length}</strong>
-            <ul>{plannedAccounts.map(a => <li key={a.id}>
-              {a.name} · {a.currencyCode}{a.isBroker && " · для учёта вложений"}
-            </li>)}</ul>
-            <p className="hint">Создадим при сохранении. Начальный остаток — ноль. Если на начало выписки уже были деньги, укажите остаток в разделе «Счета».</p>
-          </div>}
-          {preview.bank === "Т-Банк" && !showFallback && <p className="hint">Счёт каждой строки определён по названию и валюте из выписки.</p>}
-          {showFallback && <Field label={preview.bank === "Т-Банк" ? "Счёт для неопределённых строк" : "На какой счёт"}
-            hint="Используется для строк, где не удалось однозначно определить счёт. Запомним выбор для следующих выписок.">
-            {(id) => <AccountSelect id={id} name="importAccount" accounts={accounts} value={accountId ?? ""} onChange={(v) => load(path!, v || null, null, {})} />}
-          </Field>}
-          {preview.rows.some(row => row.transferGroup) && <p className="hint" data-testid="import-transfer-policy">
-            Перевод человеку входит в расходы, от человека — в доходы. Переводы между своими счетами видны в журнале и меняют остатки.
-            В режиме «Без переводов» они исключены из итогов Kazna. Если банк не указал владельца, учтём сумму как доход или расход.
-            Это можно уточнить в строке ниже.
-          </p>}
-          {preview.rows.some(r => !r.error && !r.duplicate && r.unpairedOwnTransfer && (r.transferGroup === "broker" || r.transferGroup === "savings") && transferOverrides[r.line] === undefined) &&
-            <p className="hint">У некоторых вложений известна только одна сторона. Второй счёт можно выбрать в строке кнопкой «Уточнить перевод». Если брокерский счёт был заведён как карта, в разделе «Счета» укажите для него тип «Брокерский счёт / ИИС» и вид «Брокерский счёт».</p>}
-        </fieldset>
-      )}
       {preview && !mapperOpen && (
         <section className="import-overview-preview" aria-labelledby="import-preview-title">
           <div className="import-overview-heading">
             <h2 id="import-preview-title" ref={summaryFocus} tabIndex={-1}>
-              {allAccountedFor ? "Все строки уже учтены" : reviewRows.length && !unresolved ? "Итог перед сохранением" : "Проверка перед загрузкой"}
+              {allInvalid ? "Пока нет строк для загрузки" : allAccountedFor ? (preview.errors ? "Остальные строки уже учтены" : "Все строки уже учтены")
+                : reviewRows.length && !unresolved ? "Итог перед сохранением" : "Проверка перед загрузкой"}
             </h2>
             <p data-testid="import-summary" className={preview.errors ? "warn" : "muted"}>
               {baseName(path!)}: строк {preview.rows.length}, без ошибок {preview.rows.length - preview.errors}
               {preview.errors > 0 && `, с ошибками ${preview.errors}`}
-              {preview.duplicates > 0 && `, уже загружено раньше ${preview.duplicates}`}
+              {previousRows > 0 && `, уже загружено раньше ${previousRows}`}
+              {paired > 0 && `, вторых сторон переводов ${paired}`}
               {preview.toTransfers > 0 && `, станут переводами ${preview.toTransfers}`}
               {toLink > 0 && `, свяжутся с вашими записями ${toLink}`}
               {preview.doubtful > 0 && (activeMapping
@@ -460,6 +531,46 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
             </p>
             {allAccountedFor && canUpdateAnalytics && <p className="hint">Можно обновить отметки и категории из этой выписки для режима «Как в банке».</p>}
           </div>
+          {proposedRestore.length > 0 && <div className="import-restore-plan" data-testid="import-restore-plan">
+            {restoreAccounts.length > 0 ? <>
+              <strong>Выписка относится к закрытым счетам · {restoreAccounts.length}</strong>
+              <ul>{restoreAccounts.map(a => <li key={a.id}>{a.name} · {a.currencyCode}</li>)}</ul>
+              <p>При загрузке вернём эти счета из закрытых.</p>
+            </> : <strong>Для выбранных действий счета можно оставить закрытыми.</strong>}
+            <button type="button" className="link" disabled={pending || saving} data-testid="statement-keep-archived"
+              onClick={() => previewRecovery(false)}>Оставить счета закрытыми</button>
+          </div>}
+          {preview.errors > 0 && <div className="import-problems" data-testid="import-problems">
+            <strong>{allInvalid ? "Что мешает загрузке" : `Строки с ошибками · ${preview.errors}`}</strong>
+            <ul>{problems.slice(0, 3).map(([reason, count]) =>
+              <li key={reason}>{reason} <span className="muted">({count})</span></li>)}</ul>
+            {problems.length > 3 && <p className="hint">Остальные причины указаны в строках таблицы.</p>}
+            {needsAccount && !accounts.length && !canPlanRestore && <p>Добавьте счёт в валюте выписки в разделе «Счета».</p>}
+            {canPlanRestore && !allInvalid && <button type="button" className="link" disabled={pending || saving}
+              data-testid="statement-restore-preview" onClick={() => previewRecovery(true)}>
+              Предпросмотр с восстановлением счетов
+            </button>}
+            {!allInvalid && rowFilter !== "error" && <button type="button" className="link" disabled={pending || saving}
+              onClick={() => { filterRows("error"); tableViewport.current?.focus(); }}>Показать строки с ошибками</button>}
+            {allInvalid && !canPlanRestore && !needsAccount && <p>После исправлений нажмите «Проверить снова» или выберите другой файл.</p>}
+          </div>}
+          {preview?.bank && (
+            <fieldset ref={bankFields} className="row import-bank" disabled={pending || saving} style={{ border: 0, padding: 0, margin: 0 }}>
+              {plannedAccounts.length > 0 && <div className="import-account-plan" data-testid="import-planned-accounts">
+                <strong>Новые счета · {plannedAccounts.length}</strong>
+                <ul>{plannedAccounts.map(a => <li key={a.id}>
+                  {a.name} · {a.currencyCode}{a.isBroker && " · для учёта вложений"}
+                </li>)}</ul>
+                <p className="hint">Создадим при сохранении. Начальный остаток — ноль. Если на начало выписки уже были деньги, укажите остаток в разделе «Счета».</p>
+              </div>}
+              {showFallback && accounts.length > 0 && <Field label={preview.bank === "Т-Банк" ? "Счёт для неопределённых строк" : "На какой счёт"}
+                hint="Используется для строк, где не удалось однозначно определить счёт. Запомним выбор для следующих выписок.">
+                {(id) => <AccountSelect id={id} name="importAccount" accounts={accounts} value={accountId ?? ""} onChange={(v) => load(path!, v || null, null, {})} />}
+              </Field>}
+              {preview.rows.some(r => !r.error && !r.duplicate && r.unpairedOwnTransfer && (r.transferGroup === "broker" || r.transferGroup === "savings") && transferOverrides[r.line] === undefined) &&
+                <p className="hint">У некоторых вложений известна только одна сторона. Второй счёт можно выбрать в строке кнопкой «Уточнить перевод». Если брокерский счёт был заведён как карта, в разделе «Счета» укажите для него тип «Брокерский счёт / ИИС» и вид «Брокерский счёт».</p>}
+            </fieldset>
+          )}
           {reviewRows.length > 0 && (
             <section className="statement-review-summary" aria-label="Итог по всему файлу" data-testid="statement-totals">
               <div><span>К добавлению</span><strong>{toLoad}</strong></div>
@@ -485,7 +596,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
               <Field label="Показать строки" hint="Фильтр меняет только вид таблицы. При загрузке учитывается весь файл.">
                 {(id) => (
                   <select id={id} name="importRowFilter" value={rowFilter} disabled={pending || saving}
-                    onChange={(e) => setRowFilter(e.target.value as ImportRowFilter)}>
+                    onChange={(e) => filterRows(e.target.value as ImportRowFilter)}>
                     {IMPORT_ROW_FILTERS.filter(({ value }) => value === "all" || rowsByFilter[value].length > 0)
                       .map(({ value, label }) => <option key={value} value={value}>{label} ({rowsByFilter[value].length})</option>)}
                   </select>
@@ -493,7 +604,14 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
               </Field>
             </div>
           )}
-          <div className="import-table" role="region" aria-label="Строки файла" tabIndex={0}>
+          {filtered.length > IMPORT_PAGE_SIZE && <div className="import-pages" aria-label="Страницы таблицы" role="group">
+            <span aria-live="polite">Строки {startRow + 1}–{Math.min(startRow + IMPORT_PAGE_SIZE, filtered.length)} из {filtered.length}</span>
+            <button type="button" className="btn small" disabled={pending || saving || page === 0}
+              onClick={() => setPageIndex(page - 1)}>Предыдущие</button>
+            <button type="button" className="btn small" disabled={pending || saving || startRow + IMPORT_PAGE_SIZE >= filtered.length}
+              onClick={() => setPageIndex(page + 1)}>Следующие</button>
+          </div>}
+          <div className="import-table" role="region" ref={tableViewport} aria-label="Строки файла" tabIndex={0}>
             <table className="table" data-testid="import-preview">
               <thead>
                 <tr>
@@ -508,7 +626,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                 </tr>
               </thead>
               <tbody>
-                {rowsByFilter[rowFilter].map((r) => (
+                {filtered.slice(startRow, startRow + IMPORT_PAGE_SIZE).map((r) => (
                   <tr key={r.line} className={r.error ? "bad" : r.duplicate || r.linkedTo || r.toTransfer ? "dup" : undefined} data-testid="import-row" data-error={r.error ? "1" : "0"} data-duplicate={r.duplicate ? "1" : "0"} data-linked={r.linkedTo ? "1" : "0"}>
                     <td>{r.line}</td>
                     <td>{/^\d{4}-\d{2}-\d{2}$/.test(r.date) ? formatDate(r.date) : r.date}</td>
@@ -538,7 +656,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                     )}
                     <td className="num">{showAmounts ? r.amount : HIDDEN_AMOUNT}</td>
                     <td className={r.error ? "error" : "muted"}>
-                      {previewRowStatus(r, !!preview.bank, !!activeMapping, showAmounts, decisions[r.line])}
+                      {previewRowStatus(r, bank, !!activeMapping, showAmounts, accountMessages, decisions[r.line])}
                       {settings && !r.maybe && preview.matches?.[r.line]?.length ? (
                         <details data-testid="import-preview-matches">
                           <summary>Сравнить с учётом</summary>
@@ -568,7 +686,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
           {saved}
         </p>
       )}
-      <div className={loaded ? "ok" : undefined} data-testid={loaded ? "import-done" : undefined}>
+      <div className={loaded ? "ok" : undefined} data-testid={loaded ? "import-done" : undefined} ref={resultFocus} tabIndex={loaded ? -1 : undefined}>
         <PendingStatus busy={saving} result={result ?? undefined}>Сохраняем операции…</PendingStatus>
         {loaded && loaded.suggested > 0 && (
           <button className="link" data-testid="open-matches" disabled={saving} onClick={() => setNext("matches")}>Разобрать</button>
@@ -582,11 +700,6 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       </div>
       <ErrorText error={error} />
       <div className="actions import-overview-actions">
-        {preview && !mapperOpen && !unresolved && preview.errors > 0 && canCommit && (
-          <button className="btn primary" disabled={pending || saving} aria-busy={saving} onClick={() => commit(true)}>
-            {actionable || canUpdateAnalytics ? `${saveLabel} (без строк с ошибками)` : "Завершить без загрузки"}
-          </button>
-        )}
         <span className="spacer" />
         <button className={allAccountedFor ? "btn primary" : "btn"} disabled={saving} onClick={dismiss}>
           Закрыть
@@ -596,9 +709,20 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
             Разобрать {unresolved} {plural(unresolved, "строку", "строки", "строк")}
           </button>
         )}
-        {preview && !mapperOpen && !unresolved && canCommit && (
-          <button className={preview.errors ? "btn" : "btn primary"} data-testid="statement-save" disabled={pending || saving || preview.errors > 0} aria-busy={saving} onClick={() => commit(false)} title={preview.errors ? "Сначала исправьте строки с ошибками" : undefined}>
-            {saveLabel}
+        {preview && !mapperOpen && allInvalid && (
+          canPlanRestore
+            ? <button type="button" className="btn primary" data-testid="statement-restore-preview" disabled={pending || saving}
+                onClick={() => previewRecovery(true)}>Предпросмотр с восстановлением счетов</button>
+            : <button type="button" className="btn primary" data-testid="statement-recover" disabled={pending || saving} onClick={() => {
+                if (!needsAccount) void load(path!, accountId, activeMapping);
+                else if (accounts.length) bankFields.current?.querySelector("select")?.focus();
+                else { dismiss(); useUi.getState().go("accounts"); }
+              }}>{needsAccount ? (accounts.length ? "Выбрать счёт" : "Открыть счета") : "Проверить снова"}</button>
+        )}
+        {preview && !mapperOpen && !unresolved && !allInvalid && canCommit && (
+          <button type="button" className="btn primary" data-testid="statement-save" disabled={pending || saving}
+            aria-busy={saving} onClick={() => commit(preview.errors > 0)}>
+            {saveWithAccounts}{preview.errors > 0 && ` · пропустить ${preview.errors} с ошибками`}
           </button>
         )}
       </div>

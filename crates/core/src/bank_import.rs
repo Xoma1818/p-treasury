@@ -17,7 +17,7 @@ use crate::{money, rules, settings, Error, Result};
 
 mod discovery;
 pub(crate) use discovery::create_accounts;
-pub use discovery::PlannedAccount;
+pub use discovery::{AccountIssue, PlannedAccount, StatementAccount};
 /// Банк, чью выписку узнали по содержимому файла.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bank {
@@ -560,6 +560,7 @@ const ALIASES: &[(&str, &[&str], &[&str])] = &[
     ("income", &[""], &["Прочие доходы"]),
 ];
 
+#[derive(Clone)]
 struct Account {
     id: String,
     name: String,
@@ -570,14 +571,14 @@ struct Account {
     broker: bool,
 }
 
-fn accounts(conn: &Connection) -> Result<Vec<Account>> {
+fn accounts(conn: &Connection, archived: bool) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(
         "SELECT a.id, a.name, a.currency_code, c.minor_units, a.type='investment',
                 a.type='investment' AND coalesce(a.invest_kind,'broker')='broker' FROM accounts a
          JOIN currencies c ON c.code = a.currency_code
-         WHERE a.type <> 'debt' AND a.archived_at IS NULL ORDER BY a.sort_order, a.name",
+         WHERE a.type <> 'debt' AND (a.archived_at IS NOT NULL)=?1 ORDER BY a.sort_order, a.name, a.id",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([archived], |r| {
         let name: String = r.get(1)?;
         Ok(Account {
             id: r.get(0)?,
@@ -1064,7 +1065,15 @@ pub(crate) fn to_parsed(
     account_id: Option<&str>,
     self_id: Option<&str>,
 ) -> Result<(Vec<Parsed>, crate::csv_import::Extra)> {
-    parse_with_transfers(conn, bank, ops, account_id, self_id, &BTreeMap::new())
+    parse_with_transfers(
+        conn,
+        bank,
+        ops,
+        account_id,
+        self_id,
+        &BTreeMap::new(),
+        false,
+    )
 }
 
 /// Строки одной даты, суммы и валюты сопоставляются по возможным направлениям
@@ -1406,10 +1415,21 @@ pub(crate) fn parse_with_transfers(
     account_id: Option<&str>,
     self_id: Option<&str>,
     overrides: &crate::csv_import::TransferOverrides,
+    restore: bool,
 ) -> Result<(Vec<Parsed>, crate::csv_import::Extra)> {
-    let mut accounts = accounts(conn)?;
+    let archived = if bank == Bank::Tbank {
+        accounts(conn, true)?
+    } else {
+        Vec::new()
+    };
+    let mut accounts = accounts(conn, false)?;
     let saved = remembered(conn)?;
-    let mut discovery = discovery::discover(conn, bank, ops, &mut accounts, &saved, account_id)?;
+    let archive = discovery::Archive {
+        accounts: &archived,
+        restore,
+    };
+    let mut discovery =
+        discovery::discover(conn, bank, ops, &mut accounts, &saved, account_id, &archive)?;
     let lk = crate::csv_import::lookup(conn)?;
     let mut cats: HashMap<(String, String), (String, String)> = HashMap::new();
     let mut stmt = conn.prepare(
@@ -1489,7 +1509,7 @@ pub(crate) fn parse_with_transfers(
                 .or_insert(op.date.as_str());
             *first = (*first).min(op.date.as_str());
         }
-        discovery::plan_brokers(conn, dates, &mut accounts, &mut discovery)?;
+        discovery::plan_brokers(conn, dates, &mut accounts, &mut discovery, &archive)?;
     }
     let by_id = |id: &str| accounts.iter().find(|a| a.id == id);
     let self_acc = self_id.and_then(by_id);
@@ -1651,6 +1671,7 @@ pub(crate) fn parse_with_transfers(
     let mut extra = crate::csv_import::Extra {
         needs_fallback_account: discovery.needs_fallback,
         planned_accounts: discovery.planned,
+        accounts_to_restore: discovery.restore,
         ..Default::default()
     };
     let mut transfer_seen = HashSet::new();
@@ -1725,7 +1746,7 @@ pub(crate) fn parse_with_transfers(
             }
             let account = account.ok_or_else(|| {
                 discovery::source_key(bank, op)
-                    .and_then(|k| discovery.errors.get(&k).cloned())
+                    .and_then(|k| discovery.errors.get(&k).map(|issue| issue.message.clone()))
                     .unwrap_or_else(|| "выберите счёт для этой выписки".into())
             })?;
             if let Some(cur) = op.currency.as_deref().filter(|c| *c != account.currency) {
@@ -1822,6 +1843,9 @@ pub(crate) fn parse_with_transfers(
                             confirmed_move = Some(id);
                         }
                     } else if !account.investment {
+                        if let Some(issue) = discovery.blocked_brokers.get(&account.currency) {
+                            return Err(issue.message.clone());
+                        }
                         let mut brokers = accounts
                             .iter()
                             .filter(|a| a.broker && a.currency == account.currency);
@@ -2226,6 +2250,16 @@ pub(crate) fn parse_with_transfers(
     extra
         .planned_accounts
         .retain(|a| used_accounts.contains(a.id.as_str()));
+    extra
+        .accounts_to_restore
+        .retain(|a| used_accounts.contains(a.id.as_str()));
+    extra.account_issues = discovery.errors.into_values().collect();
+    extra
+        .account_issues
+        .extend(discovery.blocked_brokers.into_values().filter(|issue| {
+            out.iter()
+                .any(|p| p.row.error.as_ref() == Some(&issue.message))
+        }));
     // При повторной загрузке показываем выбор, уже сохранённый в журнале,
     // включая ручную смену типа после первого импорта.
     let mut stored = conn.prepare_cached(
@@ -3501,6 +3535,7 @@ mod tests {
             None,
             None,
             BankReview {
+                restore_archived_accounts: false,
                 expected_plan: p.bank_plan_digest.as_deref(),
                 decisions: &BTreeMap::new(),
                 overrides: &overrides,
@@ -3636,6 +3671,7 @@ mod tests {
                 Some(&main),
                 None,
                 BankReview {
+                    restore_archived_accounts: false,
                     expected_plan: Some(plan),
                     decisions: &BTreeMap::new(),
                     overrides: choices,
@@ -3766,6 +3802,7 @@ mod tests {
                 None,
                 None,
                 BankReview {
+                    restore_archived_accounts: false,
                     expected_plan: review.bank_plan_digest.as_deref(),
                     decisions: &[(
                         2,
@@ -4022,6 +4059,7 @@ mod tests {
             None,
             None,
             BankReview {
+                restore_archived_accounts: false,
                 expected_plan: p.bank_plan_digest.as_deref(),
                 decisions: &BTreeMap::new(),
                 overrides: &overrides,
@@ -4146,6 +4184,7 @@ mod tests {
                 None,
                 None,
                 BankReview {
+                    restore_archived_accounts: false,
                     expected_plan: p.bank_plan_digest.as_deref(),
                     decisions: &BTreeMap::new(),
                     overrides: &overrides,
@@ -4485,6 +4524,7 @@ mod tests {
             Some(&card),
             None,
             BankReview {
+                restore_archived_accounts: false,
                 expected_plan: p.bank_plan_digest.as_deref(),
                 decisions: &BTreeMap::new(),
                 overrides: &choices,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ImportRow } from "./api";
-import { importRowExplanation } from "./importRowExplanation";
+import { groupImportProblems, importRowExplanation, transferPartnerLine } from "./importRowExplanation";
 
 function row(fields: Partial<ImportRow> = {}): ImportRow {
   return {
@@ -29,10 +29,23 @@ describe("пояснения в предпросмотре импорта", () =
     });
 
     expect(importRowExplanation(secondSide, true)).toContain("из строки №3");
+    expect(transferPartnerLine(secondSide, true)).toBe("3");
+    expect(transferPartnerLine(row({ duplicate: true }), true)).toBeUndefined();
     expect(importRowExplanation(secondSide, true)).toContain("операцию не добавим");
     expect(importRowExplanation(secondSide, false)).toContain("Распознано как повтор");
     expect(importRowExplanation(row({ duplicate: true, type: "Возврат" }), true))
       .toContain("операцию не добавим");
+  });
+
+  it("объединяет ошибки по причине и сохраняет подсказку о закрытом счёте при скрытии сумм", () => {
+    const archived = "связанный счёт «Учебная карта» в архиве";
+    const errors = ["сумма «123456,78x»", "сумма «55x»", archived, "значение 987654,32", null].map(error => row({ error }));
+    const groups = groupImportProblems(errors, false, new Set([archived]));
+    expect(groups).toEqual([
+      ["Не удалось прочитать сумму. Проверьте значение и десятичный разделитель.", 2],
+      [archived, 1],
+      ["Проверьте данные строки в исходном файле.", 1],
+    ]);
   });
 
   it("показывает связанную запись только когда её нашло ядро", () => {

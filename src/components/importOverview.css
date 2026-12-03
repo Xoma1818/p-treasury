@@ -67,6 +67,64 @@
   max-height: min(320px, 44dvh);
 }
 
+.modal.wide:has(> .import-overview-preview) {
+  width: 68rem;
+}
+
+.import-overview-actions {
+  border-block-start: 1px solid var(--border);
+}
+
+.import-overview-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.import-problems,
+.import-restore-plan {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-block: 10px;
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--over);
+  background: var(--over-soft);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.import-restore-plan {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.import-problems ul,
+.import-restore-plan ul {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+
+.import-problems p,
+.import-restore-plan p {
+  margin: 0;
+}
+
+.import-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+
+.import-overview-preview .import-table th:last-child {
+  min-width: 12rem;
+}
+
+.import-overview-preview .import-table td {
+  vertical-align: top;
+}
+
 .import-overview-help summary:focus-visible,
 .import-overview-preview .import-table:focus-visible {
   outline: 2px solid var(--accent);
