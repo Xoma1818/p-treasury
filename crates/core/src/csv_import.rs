@@ -1592,13 +1592,31 @@ fn apply_parsed(
     {
         return Ok(import_log::Saved::default());
     }
-    // Связь или пропуск не должны создавать категории из описания банковской строки.
-    extra.categories.retain(|(i, _)| {
+    let saves_operation = |row: &Parsed| {
         !matches!(
-            decisions.get(&parsed[*i].row.line),
+            decisions.get(&row.row.line),
             Some(BankImportDecision::Skip | BankImportDecision::Link { .. })
         )
-    });
+    };
+    extra
+        .categories
+        .retain(|(i, _)| saves_operation(&parsed[*i]));
+    if !decisions.is_empty()
+        && extra
+            .planned_accounts
+            .iter()
+            .any(|account| account.is_broker)
+    {
+        let used: HashSet<&str> = parsed
+            .iter()
+            .filter(|p| saves_operation(p))
+            .filter_map(|p| p.input.as_ref())
+            .flat_map(|t| std::iter::once(t.account_id.as_str()).chain(t.to_account_id.as_deref()))
+            .collect();
+        extra
+            .planned_accounts
+            .retain(|account| !account.is_broker || used.contains(account.id.as_str()));
+    }
     bank_import::create_accounts(conn, &extra.planned_accounts)?;
     create_categories(conn, &mut parsed, &extra.categories)?;
     if let Some((bank, ops)) = &bank {

@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { click, clickControl, money, openSection, start, stop, waitText } from "./app.mjs";
 
-test("Выписка автоматически различает своих и людей, сохраняет ручное уточнение при повторе", async () => {
-  const { browser, dataDir } = await start(undefined, { homeDefaults: true });
+function importControls(browser) {
   const id = name => `[data-testid="${name}"]`;
   const field = name => browser.$(id(name));
   const invoke = async (cmd, args = {}) => {
@@ -32,6 +31,12 @@ test("Выписка автоматически различает своих и
   const accounts = () => invoke("list_accounts", { includeArchived: false });
   const report = (today) => invoke("period_summary", { from: today, to: today });
   const ledger = () => invoke("list_transactions", { filter: { limit: 50 } });
+  return { id, field, invoke, openFile, closePreview, commit, accounts, report, ledger };
+}
+
+test("Выписка автоматически различает своих и людей, сохраняет ручное уточнение при повторе", async () => {
+  const { browser, dataDir } = await start(undefined, { homeDefaults: true });
+  const { id, field, invoke, openFile, closePreview, commit, accounts, report, ledger } = importControls(browser);
   const checkState = async (day, a, b, count, income, expense) => {
     assert.deepEqual(Object.fromEntries((await accounts()).map(row => [row.name, row.balance])), {
       "Учебная карта": a, "Учебный резерв": b,
@@ -119,6 +124,71 @@ test("Выписка автоматически различает своих и
     await openFile(cardOnly, /уже загружено раньше 2/);
     await closePreview();
     assert.deepEqual((await ledger()).items, normal);
+  } finally {
+    await stop(browser);
+  }
+});
+
+test("Пополнение инвестиций и Инвесткопилки уменьшает свободные деньги на карте и пополняет один брокерский счёт", async () => {
+  const { browser, dataDir } = await start(undefined, { homeDefaults: true });
+  const { id, field, invoke, openFile, closePreview, commit, accounts, report, ledger } = importControls(browser);
+  try {
+    await browser.$('[name="baseCurrency"]').waitForDisplayed({ timeout: 15000 });
+    const { today } = await invoke("app_info");
+    const name = "Учебная карта";
+    await invoke("finish_onboarding", { setup: {
+      baseCurrency: "RUB", defaultCategories: true,
+      accounts: [{ name, type: "debit", currencyCode: "RUB", openingBalance: 2_000_000,
+        openingDate: today, creditLimit: null, includeInTotal: true }],
+    } });
+    await browser.refresh();
+    await openSection(browser, "Операции");
+    const file = join(dataDir, "Учебные инвестиции.csv");
+    const day = today.split("-").reverse().join(".");
+    await writeFile(file, [
+      "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Статус;Категория;Описание;Учёт в аналитике",
+      `${name};${day} 12:00:00;-2500;RUB;Ок;Переводы;Пополнение инвестиций;Да`,
+      `${name};${day} 12:00:00;-2500;RUB;Ок;Переводы;Инвесткопилка;Да`,
+      `${name};${day} 15:00:00;-2000;RUB;Ок;Продукты;Учебный магазин;Да`,
+    ].join("\n"));
+
+    await openFile(file, /строк 3, без ошибок 3/);
+    await waitText(browser, id("import-planned-accounts"), /брокерский сч[её]т/i);
+    await closePreview();
+    assert.deepEqual((await accounts()).map(a => [a.name, a.balance]), [[name, 2_000_000]]);
+    assert.equal((await ledger()).total, 0);
+
+    await openFile(file, /строк 3, без ошибок 3/);
+    await commit(3);
+    await waitText(browser, id("txn-flow-expense"), money("2 000 ₽"));
+    const saved = await accounts();
+    assert.equal(saved.length, 2);
+    const card = saved.find(a => a.name === name);
+    const broker = saved.find(a => a.type === "investment");
+    assert.ok(broker, "После загрузки создан инвестиционный счёт");
+    assert.deepEqual([card.balance, broker.investKind, broker.balance], [1_300_000, "broker", 500_000]);
+    const journal = await ledger();
+    assert.equal(journal.total, 3);
+    const transfers = journal.items.filter(row => row.type === "transfer");
+    assert.equal(transfers.length, 2);
+    assert.notEqual(transfers[0].id, transfers[1].id);
+    for (const row of transfers) {
+      assert.deepEqual([row.accountId, row.toAccountId, row.amount], [card.id, broker.id, 250_000]);
+    }
+    const daily = await report(today);
+    assert.deepEqual([daily.income, daily.expense], [0, 200_000]);
+    const flow = await invoke("money_flow", { kind: "month", month: today.slice(0, 7) });
+    assert.deepEqual([flow.totalExpense, flow.invested, flow.saved], [200_000, 500_000, -700_000]);
+
+    await openFile(file, /уже загружено раньше 3/);
+    assert.equal(await field("import-planned-accounts").isExisting(), false);
+    if (await field("statement-save").isExisting()) await commit(0);
+    else await closePreview();
+    assert.deepEqual(await accounts(), saved);
+    assert.deepEqual((await ledger()).items.map(row => row.id), journal.items.map(row => row.id));
+    await openSection(browser, "Главная");
+    await waitText(browser, id("explain-balance"), money("18 000 ₽"));
+    await waitText(browser, id("home-free"), money("13 000 ₽"));
   } finally {
     await stop(browser);
   }

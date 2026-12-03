@@ -1502,7 +1502,7 @@ export interface ImportRow {
 }
 
 export interface ImportPreview {
-  plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string }[];
+  plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string; isBroker?: boolean }[];
   needsFallbackAccount?: boolean;
   analyticsRows?: number;
   fileDigest: string;

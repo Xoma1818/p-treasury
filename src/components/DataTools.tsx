@@ -422,7 +422,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
           </span>
           {plannedAccounts.length > 0 && <div className="import-account-plan" data-testid="import-planned-accounts">
             <strong>Новые счета · {plannedAccounts.length}</strong>
-            <ul>{plannedAccounts.map(a => <li key={a.id}>{a.name} · {a.currencyCode}</li>)}</ul>
+            <ul>{plannedAccounts.map(a => <li key={a.id}>
+              {a.name} · {a.currencyCode}{a.isBroker && " · для учёта вложений"}
+            </li>)}</ul>
             <p className="hint">Создадим при сохранении. Начальный остаток — ноль. Если на начало выписки уже были деньги, укажите остаток в разделе «Счета».</p>
           </div>}
           {preview.bank === "Т-Банк" && !showFallback && <p className="hint">Счёт каждой строки определён по названию и валюте из выписки.</p>}
@@ -435,6 +437,8 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
             В режиме «Без переводов» они исключены из итогов Kazna. Если банк не указал владельца, учтём сумму как доход или расход.
             Это можно уточнить в строке ниже.
           </p>}
+          {preview.rows.some(r => !r.error && !r.duplicate && r.unpairedOwnTransfer && (r.transferGroup === "broker" || r.transferGroup === "savings") && transferOverrides[r.line] === undefined) &&
+            <p className="hint">У некоторых вложений известна только одна сторона. Второй счёт можно выбрать в строке кнопкой «Уточнить перевод». Если брокерский счёт был заведён как карта, в разделе «Счета» укажите для него тип «Брокерский счёт / ИИС» и вид «Брокерский счёт».</p>}
         </fieldset>
       )}
       {preview && !mapperOpen && (
@@ -509,11 +513,11 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                     <td>{r.line}</td>
                     <td>{/^\d{4}-\d{2}-\d{2}$/.test(r.date) ? formatDate(r.date) : r.date}</td>
                     <td>{r.unpairedOwnTransfer ? "Свой перевод" : r.type}
-                      {r.transferGroup && !r.error && r.accountId && <>
-                        <div className="hint" data-testid="import-transfer-source" aria-live={transferLine === r.line ? "polite" : undefined}>
+                      {r.transferGroup && r.accountId && <>
+                        {!r.error && <div className="hint" data-testid="import-transfer-source" aria-live={transferLine === r.line ? "polite" : undefined}>
                           {r.categorySource === "Из сохранённой операции" ? r.categorySource : transferOverrides[r.line] !== undefined ? "Ваш выбор" : "По выписке"}
                           {r.unpairedOwnTransfer && (r.type === "Доход" ? " · поступление" : " · списание")}
-                        </div>
+                        </div>}
                         {r.duplicate && r.type === "Перевод" ? null : transferLine === r.line
                         ? transferSelect(r)
                         : <button type="button" className="link small" disabled={pending || saving}
