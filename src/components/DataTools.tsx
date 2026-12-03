@@ -257,7 +257,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     account: string | null = accountId,
     mapping: CsvMapping | null = null,
     overrides: Record<number, string> = transferOverrides,
-    editingTransfer = false,
+    keepChoices = false,
     restore: boolean | "auto" = restoreArchived,
   ) => {
     if (saveGuard.busy) return;
@@ -265,7 +265,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     reading.current = true;
     setError(null);
     setLoaded(null);
-    if (!editingTransfer) setDecisions({});
+    if (!keepChoices) setDecisions({});
     setReviewLine(null);
     setLoadedAccount(null);
     setPending(true);
@@ -290,13 +290,17 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
           throw new Error("Файл изменился во время проверки. Нажмите «Проверить снова».");
       }
       if (n !== request.current) return;
-      if (Object.keys(overrides).length && preview?.fileDigest.split(":")[0] !== r.fileDigest.split(":")[0]) {
-        throw new Error("Файл изменился. Нажмите «Проверить снова» и заново уточните переводы.");
+      const hasChoices = Object.keys(overrides).length > 0 || (keepChoices && Object.keys(decisions).length > 0);
+      if (hasChoices && preview?.fileDigest.split(":")[0] !== r.fileDigest.split(":")[0]) {
+        setPreview(null);
+        setTransferOverrides({});
+        setDecisions({});
+        throw new Error("Файл изменился. Нажмите «Проверить снова» и заново проверьте строки.");
       }
       setPreview(r);
       setRestoreArchived(planRestore);
       setTransferOverrides(overrides);
-      if (editingTransfer && preview) {
+      if (keepChoices && preview) {
         const previous = new Map(preview.rows.map(row => [row.line, row]));
         setDecisions(current => Object.fromEntries(r.rows.filter(row =>
           current[row.line] && row.maybe > 0 && JSON.stringify(previous.get(row.line)) === JSON.stringify(row)
@@ -307,13 +311,16 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         setTransferLine(null);
         filterRows("all");
       }
-      setAccountId(r.accountId);
+      const needsExplicitAccount = !account && r.accountIssues?.some(issue => issue.reason === "ambiguous");
+      setAccountId(needsExplicitAccount ? null : r.accountId);
       setActiveMapping(mapping);
       if (mapping) setMapperOpen(false);
     } catch (e) {
       if (n !== request.current) return;
-      setPreview(null);
-      setTransferOverrides({});
+      if (!keepChoices) {
+        setPreview(null);
+        setTransferOverrides({});
+      }
       setError(String(e));
     } finally {
       if (n === request.current) {
@@ -321,6 +328,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         setPending(false);
       }
     }
+  };
+  const previewRecovery = (restore: boolean) => {
+    if (path) void load(path, accountId, activeMapping, transferOverrides, true, restore);
   };
   const loadNew = (p: string) => {
     setPreview(null);
@@ -528,7 +538,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
               <p>При загрузке вернём эти счета из закрытых.</p>
             </> : <strong>Для выбранных действий счета можно оставить закрытыми.</strong>}
             <button type="button" className="link" disabled={pending || saving} data-testid="statement-keep-archived"
-              onClick={() => load(path!, accountId, activeMapping, {}, false, false)}>Оставить счета закрытыми</button>
+              onClick={() => previewRecovery(false)}>Оставить счета закрытыми</button>
           </div>}
           {preview.errors > 0 && <div className="import-problems" data-testid="import-problems">
             <strong>{allInvalid ? "Что мешает загрузке" : `Строки с ошибками · ${preview.errors}`}</strong>
@@ -537,7 +547,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
             {problems.length > 3 && <p className="hint">Остальные причины указаны в строках таблицы.</p>}
             {needsAccount && !accounts.length && !canPlanRestore && <p>Добавьте счёт в валюте выписки в разделе «Счета».</p>}
             {canPlanRestore && !allInvalid && <button type="button" className="link" disabled={pending || saving}
-              data-testid="statement-restore-preview" onClick={() => load(path!, accountId, activeMapping, {}, false, true)}>
+              data-testid="statement-restore-preview" onClick={() => previewRecovery(true)}>
               Предпросмотр с восстановлением счетов
             </button>}
             {!allInvalid && rowFilter !== "error" && <button type="button" className="link" disabled={pending || saving}
@@ -702,7 +712,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         {preview && !mapperOpen && allInvalid && (
           canPlanRestore
             ? <button type="button" className="btn primary" data-testid="statement-restore-preview" disabled={pending || saving}
-                onClick={() => load(path!, accountId, activeMapping, {}, false, true)}>Предпросмотр с восстановлением счетов</button>
+                onClick={() => previewRecovery(true)}>Предпросмотр с восстановлением счетов</button>
             : <button type="button" className="btn primary" data-testid="statement-recover" disabled={pending || saving} onClick={() => {
                 if (!needsAccount) void load(path!, accountId, activeMapping);
                 else if (accounts.length) bankFields.current?.querySelector("select")?.focus();

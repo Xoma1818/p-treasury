@@ -46,8 +46,8 @@ test("Архивный счёт возвращается только вмест
     return ledger.items.map(row => row.id).sort();
   };
   const header = "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Статус;Категория;Описание;Учёт в аналитике";
-  const row = (amount, category, title) => [
-    accountName, today.split("-").reverse().join(".") + " 10:00:00", amount, "RUB", "Ок", category, title, "Да",
+  const row = (amount, category, title, name = accountName) => [
+    name, today.split("-").reverse().join(".") + " 10:00:00", amount, "RUB", "Ок", category, title, "Да",
   ].join(";");
   const statement = join(dir, "Учебная выписка.csv");
   const mixed = join(dir, "Выписка с ошибкой.csv");
@@ -121,4 +121,38 @@ test("Архивный счёт возвращается только вмест
   await waitText(browser, `${dialog}//*[@role="alert"]`, /нет.*(строк|операций)/i);
   assert.equal(await field("statement-save").isExisting(), false);
   await check(false, 104500, 3, 20000, 15500);
+  await close();
+
+  const reserve = "Учебный резерв";
+  const reserveId = await invoke("create_account", { input: {
+    name: reserve, type: "debit", currencyCode: "RUB", openingBalance: 0, openingDate: today,
+    creditLimit: null, includeInTotal: true,
+  } });
+  await invoke("archive_account", { id: reserveId, archived: true });
+  await writeFile(mixed, [header, row("-80", "Переводы", "Учебный перевод"),
+    row("-50", "Продукты", "Покупка с резерва", reserve)].join("\n"));
+  await pick(mixed);
+  await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 1, с ошибками 1/);
+  const transfer = browser.$('//tr[@data-testid="import-row"][contains(., "Учебный перевод")]');
+  await clickControl(browser, await transfer.$("button=Уточнить перевод"), "Уточнить перевод");
+  await transfer.$('select[name="transfer-row-account"]').selectByAttribute("value", "@own");
+  await waitText(browser, byTest("import-transfer-source"), /Ваш выбор/);
+  for (const [control, summary] of [
+    ["statement-restore-preview", /строк 2, без ошибок 2/],
+    ["statement-keep-archived", /строк 2, без ошибок 1, с ошибками 1/],
+    ["statement-restore-preview", /строк 2, без ошибок 2/],
+  ]) {
+    await clickControl(browser, await field(control), "Изменить план восстановления");
+    await waitText(browser, byTest("import-summary"), summary);
+    assert.match(await transfer.getText(), /Свой перевод[\s\S]*Ваш выбор/);
+  }
+  await clickControl(browser, await field("statement-save"), "Сохранить выписку с уточнением");
+  await waitText(browser, byTest("import-done"), /Загружено операций: 2.*восстановлено счетов: 1/);
+  const balances = Object.fromEntries((await accounts()).map(a => [a.name, a.balance]));
+  assert.deepEqual(balances, { [accountName]: 96500, [reserve]: -5000 });
+  const journal = await invoke("list_transactions", { filter: { limit: 10 } });
+  assert.equal(journal.total, 5);
+  assert.equal(journal.items.find(tx => tx.payee === "Учебный перевод").unpairedOwnTransfer, true);
+  const summary = await invoke("period_summary", { from: today, to: today });
+  assert.deepEqual([summary.income, summary.expense], [20000, 20500]);
 });

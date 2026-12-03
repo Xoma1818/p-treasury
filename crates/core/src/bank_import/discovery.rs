@@ -253,10 +253,12 @@ pub(super) fn discover(
         } else {
             planned_id(&key)
         };
-        let bound = saved.get(&key).unwrap_or(&id);
+        // Автосозданный брокер мог служить только второй стороной перевода
+        // с другой карты. Его общий ID не подтверждает источник этой выписки.
+        let bound = saved.get(&key).or_else(|| (!is_broker).then_some(&id));
         if let Some(account) = accounts
             .iter()
-            .find(|a| &a.id == bound && a.currency == currency)
+            .find(|a| Some(&a.id) == bound && a.currency == currency)
         {
             out.targets.insert(key, account.id.clone());
             continue;
@@ -264,7 +266,7 @@ pub(super) fn discover(
         if let Some(a) = archive
             .accounts
             .iter()
-            .find(|a| &a.id == bound && a.currency == currency)
+            .find(|a| Some(&a.id) == bound && a.currency == currency)
         {
             out.archived_source(key, name, a, accounts, archive.restore);
             continue;
@@ -316,14 +318,17 @@ pub(super) fn discover(
             out.errors.insert(key, issue("conflictingHistory", format!("строки «{name}» раньше загружались на разные счета. Сверьте предыдущие импорты перед повторной загрузкой"), vec![]));
             continue;
         }
+        let archived_namesake = |a: &Account| {
+            a.currency == currency
+                && (a.lower == lower || (is_broker && a.id == id))
+                && (!is_broker || a.broker)
+        };
         let candidates = history.unwrap_or_else(|| {
             if named.is_empty() {
                 archive
                     .accounts
                     .iter()
-                    .filter(|a| {
-                        a.currency == currency && a.lower == lower && (!is_broker || a.broker)
-                    })
+                    .filter(|a| archived_namesake(a))
                     .map(|a| a.id.clone())
                     .collect()
             } else {
@@ -345,7 +350,7 @@ pub(super) fn discover(
                 // недостаточно: владелец проверяет его в архиве отдельно.
                 if let Some(a) = closed
                     .first()
-                    .filter(|a| closed.len() == 1 && a.lower == lower)
+                    .filter(|a| closed.len() == 1 && archived_namesake(a))
                 {
                     out.archived_source(key, name, a, accounts, archive.restore);
                 } else {

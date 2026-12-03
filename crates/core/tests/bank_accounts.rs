@@ -28,6 +28,90 @@ fn archived(c: &Connection) -> i64 {
 }
 
 #[test]
+fn archived_binding_precedes_namesake_and_preserves_deleted_bank_rows() {
+    let mut db = Storage::open_in_memory().unwrap();
+    categories::seed_defaults(db.conn()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("collision.csv");
+    let first = "Карта;;02.02.2026;-9,50;RUB;Ок;Кафе;;Учебная покупка;Да\n";
+    std::fs::write(&file, format!("{HEADER}{first}")).unwrap();
+    csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let (purchase, account): (String, String) = db
+        .conn()
+        .query_row("SELECT id,account_id FROM transactions", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    transactions::delete(db.conn(), &purchase).unwrap();
+    accounts::set_archived(db.conn(), &account, true).unwrap();
+    let twin = accounts::create(
+        db.conn(),
+        &accounts::AccountInput {
+            name: "Карта".into(),
+            kind: "debit".into(),
+            currency_code: "RUB".into(),
+            opening_balance: 0,
+            opening_date: "2026-01-01".into(),
+            credit_limit: None,
+            include_in_total: true,
+            invest_kind: None,
+        },
+    )
+    .unwrap();
+    std::fs::write(
+        &file,
+        format!("{HEADER}{first}Карта;;03.02.2026;-10,10;RUB;Ок;Кафе;;Новый обед;Да\n"),
+    )
+    .unwrap();
+    let blocked = csv_import::preview(db.conn(), &file, Some(&twin)).unwrap();
+    assert_eq!(
+        (blocked.errors, blocked.account_issues[0].reason),
+        (2, "archived")
+    );
+    let p = csv_import::preview_with_recovery(
+        db.conn(),
+        &file,
+        Some(&twin),
+        None,
+        &Default::default(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            p.valid,
+            p.duplicates,
+            p.accounts_to_restore[0].lines.as_slice()
+        ),
+        (1, 1, &[3][..])
+    );
+    assert_eq!(p.accounts_to_restore[0].account.id, account);
+    csv_import::import_reviewed(
+        db.conn_mut(),
+        &file,
+        false,
+        Some(&twin),
+        None,
+        csv_import::BankReview {
+            restore_archived_accounts: true,
+            expected_plan: p.bank_plan_digest.as_deref(),
+            overrides: &Default::default(),
+            decisions: &Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            count(db.conn(), "transactions"),
+            count(db.conn(), "import_deleted")
+        ),
+        (1, 1)
+    );
+    assert_eq!(accounts::balance(db.conn(), &account, None).unwrap(), -1010);
+    assert_eq!(accounts::balance(db.conn(), &twin, None).unwrap(), 0);
+}
+
+#[test]
 fn linking_or_skipping_existing_rows_does_not_reopen_an_account() {
     for action in ["auto", "skip", "link"] {
         let mut db = Storage::open_in_memory().unwrap();
@@ -365,6 +449,79 @@ fn rollback_does_not_leave_discovered_accounts_and_skipped_invalid_accounts() {
         .unwrap();
     csv_import::import(db.conn_mut(), &file, true, None).unwrap();
     assert_eq!(count(db.conn(), "accounts"), 3);
+}
+
+#[test]
+fn broker_alias_checks_legacy_import_before_using_the_generated_broker() {
+    let mut db = Storage::open_in_memory().unwrap();
+    categories::seed_defaults(db.conn()).unwrap();
+    let fallback = accounts::create(
+        db.conn(),
+        &accounts::AccountInput {
+            name: "Первый счёт".into(),
+            kind: "debit".into(),
+            currency_code: "RUB".into(),
+            opening_date: "2026-01-01".into(),
+            opening_balance: 0,
+            credit_limit: None,
+            include_in_total: true,
+            invest_kind: None,
+        },
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broker.csv");
+    let old = ";;01.02.2026;-8,50;RUB;Ок;Кафе;;Учебная покупка;Да\n";
+    std::fs::write(&file, format!("{HEADER}{old}")).unwrap();
+    csv_import::import(db.conn_mut(), &file, false, Some(&fallback)).unwrap();
+    db.conn()
+        .execute("DELETE FROM bank_leg_versions", [])
+        .unwrap();
+    std::fs::write(
+        &file,
+        format!("{HEADER}Другая карта;;02.02.2026;-50;RUB;Ок;Переводы;;Пополнение инвестиций;Да\n"),
+    )
+    .unwrap();
+    csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let broker = accounts::list(db.conn(), false)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.kind == "investment")
+        .unwrap()
+        .id;
+    for archived in [false, true] {
+        accounts::set_archived(db.conn(), &broker, archived).unwrap();
+        for name in ["Инвесткопилка", "Брокерский счёт"] {
+            std::fs::write(&file, format!("{HEADER}{name}{old}")).unwrap();
+            for choice in [None, Some(broker.as_str())] {
+                let p = csv_import::preview_with_recovery(
+                    db.conn(),
+                    &file,
+                    choice,
+                    None,
+                    &Default::default(),
+                    true,
+                )
+                .unwrap();
+                assert_eq!((p.errors, p.valid, p.accounts_to_restore.len()), (1, 0, 0));
+                assert_eq!(p.account_issues[0].accounts[0].id, fallback);
+                assert!(csv_import::import(db.conn_mut(), &file, false, choice).is_err());
+            }
+            let p = csv_import::preview(db.conn(), &file, Some(&fallback)).unwrap();
+            assert_eq!((p.duplicates, p.errors), (1, 0));
+        }
+    }
+    let saved = csv_import::import(db.conn_mut(), &file, false, Some(&fallback)).unwrap();
+    assert_eq!(
+        (
+            saved.added,
+            saved.restored_accounts,
+            count(db.conn(), "transactions")
+        ),
+        (0, 0, 2)
+    );
+    assert_eq!(accounts::balance(db.conn(), &fallback, None).unwrap(), -850);
+    assert_eq!(accounts::balance(db.conn(), &broker, None).unwrap(), 5000);
 }
 
 #[test]
