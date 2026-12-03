@@ -652,7 +652,21 @@ fn transfer_category(category: &str) -> bool {
 struct StatementTimes {
     stamps: HashMap<String, HashMap<String, String>>,
     /// У ручного перевода исходного описания банка до первого сопоставления нет.
-    transfer_payees: HashMap<String, HashMap<String, String>>,
+    transfer_payees: HashMap<String, HashMap<String, HashSet<String>>>,
+}
+
+/// Исходное описание строки для сравнений в SQLite. Старый ключ без имени
+/// или неизвестный служебный формат не доказывает совпадение либо различие.
+fn source_payee_sql() -> String {
+    let csv = crate::csv_import::profiles::SOURCE_KEY_PREFIX;
+    let link = crate::import_log::RAW_LINK_PREFIX;
+    let csv_payload = format!("substr(bank_payee,length('{csv}')+1)");
+    let separator = format!("instr({csv_payload},char(31))");
+    format!("nullif(CASE
+        WHEN substr(bank_payee,1,length('{link}'))='{link}' THEN substr(bank_payee,length('{link}')+1)
+        WHEN substr(bank_payee,1,length('{csv}'))='{csv}' THEN
+            CASE WHEN {separator}>0 THEN substr({csv_payload},{separator}+1) END
+        WHEN substr(bank_payee,1,1)<>char(31) THEN bank_payee END,'')")
 }
 
 impl StatementTimes {
@@ -672,34 +686,36 @@ impl StatementTimes {
                     .insert(source, stamp);
             }
         }
-        let mut names = conn.prepare(
-            "SELECT k.transaction_id,k.account_id,k.bank_payee FROM import_keys k
+        let mut names = conn.prepare(&format!(
+            "SELECT transaction_id,account_id,{} FROM (
+             SELECT k.transaction_id,k.account_id,k.bank_payee FROM import_keys k
              JOIN transactions t ON t.id=k.transaction_id AND t.type='transfer'
              WHERE k.kind IN ('income','expense')
              UNION ALL SELECT id,account_id,bank_payee FROM import_deleted
                WHERE kind='transfer' AND bank_payee<>''
              UNION ALL SELECT l.transaction_id,l.account_id,l.bank_payee FROM import_links l
-             JOIN transactions t ON t.id=l.transaction_id AND t.type='transfer'",
-        )?;
-        for row in names.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))? {
-            let (id, account, name) = row?;
-            let raw = name
-                .strip_prefix(crate::import_log::RAW_LINK_PREFIX)
-                .unwrap_or(&name);
+             JOIN transactions t ON t.id=l.transaction_id AND t.type='transfer')",
+            source_payee_sql()
+        ))?;
+        for row in names.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
+        })? {
+            let (id, account, Some(raw)) = row? else {
+                continue;
+            };
             index
                 .transfer_payees
                 .entry(id)
                 .or_default()
-                .insert(account, raw.into());
+                .entry(account)
+                .or_default()
+                .insert(raw);
         }
         Ok(index)
     }
 
-    fn transfer_payee(&self, id: &str, account: &str) -> Option<&str> {
-        self.transfer_payees
-            .get(id)?
-            .get(account)
-            .map(String::as_str)
+    fn matches_transfer_payee(&self, id: &str, account: &str, raw: &str) -> Option<bool> {
+        Some(self.transfer_payees.get(id)?.get(account)?.contains(raw))
     }
 
     fn rank(&self, account: &str, id: &str, stamp: Option<&str>) -> Option<u8> {
@@ -727,10 +743,7 @@ fn transfer_repeat(
     // Для зачисления из другой выписки to_parsed уже определил исходящий счёт.
     let rank = |id: &str| {
         stamps.iter().try_fold(0, |rank, (account, stamp, payee)| {
-            if known
-                .transfer_payee(id, account)
-                .is_some_and(|raw| raw != *payee)
-            {
+            if known.matches_transfer_payee(id, account, payee) == Some(false) {
                 return None;
             }
             known.rank(account, id, *stamp).map(|side| rank + side)
@@ -815,14 +828,15 @@ fn plain_to_convert(
     times: &StatementTimes,
     stamp: Option<&str>,
 ) -> Result<Option<String>> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT t.id FROM import_keys k JOIN transactions t ON t.id = k.transaction_id
          WHERE k.account_id = ?1 AND k.kind = ?2 AND k.bank_date = ?3 AND k.bank_amount = ?4
-           AND k.bank_payee = ?5 AND t.type = k.kind AND t.account_id = k.account_id
+           AND {} = ?5 AND t.type = k.kind AND t.account_id = k.account_id
            AND t.split_id IS NULL AND t.refund = 0 AND t.debt_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of = t.id)
          ORDER BY t.created_at, t.id",
-    )?;
+        source_payee_sql()
+    ))?;
     let ids = stmt
         .query_map(
             params![plain.account_id, plain.kind, plain.date, plain.amount, raw],
@@ -849,11 +863,12 @@ fn plain_blocked(
     times: &StatementTimes,
     stamp: Option<&str>,
 ) -> Result<bool> {
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT k.transaction_id FROM import_keys k
          WHERE k.account_id = ?1 AND k.kind = ?2 AND k.bank_date = ?3 AND k.bank_amount = ?4
-           AND k.bank_payee = ?5",
-    )?;
+           AND {} = ?5",
+        source_payee_sql()
+    ))?;
     let ids = stmt
         .query_map(
             params![plain.account_id, plain.kind, plain.date, plain.amount, raw],
@@ -1167,7 +1182,7 @@ fn known_transfer_sides(
             continue;
         };
         if let Some(pos) = sides.iter().rposition(|(id, other)| {
-            times.transfer_payee(id, &account.id) == Some(op.payee.as_str())
+            times.matches_transfer_payee(id, &account.id, &op.payee) == Some(true)
                 && overrides.get(&op.line).is_none_or(|id| id == other)
         }) {
             found.insert(i, sides.swap_remove(pos));
@@ -1289,21 +1304,22 @@ pub(crate) fn parse_with_transfers(
     // При повторном импорте личный выбор «Доход / расход» у известной строки
     // остаётся в силе, в том числе если новая выписка содержит встречную сторону.
     let mut keep_separate = HashSet::new();
-    let mut saved_plain = conn.prepare_cached(
+    let source_payee = source_payee_sql();
+    let mut saved_plain = conn.prepare_cached(&format!(
         "SELECT EXISTS(SELECT 1 FROM import_keys k JOIN transactions t ON t.id=k.transaction_id
          LEFT JOIN bank_legs b ON b.transaction_id=t.id AND b.account_id=k.account_id
-         WHERE k.account_id=?1 AND k.kind=?2 AND k.bank_date=?3 AND k.bank_amount=?4 AND k.bank_payee=?5
+         WHERE k.account_id=?1 AND k.kind=?2 AND k.bank_date=?3 AND k.bank_amount=?4 AND {source_payee}=?5
          AND t.type=k.kind AND NOT t.unpaired_own_transfer
          AND (?6 IS NULL OR b.source_stamp IS NULL OR b.source_stamp=?6))
          OR EXISTS(SELECT 1 FROM transactions t WHERE t.account_id=?1 AND t.type=?2
              AND t.import_id IS NULL AND (
                 (t.date=?3 AND t.amount=?4 AND t.payee=?5)
                 OR EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id=t.id AND l.account_id=?1
-                    AND l.kind=?2 AND l.bank_date=?3 AND l.bank_amount=?4 AND l.bank_payee IN (?5,?7))
+                    AND l.kind=?2 AND l.bank_date=?3 AND l.bank_amount=?4 AND {source_payee}=?5)
                 OR EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id AND b.account_id=?1
                     AND b.bank_date=?3 AND b.signed_amount=CASE ?2 WHEN 'income' THEN ?4 ELSE -?4 END
                     AND b.source_stamp=?6)))",
-    )?;
+    ))?;
     if self_id.is_none() {
         for (i, op) in ops
             .iter()
@@ -1315,15 +1331,7 @@ pub(crate) fn parse_with_transfers(
             };
             let kind = if op.income { "income" } else { "expense" };
             if saved_plain.query_row(
-                params![
-                    a.id,
-                    kind,
-                    op.date,
-                    amount,
-                    op.payee,
-                    op.source_stamp,
-                    format!("{}{}", crate::import_log::RAW_LINK_PREFIX, op.payee)
-                ],
+                params![a.id, kind, op.date, amount, op.payee, op.source_stamp],
                 |r| r.get(0),
             )? {
                 keep_separate.insert(i);
@@ -1362,18 +1370,18 @@ pub(crate) fn parse_with_transfers(
     };
     let mut transfer_seen = HashSet::new();
     let mut previous_seen = HashMap::new();
-    let mut previous = conn.prepare_cached(
+    let mut previous = conn.prepare_cached(&format!(
         "WITH sides AS (
             SELECT transaction_id FROM import_links WHERE account_id=?1 AND kind=?2
-             AND bank_date=?3 AND bank_amount=?4 AND bank_payee IN (?5,?6)
+             AND bank_date=?3 AND bank_amount=?4 AND {source_payee}=?5
             UNION SELECT transaction_id FROM import_keys WHERE account_id=?1 AND kind=?2
-             AND bank_date=?3 AND bank_amount=?4 AND bank_payee=?5
+             AND bank_date=?3 AND bank_amount=?4 AND {source_payee}=?5
         ) SELECT CASE WHEN t.account_id=?1 THEN t.to_account_id ELSE t.account_id END
           FROM sides JOIN transactions t ON t.id=sides.transaction_id WHERE t.type='transfer'
-          AND (?8 IS NULL OR NOT EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id
-            AND b.account_id=?1 AND b.source_stamp<>?8))
-          ORDER BY t.created_at,t.id LIMIT 1 OFFSET ?7",
-    )?;
+          AND (?7 IS NULL OR NOT EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id
+            AND b.account_id=?1 AND b.source_stamp<>?7))
+          ORDER BY t.created_at,t.id LIMIT 1 OFFSET ?6",
+    ))?;
     let mut transfer_sources = Vec::new();
     let mut converting: HashSet<String> = HashSet::new();
     for (i, op) in ops.iter().enumerate() {
@@ -1486,7 +1494,6 @@ pub(crate) fn parse_with_transfers(
                                 op.date,
                                 amount,
                                 op.payee,
-                                format!("{}{}", crate::import_log::RAW_LINK_PREFIX, op.payee),
                                 *nth,
                                 op.source_stamp
                             ],
@@ -1911,15 +1918,10 @@ fn existing_sources(
 ) -> Result<Vec<RepeatMatch>> {
     // После ключа строки обычного CSV может храниться получатель из файла.
     // Сумма и дата без непустого совпадающего имени здесь недостаточны.
-    let same_raw = "(bank_payee = nullif(?6, '')
-        OR (substr(bank_payee, 1, length(?7)) = ?7
-            AND instr(substr(bank_payee, length(?7) + 1), char(31)) > 0
-            AND substr(bank_payee, length(?7)
-                + instr(substr(bank_payee, length(?7) + 1), char(31)) + 1)
-              = coalesce(nullif(?6, ''), nullif(?5, '')))
-        OR (substr(bank_payee, 1, length(?8)) = ?8
-            AND substr(bank_payee, length(?8) + 1)
-              = coalesce(nullif(?6, ''), nullif(?5, ''))))";
+    let same_raw = format!(
+        "({} = coalesce(nullif(?6, ''), nullif(?5, '')))",
+        source_payee_sql()
+    );
     let same_payee =
         format!("(bank_payee IN (coalesce(?5, ''), coalesce(?6, ?5, '')) OR {same_raw})");
     let sql = format!(
@@ -1946,14 +1948,14 @@ fn existing_sources(
             UNION ALL
             SELECT 0, t.id, 2 FROM transactions t WHERE date = ?1 AND account_id = ?2
               AND type = ?3 AND abs(amount) = ?4 AND coalesce(payee, '') = coalesce(?5, '')
-              AND (?9 IS NULL OR t.unpaired_own_transfer=?9)
+              AND (?7 IS NULL OR t.unpaired_own_transfer=?7)
               AND split_id IS NULL AND NOT EXISTS (
                   SELECT 1 FROM import_links l WHERE l.transaction_id = t.id AND l.account_id = ?2)
               AND NOT EXISTS (SELECT 1 FROM import_keys k WHERE k.transaction_id = t.id)
             UNION ALL
             SELECT 0, split_id, 2 FROM transactions t WHERE date = ?1
               AND account_id = ?2 AND type = ?3 AND coalesce(payee, '') = coalesce(?5, '')
-              AND split_id IS NOT NULL AND NOT coalesce(?9,0)
+              AND split_id IS NOT NULL AND NOT coalesce(?7,0)
             GROUP BY split_id HAVING sum(abs(amount)) = ?4
               AND sum(EXISTS (SELECT 1 FROM import_links l
                               WHERE l.transaction_id = t.id AND l.account_id = ?2)) = 0
@@ -1974,8 +1976,6 @@ fn existing_sources(
             t.amount,
             t.payee,
             raw,
-            crate::csv_import::profiles::SOURCE_KEY_PREFIX,
-            crate::import_log::RAW_LINK_PREFIX,
             unpaired_own
         ],
         |row| {
@@ -3514,6 +3514,112 @@ mod tests {
                 .balance,
             -60_000
         );
+    }
+
+    #[test]
+    fn mapped_csv_converted_in_journal_is_one_transfer_in_the_native_statement() {
+        use crate::csv_import::{self, profiles};
+        let dir = tempfile::tempdir().unwrap();
+        let mapped = dir.path().join("таблица.csv");
+        let native = dir.path().join("банк.csv");
+        let payee = "Между своими счетами";
+        std::fs::write(&native, format!("Имя счёта;Дата операции;Сумма операции;Валюта операции;Статус;Категория;Описание\nКарта А;20.10.2026 10:00:00;-100;RUB;Ок;Переводы;{payee}\nКарта Б;20.10.2026 10:00:01;100;RUB;Ок;Переводы;{payee}\n")).unwrap();
+        let old_key = format!("{}{}:2", profiles::SOURCE_KEY_PREFIX, "0".repeat(64));
+        for (original, legacy_key) in [(payee, None), ("", None), ("", Some(old_key.as_str()))] {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            let a = account(db.conn(), "Карта А");
+            let b = account(db.conn(), "Карта Б");
+            std::fs::write(
+                &mapped,
+                format!("Дата;Сумма;Получатель\n20.10.2026;-100;{original}\n"),
+            )
+            .unwrap();
+            let sample = profiles::inspect(&mapped, None, None).unwrap();
+            let opts = profiles::CsvImportOptions {
+                mapping: profiles::CsvMapping {
+                    headers: sample.headers,
+                    delimiter: sample.delimiter,
+                    encoding: sample.encoding,
+                    date_format: profiles::DateFormat::Standard,
+                    date: 0,
+                    amount: profiles::AmountColumn::Signed { column: 1 },
+                    payee: Some(2),
+                    note: None,
+                    currency: None,
+                },
+                decisions: Default::default(),
+            };
+            assert_eq!(
+                profiles::import(db.conn_mut(), &mapped, false, &a, &opts)
+                    .unwrap()
+                    .added,
+                1
+            );
+            let id: String = db
+                .conn()
+                .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+                .unwrap();
+            if let Some(legacy_key) = legacy_key {
+                db.conn()
+                    .execute(
+                        "UPDATE import_keys SET bank_payee=?1 WHERE transaction_id=?2",
+                        params![legacy_key, id],
+                    )
+                    .unwrap();
+            }
+            crate::transactions::update(
+                db.conn(),
+                &id,
+                &TxnInput {
+                    kind: "transfer".into(),
+                    date: "2026-10-20".into(),
+                    account_id: a.clone(),
+                    to_account_id: Some(b.clone()),
+                    amount: 10_000,
+                    to_amount: None,
+                    category_id: None,
+                    payee: None,
+                    note: None,
+                },
+            )
+            .unwrap();
+            for _ in 0..2 {
+                let review = csv_import::preview(db.conn(), &native, None).unwrap();
+                assert_eq!(
+                    (review.valid, review.duplicates),
+                    (0, 2),
+                    "исходное описание {original:?}"
+                );
+                assert_eq!(
+                    csv_import::import(db.conn_mut(), &native, false, None)
+                        .unwrap()
+                        .added,
+                    0
+                );
+            }
+            // У той же стороны могут сохраняться имена и из профиля, и из подтверждённой
+            // банковской связи. Оба узнаются независимо от порядка чтения таблиц.
+            if original == payee {
+                let alias = "Перевод между своими картами";
+                db.conn().execute("UPDATE import_links SET bank_payee=?1 WHERE transaction_id=?2 AND account_id=?3",
+                    params![format!("{}{alias}",crate::import_log::RAW_LINK_PREFIX),id,a]).unwrap();
+                let index = StatementTimes::load(db.conn(), &[]).unwrap();
+                for known in [payee, alias] {
+                    assert_eq!(index.matches_transfer_payee(&id, &a, known), Some(true));
+                }
+                assert_eq!(
+                    index.matches_transfer_payee(&id, &a, "Перевод самому себе"),
+                    Some(false)
+                );
+            }
+            let balances: BTreeMap<_, _> = accounts::list(db.conn(), false)
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.id, a.balance))
+                .collect();
+            assert_eq!(balances, [(a, -10_000), (b, 10_000)].into());
+        }
     }
 
     fn manual_transfer(c: &Connection, from: &str, to: &str, date: &str) -> String {
