@@ -55,8 +55,12 @@ public static class WindowsWebView {
     }
 
     private static Rect WaitForSurface(Process app, IntPtr window, int width, int height) {
-        var timer = Stopwatch.StartNew();
         string detail;
+        return WaitForSurface(app, window, width, height, 3000, out detail);
+    }
+
+    private static Rect WaitForSurface(Process app, IntPtr window, int width, int height, int timeoutMs, out string detail) {
+        var timer = Stopwatch.StartNew();
         do {
             CheckOwner(app, window);
             Rect client = Client(window);
@@ -77,11 +81,11 @@ public static class WindowsWebView {
                 }
                 return true;
             }, IntPtr.Zero);
+            detail = String.Format("client={0}, requested={1}x{2}, visible children:{3}", client, width, height, children);
             if (foundChromium && aligned && (width == 0 || (client.Width == width && client.Height == height)))
                 return client;
-            detail = String.Format("client={0}, requested={1}x{2}, visible children:{3}", client, width, height, children);
-            Thread.Sleep(50);
-        } while (timer.ElapsedMilliseconds < 3000);
+            if (timeoutMs > 0) Thread.Sleep(50);
+        } while (timer.ElapsedMilliseconds < timeoutMs);
         throw new InvalidOperationException("Unexpected WebView2 window geometry: " + detail);
     }
 
@@ -102,6 +106,38 @@ public static class WindowsWebView {
         if (matches.Count != 1) throw new InvalidOperationException("Expected one visible main window of this test process, found " + matches.Count + ".");
         CheckOwner(app, matches[0], allowMinimized);
         return matches[0];
+    }
+
+    // These three operations belong to the optional startup investigation.
+    public static bool ProbeSurface(Process app, IntPtr window, out string detail) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (previous == IntPtr.Zero) throw new Win32Exception();
+        try {
+            CheckOwner(app, window);
+            try { WaitForSurface(app, window, 0, 0, 0, out detail); }
+            catch (InvalidOperationException error) { detail = error.Message; return false; }
+            return true;
+        } finally { SetThreadDpiAwarenessContext(previous); }
+    }
+
+    public static void PostProbeWake(Process app, IntPtr window) {
+        CheckOwner(app, window);
+        if (!PostMessage(window, 0 /* WM_NULL */, IntPtr.Zero, IntPtr.Zero))
+            throw new Win32Exception();
+    }
+
+    public static string PostProbeResize(Process app, IntPtr window) {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (previous == IntPtr.Zero) throw new Win32Exception();
+        try {
+            CheckOwner(app, window);
+            Rect frame;
+            if (!GetWindowRect(window, out frame)) throw new Win32Exception();
+            // No preceding readiness wait. ASYNCWINDOWPOS avoids blocking on the test app's GUI thread.
+            if (!SetWindowPos(window, IntPtr.Zero, 0, 0, frame.Width + 48, frame.Height,
+                              0x4000 | 0x0002 | 0x0004 | 0x0010)) throw new Win32Exception();
+            return String.Format("requested outer width {0} -> {1}px, height {2}px", frame.Width, frame.Width + 48, frame.Height);
+        } finally { SetThreadDpiAwarenessContext(previous); }
     }
 
     public static void CloseMain(Process app) {

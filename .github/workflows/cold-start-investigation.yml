@@ -1,4 +1,4 @@
-name: Исследование холодного запуска Kazna 0.44.0
+name: Исследование холодного запуска Kazna на Server 2025
 
 on:
   pull_request:
@@ -16,6 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         machine: [1, 2]
+        build: [original, current]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -23,15 +24,17 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: kazna-windows-portable
-          run-id: 46056226520
+          run-id: ${{ matrix.build == 'original' && '46056226520' || '47100167289' }}
           github-token: ${{ github.token }}
           path: portable
-      - name: Четыре запуска исходной сборки с новыми профилями
+      - name: Четыре запуска с новыми профилями
         shell: pwsh
         run: |
+          Write-Host "Build: ${{ matrix.build }}"
           $exe = (Resolve-Path 'portable/Kazna.exe').Path
           $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-          if ($digest -ne '8a595db70a2bafa7140c6aabbafe38c8c65aec15a93a17d77092cfceb65975af') {
+          Write-Host "Executable SHA-256: $digest"
+          if ('${{ matrix.build }}' -eq 'original' -and $digest -ne '8a595db70a2bafa7140c6aabbafe38c8c65aec15a93a17d77092cfceb65975af') {
             throw "Unexpected executable hash: $digest"
           }
 
@@ -42,7 +45,7 @@ jobs:
             $folder = New-Item -ItemType Directory (Join-Path $evidence.FullName "attempt-$attempt")
             $log = Join-Path $folder.FullName 'output.txt'
             # Each child starts a fresh PowerShell process, application, database and WebView2 profile.
-            pwsh -NoProfile -NonInteractive -File ./scripts/windows-webview-layout.ps1 -AppPath $exe -CaptureDirectory $folder.FullName 2>&1 | Tee-Object -FilePath $log
+            pwsh -NoProfile -NonInteractive -File ./scripts/windows-webview-layout.ps1 -AppPath $exe -CaptureDirectory $folder.FullName -ProbeStartup 2>&1 | Tee-Object -FilePath $log
             $status = $LASTEXITCODE
             if ($status -eq 0) { continue }
             $failed++
@@ -67,11 +70,16 @@ jobs:
             "Attempt $attempt exited $status; $frame. See output.txt for exception and stage." |
               Tee-Object -FilePath (Join-Path $folder.FullName 'failure-summary.txt')
           }
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE', 'HKCU:\SOFTWARE') {
+            $version = Get-ItemPropertyValue -LiteralPath "$key\$client" -Name pv -ErrorAction SilentlyContinue
+            if ($version) { Write-Host "Registered WebView2: $version" }
+          }
           if ($failed) { throw "$failed of 4 attempts failed." }
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: cold-start-0.44.0-server-${{ matrix.machine }}-run-${{ github.run_attempt }}
+          name: cold-start-${{ matrix.build }}-server-${{ matrix.machine }}-run-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kazna-cold-start/
           if-no-files-found: warn
           retention-days: 14
