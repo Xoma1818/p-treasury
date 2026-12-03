@@ -1,0 +1,36 @@
+name: Пробная проверка значков в установленной Kazna
+on:
+  push:
+    branches: [codex/qa-icons-0500-rehearsal]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  icons:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - uses: actions/download-artifact@v5
+        with:
+          name: kazna-windows-installer
+          github-token: ${{ github.token }}
+          run-id: 47139707519
+          path: ${{ runner.temp }}/candidate
+      - run: ./qa/inapp-0491-0500/rehearsal.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: shell-icons-rehearsal
+          path: ${{ runner.temp }}/kazna-inapp-0491-0500/evidence
