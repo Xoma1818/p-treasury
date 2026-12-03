@@ -1612,15 +1612,15 @@ pub(crate) fn parse_with_transfers(
     }
 
     // Не достраиваем встречную сторону, если в самом файле уже есть
-    // фактическое движение на брокере с такой же датой, валютой и суммой,
+    // фактическое движение другой стороны в той же валюте на ту же сумму,
     // но однозначно сопоставить строки не удалось.
-    let unresolved_broker: HashSet<_> = ops
+    let unresolved_sides: HashSet<_> = ops
         .iter()
         .enumerate()
         .filter(|(i, _)| !pair.contains_key(i) && !second.contains_key(i) && !known.contains_key(i))
         .filter_map(|(i, op)| {
             let (a, amount) = accs[i].zip(amounts[i])?;
-            (a.broker && (broker_movement(groups[i]) || groups[i] == Some("own"))).then_some((
+            (broker_movement(groups[i]) || (a.broker && groups[i] == Some("own"))).then_some((
                 a.id.as_str(),
                 op.date.as_str(),
                 amount,
@@ -1628,6 +1628,11 @@ pub(crate) fn parse_with_transfers(
             ))
         })
         .collect();
+    let has_other_side = |op: &Op, other: &Account, amount: i64| {
+        statement_days(&op.date).any(|day| {
+            unresolved_sides.contains(&(other.id.as_str(), day.as_str(), amount, !op.income))
+        })
+    };
     for (&i, (id, _)) in &known {
         if let Some(&j) = prior_debits.get(id).filter(|_| ops[i].income) {
             pair.insert(j, i);
@@ -1814,14 +1819,7 @@ pub(crate) fn parse_with_transfers(
                             .iter()
                             .filter(|a| a.broker && a.currency == account.currency);
                         if let Some(broker) = brokers.next().filter(|_| brokers.next().is_none()) {
-                            if !statement_days(&op.date).any(|d| {
-                                unresolved_broker.contains(&(
-                                    broker.id.as_str(),
-                                    d.as_str(),
-                                    amount,
-                                    !op.income,
-                                ))
-                            }) {
+                            if !has_other_side(op, broker, amount) {
                                 inferred = Some(broker);
                             }
                         }
@@ -1880,16 +1878,6 @@ pub(crate) fn parse_with_transfers(
                         && !account.investment
                         && other.broker
                     {
-                        if statement_days(&op.date).any(|d| {
-                            unresolved_broker.contains(&(
-                                other.id.as_str(),
-                                d.as_str(),
-                                amount,
-                                !op.income,
-                            ))
-                        }) {
-                            return Err("в этой выписке несколько возможных сторон перевода. Оставьте фактические движения без второго счёта или уточните встречные строки".into());
-                        }
                         prior_broker_credit = previous_broker_side(
                             conn,
                             &other.id,
@@ -1901,6 +1889,15 @@ pub(crate) fn parse_with_transfers(
                         )
                         .map_err(|e| e.to_string())?
                         .map(|(id, _)| id);
+                    }
+                    if new_broker_side
+                        && (account.broker || other.broker)
+                        && (broker_movement(groups[i]) || groups[i] == Some("own"))
+                        && confirmed_move.is_none()
+                        && prior_broker_credit.is_none()
+                        && has_other_side(op, other, amount)
+                    {
+                        return Err("в этой выписке несколько возможных сторон перевода. Оставьте фактические движения без второго счёта или уточните встречные строки".into());
                     }
                     transfer = Some(if op.income {
                         format!("из «{}»", from.name)
@@ -4050,6 +4047,37 @@ mod tests {
         assert_eq!(
             [a, b, broker].map(|id| accounts::balance(c, &id, None).unwrap()),
             [-20_000, -10_000, 30_000]
+        );
+    }
+
+    #[test]
+    fn ambiguous_broker_legs_in_one_file_cannot_post_the_same_balance_twice() {
+        use crate::csv_import;
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let card = account(db.conn(), "Карта");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("две-стороны.csv");
+        fs::write(&path, "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание\nКарта;10.11.2026;-100;RUB;Переводы;Пополнение инвестиций\nИнвесткопилка;11.11.2026;100;RUB;Переводы;Инвесткопилка\nБрокерский счёт;12.11.2026;100;RUB;Переводы;Инвесткопилка\n").unwrap();
+        let p = csv_import::preview(db.conn(), &path, None).unwrap();
+        let broker = p.planned_accounts[0].id.clone();
+        assert!(p.rows.iter().all(|r| r.unpaired_own_transfer));
+        for (i, other) in [(0, &broker), (1, &card)] {
+            let overrides = [(p.rows[i].line, other.clone())].into();
+            let manual =
+                csv_import::preview_with_transfers(db.conn(), &path, None, None, &overrides)
+                    .unwrap();
+            assert!(manual.rows[i].error.is_some());
+        }
+        assert_eq!(
+            csv_import::import(db.conn_mut(), &path, false, None)
+                .unwrap()
+                .added,
+            3
+        );
+        assert_eq!(
+            [&card, &broker].map(|id| accounts::balance(db.conn(), id, None).unwrap()),
+            [-10_000, 20_000]
         );
     }
 
