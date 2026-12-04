@@ -100,6 +100,7 @@ test("регулярный платёж: накануне списания — �
   const expected = [beforeHome, afterHome].map(day => `литрес ${offsetDay(day, 1)}`);
   assert.equal(marked.length, 1);
   assert.ok(expected.includes(marked[0]), `На завтра отмечена подписка ${marked[0]}, ожидалась ${expected.join(" или ")}`);
+  await waitText(browser, `[data-testid="home-subs"] [data-key="${marked[0]}"] [data-testid="sub-soon"]`, /^спишется завтра$/);
 
   await openSettings(browser, "notifications");
   assert.equal(await (await browser.$('select[name="subsRemind"]')).getValue(), "1");
