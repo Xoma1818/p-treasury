@@ -16,6 +16,7 @@ use crate::transactions::TxnInput;
 use crate::{money, rules, settings, Error, Result};
 
 mod discovery;
+pub(crate) mod roundings;
 pub(crate) use discovery::create_accounts;
 pub use discovery::{AccountIssue, PlannedAccount, StatementAccount};
 /// Банк, чью выписку узнали по содержимому файла.
@@ -68,6 +69,8 @@ pub(crate) struct Op {
     broker_category: Option<&'static str>,
     /// Только явная отметка из выписки. Отсутствие не равно «Нет».
     pub in_analytics: Option<bool>,
+    pub(crate) rounding: Option<String>,
+    rounded_total: Option<String>,
 }
 
 /// Крупнее не разбираем: выписка за год — десятки килобайт, а в «Загрузках»
@@ -175,6 +178,8 @@ fn tbank_rows(rows: Vec<Vec<String>>, first_line: usize) -> Result<Vec<Op>> {
     ]);
     let c_account = any(&["имя счёта", "имя счета"]);
     let c_analytics = any(&["учёт в аналитике", "учет в аналитике"]);
+    let c_rounding = any(&["округление", "округление на инвесткопилку"]);
+    let c_rounded = col("сумма операции с округлением");
     let mut out = Vec::new();
     for (i, r) in rows.enumerate() {
         let get = |c: Option<usize>| {
@@ -203,6 +208,8 @@ fn tbank_rows(rows: Vec<Vec<String>>, first_line: usize) -> Result<Vec<Op>> {
         let digits: String = get(c_card).chars().filter(|c| c.is_ascii_digit()).collect();
         out.push(Op {
             line: first_line + i + 1,
+            rounding: Some(get(c_rounding)).filter(|v| !v.is_empty()),
+            rounded_total: Some(get(c_rounded)).filter(|v| !v.is_empty()),
             date: date.unwrap_or_default(),
             source_stamp,
             income: !sum.starts_with(['-', '−']),
@@ -242,8 +249,11 @@ fn tbank_csv(text: &str) -> Result<Vec<Op>> {
 }
 
 fn tbank_xlsx(path: &Path) -> Result<Option<Vec<Op>>> {
-    use calamine::{open_workbook_auto, Data, Reader};
-    let Ok(mut book) = open_workbook_auto(path) else {
+    use calamine::{open_workbook_auto_from_rs, Data, Reader};
+    // Временный отказ доступа должен дойти до автосканирования отдельно от
+    // успешно прочитанного файла постороннего формата.
+    let bytes = fs::read(path)?;
+    let Ok(mut book) = open_workbook_auto_from_rs(std::io::Cursor::new(bytes.as_slice())) else {
         return Ok(None);
     };
     let Some(Ok(range)) = book.worksheet_range_at(0) else {
@@ -445,6 +455,8 @@ pub(crate) fn sber_pdf(lines: &[Line]) -> Option<Vec<Op>> {
             };
             ops.push(Op {
                 line: ops.len() + 1,
+                rounding: None,
+                rounded_total: None,
                 date: crate::csv_import::parse_date(&c[1]).unwrap_or_default(),
                 source_stamp: None,
                 amount: if signed { sum[1..].to_string() } else { sum },
@@ -780,6 +792,7 @@ fn transfer_repeat(
         "SELECT id, 0 AS deleted, import_id IS NOT NULL AS imported
          FROM transactions WHERE type = 'transfer' AND date = ?1
            AND amount = ?4 AND account_id = ?2 AND to_account_id = ?3
+           AND NOT EXISTS(SELECT 1 FROM tbank_roundings r WHERE r.transfer_id=transactions.id)
          UNION ALL
          SELECT id, 1, 1 FROM import_deleted WHERE kind = 'transfer' AND bank_date = ?1
            AND bank_amount = ?4 AND account_id = ?2 AND to_account_id = ?3
@@ -1485,18 +1498,31 @@ pub(crate) fn parse_with_transfers(
         .iter()
         .map(|op| account_of(op).map(|a| a.id.clone()))
         .collect();
-    let groups: Vec<_> = ops.iter().map(transfer_group).collect();
+    // У округлённой покупки свой перевод только у добавочной суммы. Даже
+    // если в банке покупатель назвал её категорию «Переводы», цену сохраняем.
+    let groups: Vec<_> = ops
+        .iter()
+        .zip(&source_ids)
+        .map(|(op, source)| {
+            if source
+                .as_deref()
+                .and_then(by_id)
+                .is_some_and(|a| roundings::has_amount(op, a.minor))
+            {
+                None
+            } else {
+                transfer_group(op)
+            }
+        })
+        .collect();
     if bank == Bank::Tbank {
         let mut dates = BTreeMap::new();
-        for (i, op) in ops
-            .iter()
-            .enumerate()
-            .filter(|(i, o)| broker_movement(groups[*i]) && !o.date.is_empty())
-        {
+        for (i, op) in ops.iter().enumerate().filter(|(_, o)| !o.date.is_empty()) {
             let Some(source) = source_ids[i].as_deref().and_then(by_id) else {
                 continue;
             };
             if source.investment
+                || !(broker_movement(groups[i]) || roundings::has_amount(op, source.minor))
                 || op
                     .currency
                     .as_ref()
@@ -1517,6 +1543,17 @@ pub(crate) fn parse_with_transfers(
         .iter()
         .map(|id| id.as_deref().and_then(by_id))
         .collect();
+    // Для покупки строковое исключение выбирает только назначение округления.
+    let (rounding_overrides, overrides): (crate::csv_import::TransferOverrides, _) = overrides
+        .iter()
+        .map(|(&line, id)| (line, id.clone()))
+        .partition(|(line, _)| {
+            ops.binary_search_by_key(line, |o| o.line).is_ok_and(|i| {
+                accs[i]
+                    .is_some_and(|a| groups[i].is_none() && roundings::has_amount(&ops[i], a.minor))
+            })
+        });
+    let overrides: &crate::csv_import::TransferOverrides = &overrides;
     let mut remaining = overrides.len();
     for (i, op) in ops.iter().enumerate() {
         if let Some(id) = overrides.get(&op.line) {
@@ -1716,6 +1753,8 @@ pub(crate) fn parse_with_transfers(
             to_transfer: false,
             unpaired_own_transfer: false,
             transfer_group: groups[i],
+            rounding: None,
+            rounding_currency: None,
         };
         if let Some(&first) = second.get(&i) {
             row.kind = "Перевод".into();
@@ -1731,6 +1770,7 @@ pub(crate) fn parse_with_transfers(
                 raw_payee: Some(op.payee.clone()),
                 convert: None,
                 repeat_source: None,
+                rounding: None,
             });
             continue;
         }
@@ -2206,6 +2246,7 @@ pub(crate) fn parse_with_transfers(
             raw_payee: Some(op.payee.clone()),
             convert,
             repeat_source: None,
+            rounding: None,
         });
     }
     for (i, id) in transfer_sources {
@@ -2214,6 +2255,19 @@ pub(crate) fn parse_with_transfers(
         }
     }
     mark_repeats(conn, &mut out, &mut extra, ops, &times)?;
+    if bank == Bank::Tbank {
+        roundings::plan(
+            conn,
+            ops,
+            &accs,
+            &accounts,
+            &rounding_overrides,
+            &discovery.blocked_brokers,
+            &mut out,
+        )?;
+        extra.categories.retain(|(i, _)| out[*i].input.is_some());
+        extra.refunds.retain(|r| out[r.index].input.is_some());
+    }
     if bank == Bank::Tbank {
         for (i, op) in ops.iter().enumerate() {
             if out[i].row.error.is_some() {
@@ -2246,6 +2300,10 @@ pub(crate) fn parse_with_transfers(
         .iter()
         .filter_map(|p| p.input.as_ref())
         .flat_map(|t| std::iter::once(t.account_id.as_str()).chain(t.to_account_id.as_deref()))
+        .chain(
+            out.iter()
+                .filter_map(|p| p.rounding.as_ref().map(|r| r.target.as_str())),
+        )
         .collect();
     extra
         .planned_accounts
@@ -2646,6 +2704,8 @@ mod tests {
         )
         .unwrap();
         let ops = ["Coffee A", "Coffee B"].map(|payee| Op {
+            rounding: None,
+            rounded_total: None,
             line: if payee.ends_with('A') { 2 } else { 3 },
             date: "2026-10-20".into(),
             amount: "500".into(),
@@ -3334,7 +3394,7 @@ mod tests {
         let mut db = db;
         let saved =
             crate::csv_import::import_with(db.conn_mut(), &path, false, None, Some("")).unwrap();
-        assert_eq!(saved.added, 14);
+        assert_eq!(saved.added, 14 + 5); // пять покупок с переводом округления
         let c = db.conn();
         let (refund_of, payee): (String, String) = c
             .query_row(
@@ -3367,6 +3427,7 @@ mod tests {
                 - 20_000
                 - 60_000
                 - 4_000_000
+                - 14_882
         );
 
         // Повторная загрузка того же файла ничего не удваивает.
@@ -3393,9 +3454,17 @@ mod tests {
         remember_self(db.conn(), Bank::Tbank, Some(&savings)).unwrap();
         let first = crate::auto_import::scan(db.conn_mut(), dir.path()).unwrap();
         assert_eq!(first.files[0].error, None);
-        assert_eq!(first.added, 14);
+        assert_eq!(first.added, 14 + 5);
         let accounts = accounts::list(db.conn(), false).unwrap();
-        assert_eq!(accounts.len(), 2);
+        assert_eq!(accounts.len(), 3);
+        assert_eq!(
+            accounts
+                .iter()
+                .find(|a| a.kind == "investment")
+                .unwrap()
+                .balance,
+            14_882
+        );
         assert_eq!(
             accounts.iter().find(|a| a.id == savings).unwrap().balance,
             0
@@ -3406,7 +3475,7 @@ mod tests {
             .is_empty());
         assert_eq!(
             crate::import_log::history(db.conn(), 1).unwrap()[0].added,
-            14
+            14 + 5
         );
         let c = db.conn();
         let refunds: i64 = c
@@ -3455,17 +3524,17 @@ mod tests {
         let saved =
             crate::csv_import::import_with(db.conn_mut(), &path, false, None, Some(&savings))
                 .unwrap();
-        assert_eq!(saved.added, 14);
+        assert_eq!(saved.added, 14 + 5);
         let c = db.conn();
         let n = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(
             n("SELECT count(*) FROM transactions WHERE type = 'transfer'"),
-            3
+            3 + 5
         );
         assert_eq!(
             n(&format!(
                 "SELECT coalesce(sum(CASE WHEN to_account_id = '{savings}' THEN amount ELSE -amount END), 0)
-                 FROM transactions WHERE type = 'transfer'"
+                 FROM transactions WHERE type = 'transfer' AND (account_id='{savings}' OR to_account_id='{savings}')"
             )),
             4_000_000 + 2_000_000 - 1_000_000
         );

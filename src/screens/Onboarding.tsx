@@ -11,6 +11,7 @@ import { today } from "../lib/dates";
 import { parseAmount } from "../lib/money";
 import { useCurrencies } from "../lib/queries";
 import { useAction } from "../lib/useAction";
+import { afterUiPrefsSaved } from "../lib/uiPrefs";
 import "./secondaryScreens.css";
 
 interface Row {
@@ -32,8 +33,12 @@ export function Onboarding() {
   const [defaults, setDefaults] = useState(true);
   const finish = useAction(api.finishOnboarding);
   const demo = useAction(api.seedDemo);
-  // Папка сохранности со старого компьютера (Документы, облака) — ищем сразу.
+  // При первом запуске сразу ищем существующие бюджеты и копии.
   const found = useQuery({ queryKey: ["vaultScan"], queryFn: () => api.vaultScan() }).data ?? [];
+  const files = useQuery({ queryKey: ["files"], queryFn: api.listFiles }).data ?? [];
+  const savedBudgets = files.filter(file => !file.current && !file.missing);
+  const [selectedBudget, setSelectedBudget] = useState("");
+  const openBudget = useAction((path: string) => afterUiPrefsSaved(() => api.switchFile(path)), () => window.location.reload());
   const [transfer, setTransfer] = useState(false);
 
   const update = (i: number, patch: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -68,13 +73,23 @@ export function Onboarding() {
 
         {step === 1 && (
           <>
+            {savedBudgets.length > 0 && <div className="demo-offer" data-testid="saved-budgets">
+              <Field label="Сохранённый бюджет">{id => <select id={id}
+                value={selectedBudget || savedBudgets[0].path} onChange={e => setSelectedBudget(e.target.value)}>
+                {savedBudgets.map(file => <option key={file.path} value={file.path}>{file.name}</option>)}
+              </select>}</Field>
+              <button className="btn primary" disabled={openBudget.busy} onClick={() => openBudget.run(selectedBudget || savedBudgets[0].path)}>
+                Открыть бюджет
+              </button>
+            </div>}
+            <ErrorText error={openBudget.error} />
             <div className={found.length ? "demo-offer transfer-offer found" : "demo-offer transfer-offer"} data-testid="transfer-offer">
               <div>
-                <b>Есть данные с другого компьютера?</b>
+                <b>{found.length ? "Найдены сохранённые данные" : "Уже есть бюджет Kazna?"}</b>
                 <div className="hint">
                   {found.length
-                    ? `Нашлась папка сохранности: ${found[0].name}, операций ${found[0].transactions.toLocaleString("ru-RU")}. Перенесите её, и всё будет как на старом компьютере.`
-                    : "Скопируйте папку Kazna со старого компьютера в «Документы» или покажите её, и всё будет на месте."}
+                    ? `${found[0].name} · операций ${found[0].transactions.toLocaleString("ru-RU")}`
+                    : "Kazna сама ищет сохранения и копии. Можно также выбрать файл вручную."}
                 </div>
               </div>
               <button className={found.length ? "btn primary" : "btn"} onClick={() => setTransfer(true)}>

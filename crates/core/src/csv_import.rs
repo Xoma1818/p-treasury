@@ -64,6 +64,10 @@ pub struct Row {
     pub unpaired_own_transfer: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_group: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding_currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +113,8 @@ pub struct Preview {
     pub self_account_id: Option<String>,
     /// Уже загруженные расходом или доходом строки, которые станут переводами.
     pub to_transfers: usize,
+    /// Отдельные новые переводы на брокерский счёт, в том числе для ранее загруженных покупок.
+    pub roundings: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +139,7 @@ pub(crate) struct Parsed {
     pub(crate) convert: Option<(String, Option<String>)>,
     /// Счёт и запись (или группа чека), уже занятые точным повтором.
     pub(crate) repeat_source: Option<(String, String)>,
+    pub(crate) rounding: Option<bank_import::roundings::Pending>,
 }
 
 fn reserved_sources(parsed: &[Parsed]) -> import_log::ReservedSources {
@@ -595,6 +602,8 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             to_transfer: false,
             unpaired_own_transfer: false,
             transfer_group: None,
+            rounding: None,
+            rounding_currency: None,
             linked_to: None,
             category_source: None,
             source_note: None,
@@ -886,6 +895,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             raw_payee: None,
             convert: None,
             repeat_source: None,
+            rounding: None,
         });
     }
     if out.is_empty() {
@@ -1132,8 +1142,12 @@ fn save_reviewed_rows(
     let mut matched_transfer_sides = Vec::new();
     let mut legs_by_line = BTreeMap::new();
     let mut statement_ids = Vec::new();
+    let mut roundings = BTreeMap::new();
     for (i, mut p) in parsed.into_iter().enumerate() {
-        if !p.bank_legs.is_empty() {
+        if p.rounding.is_some() || !p.bank_legs.is_empty() {
+            if let Some(rounding) = p.rounding {
+                roundings.insert(p.row.line, rounding);
+            }
             legs_by_line.insert(p.row.line, p.bank_legs);
             if let Some((_, id)) = p.repeat_source {
                 // Точное совпадение с уже записанным вручную переводом впервые
@@ -1253,11 +1267,23 @@ fn save_reviewed_rows(
         statement_ids.push((line, id));
         saved.converted += 1;
     }
+    let mut rounding_count = 0;
     for (line, id) in statement_ids {
+        if let Some(rounding) = roundings.remove(&line) {
+            bank_import::roundings::save(conn, rounding, &id, &saved.import_id)?;
+            rounding_count += 1;
+        }
         for leg in legs_by_line.remove(&line).into_iter().flatten() {
             crate::bank_analytics::save_leg(conn, &id, &leg, &saved.import_id)?;
             saved.analytics_rows += usize::from(leg.in_analytics.is_some());
         }
+    }
+    if rounding_count > 0 {
+        conn.execute(
+            "UPDATE import_batches SET added=added+?2 WHERE id=?1",
+            params![saved.import_id, rounding_count as i64],
+        )?;
+        saved.added += rounding_count;
     }
     Ok(saved)
 }
@@ -1425,12 +1451,13 @@ fn describe_plan(
         .map(|a| (a.id.as_str(), Vec::new()))
         .collect();
     if !restore_lines.is_empty() {
-        for (p, row) in parsed
-            .iter()
-            .zip(&rows)
-            .filter(|(_, row)| row.linked_to.is_none())
-        {
-            if let Some(t) = &p.input {
+        for (p, row) in parsed.iter().zip(&rows) {
+            if let Some(rounding) = &p.rounding {
+                if let Some(lines) = restore_lines.get_mut(rounding.target.as_str()) {
+                    lines.push(row.line);
+                }
+            }
+            if let Some(t) = p.input.as_ref().filter(|_| row.linked_to.is_none()) {
                 for id in std::iter::once(t.account_id.as_str()).chain(t.to_account_id.as_deref()) {
                     if let Some(lines) = restore_lines.get_mut(id) {
                         lines.push(row.line);
@@ -1463,6 +1490,7 @@ fn describe_plan(
         bank_plan_digest: None,
         valid: parsed.iter().filter(|p| p.input.is_some()).count() - linked - to_transfers,
         to_transfers,
+        roundings: parsed.iter().filter(|p| p.rounding.is_some()).count(),
         errors,
         duplicates,
         linked,
@@ -1480,6 +1508,7 @@ fn describe_plan(
             .map(|p| {
                 (
                     &p.convert,
+                    &p.rounding,
                     p.input.as_ref().map(|t| {
                         (
                             &t.account_id,
@@ -1604,15 +1633,21 @@ pub fn import_reviewed(
         if review.bank_plan_digest.as_deref() != Some(expected) {
             return invalid("совпадения или настройки импорта изменились. Проверьте выписку снова");
         }
+        let rounding_targets: BTreeMap<_, _> = data
+            .0
+            .iter()
+            .filter_map(|p| Some((p.row.line, p.rounding.as_ref()?.target.as_str())))
+            .collect();
         data.1.accounts_to_restore = review
             .accounts_to_restore
             .into_iter()
             .filter(|a| {
-                a.lines.iter().any(|line| {
-                    !matches!(
-                        decisions.get(line),
-                        Some(BankImportDecision::Skip | BankImportDecision::Link { .. })
-                    )
+                a.lines.iter().any(|line| match decisions.get(line) {
+                    Some(BankImportDecision::Skip) => false,
+                    Some(BankImportDecision::Link { .. }) => {
+                        rounding_targets.get(line).copied() == Some(a.account.id.as_str())
+                    }
+                    _ => true,
                 })
             })
             .map(|a| a.account)
@@ -1669,6 +1704,7 @@ fn apply_parsed(
         .is_some_and(|(_, ops)| ops.iter().any(|op| op.in_analytics.is_some()))
         && parsed.iter().all(|p| {
             p.input.is_none()
+                && p.rounding.is_none()
                 && p.bank_legs.is_empty()
                 && (p.row.duplicate || p.row.error.is_some())
         })
@@ -1686,12 +1722,18 @@ fn apply_parsed(
         .categories
         .retain(|(i, _)| saves_operation(&parsed[*i]));
     if !decisions.is_empty() {
-        let used: HashSet<&str> = parsed
+        let mut used: HashSet<&str> = parsed
             .iter()
             .filter(|p| saves_operation(p))
             .filter_map(|p| p.input.as_ref())
             .flat_map(|t| std::iter::once(t.account_id.as_str()).chain(t.to_account_id.as_deref()))
             .collect();
+        used.extend(
+            parsed
+                .iter()
+                .filter(|p| !matches!(decisions.get(&p.row.line), Some(BankImportDecision::Skip)))
+                .filter_map(|p| p.rounding.as_ref().map(|r| r.target.as_str())),
+        );
         extra
             .planned_accounts
             .retain(|account| used.contains(account.id.as_str()));

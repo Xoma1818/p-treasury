@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { join } from "@tauri-apps/api/path";
 import { useEffect, useRef, useState } from "react";
 import { api, type VaultFound } from "../lib/api";
 import { formatDate } from "../lib/dates";
@@ -43,11 +44,8 @@ function FoundRow({ f, onPick }: { f: VaultFound; onPick: (f: VaultFound) => voi
   );
 }
 
-/**
- * Перенос данных с другого компьютера: программа сама ищет папку сохранности
- * (Документы, облака), её можно показать или выбрать файл копии.
- */
 export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void; onDone?: (msg: string) => void; fresh?: boolean }) {
+  const status = useQuery({ queryKey: ["vaultStatus"], queryFn: api.vaultStatus }).data;
   const [found, setFound] = useState<VaultFound[] | null>(null);
   const [chosen, setChosen] = useState<VaultFound | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +68,7 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
   };
   const file = async () => {
     setError(null);
-    const path = await pickOpen([TRANSFER]);
+    const path = await pickOpen([TRANSFER], status?.dir);
     if (!path) return;
     try {
       setChosen(await api.vaultInspect(path));
@@ -81,7 +79,7 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
   const transfer = useAction(
     () => afterUiPrefsSaved(() => api.vaultTransfer(chosen!)),
     () => {
-      onDone?.(`Данные перенесены: ${contents(chosen!)}. Прежние данные этого компьютера сохранены в папке программы (backups).`);
+      onDone?.(`Данные перенесены. ${contents(chosen!)}. Предыдущий бюджет сохранён отдельной копией.`);
       onClose();
     },
   );
@@ -93,8 +91,7 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
           {chosen.name}: {contents(chosen)}.
         </p>
         {chosen.kind === "excel" && <p className="muted">Копии нет, данные загрузятся из Excel-файла «Все данные». Если в нём что-то правили руками, программа проверит связи и скажет, если что-то не сходится.</p>}
-        {!fresh && <p className="muted">Текущие данные заменятся. Перед этим они сохранятся отдельной копией в папке программы.</p>}
-        {chosen.folder && <p className="hint">Дальше копии будут сохраняться в ту же папку: {chosen.folder}</p>}
+        {!fresh && <p className="muted">Текущие данные заменятся. Перед этим Kazna сохранит их в папке резервных копий.</p>}
         <ErrorText error={transfer.error} />
         <div className="actions">
           <span className="spacer" />
@@ -110,9 +107,9 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
   }
 
   return (
-    <Modal title="Данные с другого компьютера" onClose={onClose} wide>
+    <Modal title="Сохранённые бюджеты и копии" onClose={onClose} wide>
       <p className="muted">
-        Скопируйте папку Kazna со старого компьютера в «Документы» (или войдите в облачный диск, если папка лежит там). Программа ищет её сама.
+        Выберите бюджет или копию для восстановления. Перед заменой можно проверить название, число счетов и операций.
       </p>
       {found === null && !error && <p className="hint">Ищу…</p>}
       {found && found.length > 0 && (
@@ -123,7 +120,7 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
         </ul>
       )}
       {found && found.length === 0 && (
-        <p data-testid="found-none">В Документах и облачных папках данных Kazna не нашлось. Покажите папку или файл копии.</p>
+        <p data-testid="found-none">Сохранения не найдены. Укажите папку или выберите файл копии.</p>
       )}
       <ErrorText error={error} />
       <div className="actions">
@@ -188,7 +185,8 @@ export function VaultCard({ active }: { active: boolean }) {
   const s = status.data;
 
   const copy = useAction(async () => {
-    const path = await pickSave(backup?.defaultName ?? "p-treasury.db", [DB]);
+    const filename = backup?.defaultName ?? "Kazna.db";
+    const path = await pickSave(s?.dir ? await join(s.dir, filename) : filename, [DB]);
     if (!path) return;
     await api.backupNow(path);
     // Сразу проверяем, что из этой копии можно восстановиться.
@@ -201,7 +199,7 @@ export function VaultCard({ active }: { active: boolean }) {
   });
   const verify = useAction((path?: string) => api.verifyBackup(path));
   const verifyFile = async () => {
-    const path = await pickOpen([DB]);
+    const path = await pickOpen([DB], s?.dir);
     if (path) verify.run(path);
   };
   const open = useAction(() => api.openFolder(s!.dir));
@@ -297,7 +295,7 @@ export function VaultCard({ active }: { active: boolean }) {
         <button className="btn" onClick={() => copy.run()} title="Сохранить копию в любой файл, например на флешку">
           Сделать копию
         </button>
-        <RestoreButton active={active} onDone={setMsg} />
+        <RestoreButton active={active} directory={s?.dir} onDone={setMsg} />
         <button className="btn" onClick={() => verifyFile()} title="Проверить, что из выбранного файла копии можно восстановиться">
           Проверить файл копии…
         </button>
@@ -318,7 +316,7 @@ export function VaultCard({ active }: { active: boolean }) {
 }
 
 /** «Восстановить из копии»: файл копии, проверка, подтверждение. */
-function RestoreButton({ active, onDone }: { active: boolean; onDone: (msg: string) => void }) {
+function RestoreButton({ active, directory, onDone }: { active: boolean; directory?: string; onDone: (msg: string) => void }) {
   const [found, setFound] = useState<VaultFound | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const dismiss = () => {
@@ -326,14 +324,14 @@ function RestoreButton({ active, onDone }: { active: boolean; onDone: (msg: stri
     trigger.current?.focus();
   };
   const choose = useAction(async () => {
-    const path = await pickOpen([DB]);
+    const path = await pickOpen([DB], directory);
     if (path) setFound(await api.vaultInspect(path));
   });
   const restore = useAction(
     () => afterUiPrefsSaved(() => api.restoreBackup(found!.path)),
     () => {
       dismiss();
-      onDone("Данные восстановлены из копии. Прежние данные сохранены в папке программы (backups).");
+      onDone("Данные восстановлены. Предыдущий бюджет сохранён отдельной копией.");
     },
     { singleSubmit: true },
   );
@@ -349,7 +347,7 @@ function RestoreButton({ active, onDone }: { active: boolean; onDone: (msg: stri
             В копии: счетов {found.accounts}, операций {found.transactions}
             {found.lastDate && `, последняя операция ${formatDate(found.lastDate)}`}.
           </p>
-          <p className="muted">Текущие данные заменятся данными из копии. Перед этим они сохранятся отдельной копией в папке программы.</p>
+          <p className="muted">Kazna сохранит текущий бюджет в папке резервных копий, затем восстановит выбранную копию.</p>
           <ErrorText error={restore.error} />
           <div className="actions">
             <span className="spacer" />

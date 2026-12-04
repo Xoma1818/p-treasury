@@ -21,7 +21,7 @@ export function BudgetFilesCard() {
   const [renaming, setRenaming] = useState<{ path: string; name: string } | null>(null);
   const create = useAction((n: string) => afterUiPrefsSaved(() => api.createFile(n)), reload);
   const open = useAction(async () => {
-    const path = await pickOpen([DB]);
+    const path = await pickOpen([DB], info?.savesDir);
     if (path) await afterUiPrefsSaved(() => api.openFile(path));
     return path;
   }, (path) => path && reload());
@@ -37,8 +37,13 @@ export function BudgetFilesCard() {
         <Hint of="budgetFiles" />
       </h2>
       <p className="muted">
-        Отдельный файл — отдельные счета, операции и бюджет: например, «Дача» или «Бизнес». Переключаться можно в любой момент.
+        Если открыть бюджет из другой папки, Kazna сохранит здесь рабочую копию. Исходный файл останется на месте.
       </p>
+      {info && <dl className="facts">
+        <dt>{info.besideApp ? "Бюджеты рядом с программой" : "Папка бюджетов"}</dt>
+        <dd className="file-path" data-testid="saves-dir">{info.savesDir}</dd>
+      </dl>}
+      {info?.storageWarning && <p className="warn" role="status">{info.storageWarning}</p>}
       <ul className="file-list">
         {files.map((f) => (
           <li key={f.path} className={f.current ? "current" : undefined} data-testid="file-row" data-name={f.name}>
@@ -112,7 +117,7 @@ export function BudgetFilesCard() {
       <ErrorText error={error} />
       {info?.portable && (
         <p className="hint" data-testid="portable-note">
-          Переносная версия: все данные лежат в папке {info.dataDir}. Обновления скачивайте вручную и копируйте программу поверх.
+          Для обновления переносной версии закройте Kazna и замените файл программы.
         </p>
       )}
     </div>

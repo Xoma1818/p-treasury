@@ -99,6 +99,7 @@ const IMPORT_ROW_FILTERS = [
   { value: "error", label: "С ошибками" },
   { value: "review", label: "Возможные совпадения" },
   { value: "duplicate", label: "Пропускаемые повторы" },
+  { value: "rounding", label: "Округления ранее загруженных покупок" },
   { value: "link", label: "Связь с вашей записью" },
   { value: "conversion", label: "Станут переводами" },
   { value: "add", label: "Новые без совпадений" },
@@ -110,7 +111,7 @@ const IMPORT_PAGE_SIZE = 80;
 function importRowFilter(row: ImportRow): Exclude<ImportRowFilter, "all"> {
   if (row.error) return "error";
   if (row.toTransfer) return "conversion";
-  if (row.duplicate) return "duplicate";
+  if (row.duplicate) return row.rounding ? "rounding" : "duplicate";
   if (row.linkedTo) return "link";
   if (row.maybe > 0) return "review";
   return "add";
@@ -166,6 +167,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       error: [],
       review: [],
       duplicate: [],
+      rounding: [],
       link: [],
       conversion: [],
       add: [],
@@ -177,7 +179,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const accountMessages = useMemo(() => new Set(preview?.accountIssues?.map(i => i.message)), [preview]);
   const problems = useMemo(() => groupImportProblems(rowsByFilter.error, showAmounts, accountMessages), [rowsByFilter, showAmounts, accountMessages]);
   const paired = useMemo(() => rowsByFilter.duplicate.filter(row => transferPartnerLine(row, bank)).length, [rowsByFilter, bank]);
-  const previousRows = rowsByFilter.duplicate.length - paired;
+  const previousRows = rowsByFilter.duplicate.length - paired + rowsByFilter.rounding.length;
   const filtered = rowsByFilter[rowFilter];
   const page = Math.min(pageIndex, Math.max(0, Math.ceil(filtered.length / IMPORT_PAGE_SIZE) - 1));
   const startRow = page * IMPORT_PAGE_SIZE;
@@ -193,7 +195,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const chosen = Object.values(decisions);
   const unresolved = remaining.length;
   const skipped = chosen.filter((decision) => decision.action === "skip").length;
-  const toLoad = preview ? preview.valid - reviewRows.length + chosen.filter((decision) => decision.action === "add").length : 0;
+  const pendingRoundings = (preview?.roundings ?? 0) - reviewRows.filter(row =>
+    row.rounding && (!decisions[row.line] || decisions[row.line].action === "skip")).length;
+  const toLoad = preview ? preview.valid - reviewRows.length + chosen.filter((decision) => decision.action === "add").length + pendingRoundings : 0;
   const toLink = (preview?.linked ?? 0) + chosen.filter((decision) => decision.action === "link").length;
   const actionable = toLoad + (preview?.toTransfers ?? 0) + toLink;
   const canUpdateAnalytics = (preview?.analyticsRows ?? 0) > 0;
@@ -229,6 +233,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     ? `Восстановить ${restoreAccounts.length} ${plural(restoreAccounts.length, "счёт", "счёта", "счетов")} и ${saveLabel.toLowerCase()}`
     : saveLabel;
   const choices = [...accounts, ...[...plannedAccounts, ...proposedRestore].map(a => ({ ...a, currencySymbol: a.currencyCode, archived: false }))];
+  const roundingCurrencies = [...new Set(preview?.rows.flatMap(row => row.roundingCurrency ? [row.roundingCurrency] : []))];
   const statementAccounts = new Set(preview?.rows.filter(row => !row.error).map(row => row.accountId));
   const showFallback = preview?.bank !== "Т-Банк" || preview?.needsFallbackAccount !== false;
   const needsAccount = bank && showFallback && (rowsByFilter.error.some(row =>
@@ -529,6 +534,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                 : `, возможные совпадения ${preview.doubtful}`)}
               {skipped > 0 && `, выбрано пропустить ${skipped}`}
             </p>
+            {pendingRoundings > 0 && <p className="hint" data-testid="import-roundings">
+              В Инвесткопилку · {pendingRoundings} {plural(pendingRoundings, "округление", "округления", "округлений")}. В тратах останется цена покупки.
+            </p>}
             {allAccountedFor && canUpdateAnalytics && <p className="hint">Можно обновить отметки и категории из этой выписки для режима «Как в банке».</p>}
           </div>
           {proposedRestore.length > 0 && <div className="import-restore-plan" data-testid="import-restore-plan">
@@ -556,6 +564,23 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
           </div>}
           {preview?.bank && (
             <fieldset ref={bankFields} className="row import-bank" disabled={pending || saving} style={{ border: 0, padding: 0, margin: 0 }}>
+              {roundingCurrencies.map(currency => {
+                const lines = preview.rows.filter(row => row.roundingCurrency === currency).map(row => row.line);
+                return <Field key={currency} label={`Счёт для округлений · ${currency}`}>
+                  {id => <select id={id} value={transferOverrides[lines[0]] ?? ""} onChange={e => {
+                    const overrides = { ...transferOverrides };
+                    for (const line of lines) {
+                      if (e.target.value) overrides[line] = e.target.value;
+                      else delete overrides[line];
+                    }
+                    void load(path!, accountId, activeMapping, overrides, true);
+                  }}>
+                    <option value="">Определить по выписке</option>
+                    {accounts.filter(a => a.currencyCode === currency && a.type === "investment" && (a.investKind ?? "broker") === "broker")
+                      .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                  </select>}
+                </Field>;
+              })}
               {plannedAccounts.length > 0 && <div className="import-account-plan" data-testid="import-planned-accounts">
                 <strong>Новые счета · {plannedAccounts.length}</strong>
                 <ul>{plannedAccounts.map(a => <li key={a.id}>
@@ -654,7 +679,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                         {showAmounts && r.sourceNote && <div className="muted">{r.sourceNote}</div>}
                       </td>
                     )}
-                    <td className="num">{showAmounts ? r.amount : HIDDEN_AMOUNT}</td>
+                    <td className="num">{showAmounts ? r.amount : HIDDEN_AMOUNT}
+                      {r.rounding && <div className="hint">В Инвесткопилку · {showAmounts ? r.rounding : HIDDEN_AMOUNT}</div>}
+                    </td>
                     <td className={r.error ? "error" : "muted"}>
                       {previewRowStatus(r, bank, !!activeMapping, showAmounts, accountMessages, decisions[r.line])}
                       {settings && !r.maybe && preview.matches?.[r.line]?.length ? (

@@ -475,6 +475,8 @@ fn parse(
             to_transfer: false,
             unpaired_own_transfer: false,
             transfer_group: None,
+            rounding: None,
+            rounding_currency: None,
         };
         let fields = if record.len() != headers.len() {
             Err("число столбцов отличается от заголовка".into())
@@ -579,6 +581,7 @@ fn parse(
             raw_payee: Some(source_key),
             convert: None,
             repeat_source: None,
+            rounding: None,
         });
     }
     if parsed.is_empty() {

@@ -186,7 +186,7 @@ function Test-StandardLaunch([Diagnostics.Process]$testOwner, [IntPtr]$testWindo
         if (Test-Path -LiteralPath $sidecar -PathType Leaf) { Copy-Item -LiteralPath $sidecar -Destination $folder }
     }
     [IO.File]::WriteAllText((Join-Path $folder 'portable'), '')
-    $profile = Join-Path $folder 'data'
+    $profile = Join-Path $folder 'saves'
     $standard = Start-Kazna $profile -PortableExe $binary
     Wait-For 'ordinary portable window and its own database' {
         (Get-Window $standard) -ne [IntPtr]::Zero -and (Test-Path -LiteralPath (Join-Path $profile 'budget.db'))
