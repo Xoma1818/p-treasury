@@ -117,6 +117,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(quick_window::plugin())
         .setup(move |app| {
+            #[cfg(windows)]
             let test_dir = override_dir.is_some();
             let profile = app.path().app_data_dir()?;
             let prepared = match override_dir {

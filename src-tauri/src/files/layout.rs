@@ -154,9 +154,21 @@ fn prepare_with_probe(
     } else {
         read_location(&profile.join(LOCATION))?
     };
-    if read_registry(&layout.saves)?.layout_version == 0 {
-        let (old, upgrading_old_format) = match prior.as_ref() {
-            Some(prev) if populated(prev)? && prev != &layout.saves => (prev.to_owned(), false),
+    let existing = read_registry(&layout.saves)?;
+    if existing.layout_version == 0 {
+        let has_local_current = match existing.current.as_deref() {
+            Some(path) if Path::new(path).starts_with(&layout.saves) => {
+                budget_files(&layout.saves)?
+                    .iter()
+                    .any(|relative| layout.saves.join(relative) == Path::new(path))
+                    && backups::inspect(Path::new(path)).is_ok()
+            }
+            _ => false,
+        };
+        let source = match prior.as_ref() {
+            Some(prev) if prev == &layout.saves && populated(prev)? => None,
+            Some(prev) if populated(prev)? => Some((prev.to_owned(), false)),
+            Some(_) if has_local_current => None,
             Some(prev) => {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -166,18 +178,23 @@ fn prepare_with_probe(
                 ),
                 ))
             }
-            None if portable => (app_dir.join("data"), true),
-            None => (profile.to_owned(), true),
+            None if portable => Some((app_dir.join("data"), true)),
+            None => Some((profile.to_owned(), true)),
         };
-        let mut warning = None;
-        migrate(
-            &old,
-            &layout,
-            upgrading_old_format,
-            if portable { Some(app_dir) } else { documents },
-            &mut warning,
-        )?;
-        layout.warning = warning;
+        if let Some((old, legacy)) = source {
+            let mut warning = None;
+            migrate(
+                &old,
+                &layout,
+                legacy,
+                if portable { Some(app_dir) } else { documents },
+                has_local_current,
+                &mut warning,
+            )?;
+            layout.warning = warning;
+        } else {
+            store(&layout.saves, &existing).map_err(io::Error::other)?;
+        }
     }
     fs::create_dir_all(&layout.backups)?;
     writable(&layout.saves)?;
@@ -203,6 +220,7 @@ fn migrate(
     layout: &Layout,
     legacy: bool,
     previous_vault_parent: Option<&Path>,
+    keep_current: bool,
     warning: &mut Option<String>,
 ) -> io::Result<()> {
     let root = layout.saves.parent().expect("saves is a child directory");
@@ -211,6 +229,11 @@ fn migrate(
         .prefix(".kazna-saves-")
         .tempdir_in(root)?;
     let mut registry = read_registry(old)?;
+    if legacy && old == root.join("data") {
+        // 0.50 portable registries stored absolute paths. Take the database
+        // carried by this copy even when the original USB/location still exists.
+        registry.map_paths(|p| portable_source(old, p));
+    }
     let merging = !entries(&layout.saves)?.is_empty();
     let dest_dir = if merging {
         layout.saves.as_path()
@@ -253,7 +276,7 @@ fn migrate(
                 relocated.insert(source, copy);
             }
             Err(error) => {
-                record_copy_failure(&source, &error, active, warning)?;
+                record_copy_failure(&source, &error, active && !keep_current, warning)?;
                 if !registry.files.iter().any(|f| Path::new(&f.path) == source) {
                     registry.files.push(BudgetFile {
                         name: distinct_name(
@@ -291,43 +314,7 @@ fn migrate(
     }
     registry.previous_vaults.sort();
     registry.previous_vaults.dedup();
-    registry.map_paths(|p| {
-        if let Some(copy) = relocated.get(p) {
-            copy.to_owned()
-        } else {
-            match p.strip_prefix(old) {
-                // Legacy portable registries used absolute paths. Recognize the
-                // old data/files parent even when the USB drive letter has changed.
-                _ if legacy
-                    && !p.exists()
-                    && old.file_name().is_some_and(|n| n == "data")
-                    && p.parent()
-                        .and_then(Path::file_name)
-                        .is_some_and(|n| n == "files")
-                    && p.parent()
-                        .and_then(Path::parent)
-                        .and_then(Path::file_name)
-                        .is_some_and(|n| n == "data")
-                    && p.file_name()
-                        .is_some_and(|n| stage.path().join("files").join(n).is_file()) =>
-                {
-                    stage.path().join("files").join(p.file_name().unwrap())
-                }
-                _ if legacy
-                    && !p.exists()
-                    && old.file_name().is_some_and(|n| n == "data")
-                    && p.file_name().is_some_and(|n| n == MAIN)
-                    && p.parent()
-                        .and_then(Path::file_name)
-                        .is_some_and(|n| n == "data")
-                    && stage.path().join(MAIN).is_file() =>
-                {
-                    stage.path().join(MAIN)
-                }
-                _ => p.to_owned(),
-            }
-        }
-    });
+    registry.map_paths(|p| relocated.get(p).cloned().unwrap_or_else(|| p.to_owned()));
     if merging {
         let mut existing = read_registry(dest_dir)?;
         if let Some(main) = relocated.get(&old.join(MAIN)) {
@@ -348,7 +335,9 @@ fn migrate(
                 existing.files.push(file);
             }
         }
-        existing.current = registry.current.or(existing.current);
+        if !keep_current {
+            existing.current = registry.current.or(existing.current);
+        }
         existing.previous_vaults.extend(registry.previous_vaults);
         existing.forgotten.extend(registry.forgotten);
         registry = existing;
@@ -400,6 +389,27 @@ fn migrate(
         fs::rename(stage.path(), &layout.saves)?;
     }
     Ok(())
+}
+
+fn portable_source(data: &Path, path: &Path) -> PathBuf {
+    let Some(name) = path.file_name() else {
+        return path.to_owned();
+    };
+    let Some(parent) = path.parent() else {
+        return path.to_owned();
+    };
+    let candidate = if name == MAIN && parent.ends_with("data") {
+        data.join(MAIN)
+    } else if parent.ends_with("data/files") {
+        data.join("files").join(name)
+    } else {
+        return path.to_owned();
+    };
+    if candidate.is_file() {
+        candidate
+    } else {
+        path.to_owned()
+    }
 }
 
 fn record_copy_failure(
@@ -692,6 +702,107 @@ mod tests {
         open(&manually_copied, temp.path());
         assert_eq!(files::startup_path(&layout.saves).unwrap(), manually_copied);
         assert!(!profile.join(LOCATION).exists());
+    }
+
+    #[test]
+    fn upgrading_a_copied_050_portable_opens_the_copy_even_if_original_still_exists() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let original = root.join("old/data/files/Дача.db");
+        let original_db = open(&original, root);
+        let relative = Path::new("files/Дача.db");
+        let app = root.join("copied");
+        let data = app.join("data");
+        let copy = data.join(relative);
+        budget_core::storage::backup_to(original_db.conn(), &copy).unwrap();
+        settings::set(open(&copy, root).conn(), "hide_amounts", "1").unwrap();
+        fs::write(
+            data.join(LIST),
+            serde_json::to_vec(&serde_json::json!({
+                "current": original,
+                "files": [{"name": "Дача", "path": original}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let layout = prepare(&app, root, None, true).unwrap();
+        assert_eq!(
+            files::startup_path(&layout.saves).unwrap(),
+            layout.saves.join(relative)
+        );
+        assert_eq!(budget_files(&layout.saves).unwrap().len(), 1);
+        assert_eq!(
+            settings::get(
+                open(&layout.saves.join(relative), root).conn(),
+                "hide_amounts"
+            )
+            .unwrap()
+            .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            settings::get(original_db.conn(), "hide_amounts")
+                .unwrap()
+                .as_deref(),
+            Some("0")
+        );
+    }
+
+    #[test]
+    fn moved_portable_with_unversioned_active_save_keeps_newer_work_and_archives_050_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = root.join("relocated");
+        let data = app.join("data");
+        let saves = app.join("saves");
+        let relative = Path::new("files/Учебный.db");
+        let stale = root.join("legacy/data").join(relative);
+        drop(open(&data.join(relative), root));
+        fs::write(
+            data.join(LIST),
+            serde_json::to_vec(&serde_json::json!({
+                "current": stale,
+                "files": [{"name": "Учебный", "path": stale}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let current = saves.join(relative);
+        settings::set(open(&current, root).conn(), "hide_amounts", "1").unwrap();
+        fs::write(
+            saves.join(LIST),
+            serde_json::to_vec(&serde_json::json!({
+                "current": relative,
+                "files": [{"name": "Учебный", "path": relative}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let layout = prepare(&app, root, None, true).unwrap();
+            assert!(layout.warning.is_none());
+            assert_eq!(files::startup_path(&saves).unwrap(), current);
+            assert_eq!(
+                settings::get(open(&current, root).conn(), "hide_amounts")
+                    .unwrap()
+                    .as_deref(),
+                Some("1")
+            );
+            let registry = read_registry(&saves).unwrap();
+            assert_eq!(registry.files.len(), 2);
+            let prior = registry
+                .files
+                .iter()
+                .find(|f| Path::new(&f.path).starts_with(saves.join("imported")))
+                .unwrap();
+            assert_eq!(
+                settings::get(open(Path::new(&prior.path), root).conn(), "hide_amounts")
+                    .unwrap()
+                    .as_deref(),
+                Some("0")
+            );
+            assert_eq!(budget_files(&saves).unwrap().len(), 2);
+        }
     }
 
     #[test]
