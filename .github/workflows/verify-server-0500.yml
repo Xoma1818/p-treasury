@@ -1,0 +1,31 @@
+name: Kazna 0.50.0 · холодный запуск на Windows Server 2025
+on:
+  push:
+    branches: [codex/qa-server2025-0500]
+permissions:
+  contents: read
+jobs:
+  cold-start:
+    runs-on: windows-2025
+    name: Server 2025 x64 · VM ${{ matrix.machine }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Четыре запуска опубликованной версии на чистых профилях
+        env:
+          QA_VM: ${{ matrix.machine }}
+        run: ./qa/cold137/verify.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: kazna-0500-server2025-vm-${{ matrix.machine }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kazna-cold-0500/proof
+          if-no-files-found: error
+          retention-days: 30
