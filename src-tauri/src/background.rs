@@ -23,7 +23,7 @@ const MAX_SEPARATE: usize = 3;
 const IMPORT_EVERY: u32 = 15;
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
-const MAIN_TRAY_ID: &str = "main";
+pub(crate) const MAIN_TRAY_ID: &str = "main";
 
 pub fn start_scheduler(app: AppHandle) {
     std::thread::spawn(move || loop {

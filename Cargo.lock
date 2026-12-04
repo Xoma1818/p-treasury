@@ -433,10 +433,11 @@ dependencies = [
 
 [[package]]
 name = "budget-app"
-version = "0.49.1"
+version = "0.50.0"
 dependencies = [
  "budget-core",
  "chrono",
+ "ico",
  "reqwest",
  "rustls",
  "serde",
@@ -450,11 +451,12 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
 name = "budget-core"
-version = "0.49.1"
+version = "0.50.0"
 dependencies = [
  "calamine",
  "chrono",
