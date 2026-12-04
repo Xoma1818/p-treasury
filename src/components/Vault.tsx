@@ -331,7 +331,7 @@ function RestoreButton({ active, directory, onDone }: { active: boolean; directo
     () => afterUiPrefsSaved(() => api.restoreBackup(found!.path)),
     () => {
       dismiss();
-      onDone("Данные восстановлены. Предыдущий бюджет сохранён отдельной копией.");
+      onDone("Данные восстановлены из копии. Предыдущий бюджет сохранён отдельной копией.");
     },
     { singleSubmit: true },
   );
