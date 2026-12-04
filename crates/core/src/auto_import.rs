@@ -18,6 +18,7 @@ use crate::{csv_import, import_log, time, Error, Result};
 /// Выписка банка, для которого ещё не выбран счёт. Такой файл берётся снова,
 /// когда счёт выбран.
 const NO_ACCOUNT: &str = "не выбран счёт: загрузите эту выписку один раз через «Импорт операций»";
+const NEEDS_ROUNDING_BROKER: &str = "выберите брокерский счёт для округлений в «Импорте операций»";
 const NEEDS_REVIEW: &str = "есть возможные совпадения: откройте выписку через «Импорт операций»";
 
 /// Чужой файл: не выписка и не шаблон. Больше не читается.
@@ -126,30 +127,60 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
             .map(|d| d.as_secs().to_string())
             .unwrap_or_default();
         let key = path.to_string_lossy().to_string();
-        let seen: Option<Option<String>> = conn
+        let seen: Option<(Option<String>, bool)> = conn
             .query_row(
-                "SELECT error FROM import_files WHERE path = ?1 AND size = ?2 AND modified = ?3",
+                "SELECT error,rounding_checked FROM import_files WHERE path = ?1 AND size = ?2 AND modified = ?3",
                 params![key, size, modified],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let mut previous_statement = None;
+        let mut res = FileResult {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
         let retry = match seen.as_ref() {
             None => None,
-            Some(Some(e)) if e == NO_ACCOUNT || e == bank_import::NEED_TRANSFER_CHOICE => {
+            Some((Some(e), _))
+                if matches!(
+                    e.as_str(),
+                    NO_ACCOUNT | bank_import::NEED_TRANSFER_CHOICE | NEEDS_ROUNDING_BROKER
+                ) =>
+            {
                 Some(e.as_str())
             }
             // Отмечен до того, как программа научилась читать Excel по
             // шаблону и новую выгрузку Т-Банка: смотрим ещё раз, один раз.
-            Some(Some(e)) if OLD_NOT_OURS.contains(&e.as_str()) => None,
+            Some((Some(e), _)) if OLD_NOT_OURS.contains(&e.as_str()) => None,
+            Some((None, false)) => {
+                if !path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
+                {
+                    match bank_import::read(&path) {
+                        Ok(statement) => {
+                            previous_statement = statement.filter(|(bank, ops)| {
+                                *bank == bank_import::Bank::Tbank
+                                    && ops.iter().any(|op| op.rounding.is_some())
+                            });
+                        }
+                        Err(error) => {
+                            res.error = Some(format!("не удалось проверить округления: {error}. Повторим при следующей проверке папки"));
+                            out.files.push(res);
+                            continue;
+                        }
+                    }
+                }
+                if previous_statement.is_none() {
+                    conn.execute("UPDATE import_files SET rounding_checked=1 WHERE path=?1 AND size=?2 AND modified=?3", params![key, size, modified])?;
+                    continue;
+                }
+                None
+            }
             Some(_) => continue,
-        };
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let mut res = FileResult {
-            name,
-            ..Default::default()
         };
         let template = looks_like_template(&path);
         let parsed = if template {
@@ -164,10 +195,19 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                 ))
             })
         } else {
-            match bank_import::read(&path) {
+            match previous_statement
+                .map_or_else(|| bank_import::read(&path), |found| Ok(Some(found)))
+            {
                 Ok(Some((bank, ops))) => bank_import::to_parsed(conn, bank, &ops, None, None)
                     .map(|(p, extra)| Some((Some((bank, ops)), p, extra))),
-                // Не выписка или не читается — чужой файл, молча пропускаем.
+                Err(Error::Io(error)) => {
+                    res.error = Some(format!(
+                        "не удалось прочитать файл: {error}. Повторим при следующей проверке папки"
+                    ));
+                    out.files.push(res);
+                    continue;
+                }
+                // Успешно прочитали файл, но среди поддерживаемых выписок его нет.
                 Ok(None) | Err(_) => Ok(None),
             }
         };
@@ -195,18 +235,36 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                 let no_account = parsed
                     .iter()
                     .any(|p| p.row.account_id.is_none() && p.row.error.is_some());
+                let waiting_for = if no_account {
+                    Some(NO_ACCOUNT)
+                } else if parsed
+                    .iter()
+                    .any(|p| p.row.rounding_currency.is_some() && p.row.error.is_some())
+                {
+                    Some(NEEDS_ROUNDING_BROKER)
+                } else {
+                    None
+                };
+                let rounding_issue = parsed
+                    .iter()
+                    .find_map(|p| {
+                        p.row
+                            .error
+                            .as_ref()
+                            .filter(|message| message.contains("округлен"))
+                    })
+                    .cloned();
                 // Пока решение не изменилось, не повторяем уведомление.
-                let waiting_for = no_account.then_some(NO_ACCOUNT);
-                if retry.is_some() && retry == waiting_for {
+                let has_work = parsed
+                    .iter()
+                    .any(|p| p.input.is_some() || p.rounding.is_some() || !p.bank_legs.is_empty());
+                if !has_work && retry.is_some() && retry == waiting_for {
                     continue;
                 }
                 // Повторы уже отмечены при разборе: N-я одинаковая строка файла —
                 // повтор, только если таких операций записано не меньше N.
                 res.skipped = parsed.iter().filter(|p| p.input.is_none()).count();
-                if parsed
-                    .iter()
-                    .any(|p| p.input.is_some() || !p.bank_legs.is_empty())
-                {
+                if has_work {
                     let tx = conn.transaction()?;
                     bank_import::create_accounts(&tx, &extra.planned_accounts)?;
                     csv_import::create_categories(&tx, &mut parsed, &extra.categories)?;
@@ -238,16 +296,16 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                         Err(e) => return Err(e),
                     }
                 }
-                if no_account && res.error.is_none() {
-                    res.error = Some(NO_ACCOUNT.into());
+                if res.error.is_none() {
+                    res.error = waiting_for.map(String::from).or(rounding_issue);
                 }
             }
             Ok(None) => {}
             Err(e) => res.error = Some(e.to_string()),
         }
         conn.execute(
-            "INSERT OR REPLACE INTO import_files (path, size, modified, imported_at, added, skipped, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO import_files (path, size, modified, imported_at, added, skipped, error,rounding_checked)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,1)",
             params![
                 key,
                 size,

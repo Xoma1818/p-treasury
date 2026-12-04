@@ -1,4 +1,4 @@
-//! Папка сохранности: одна видимая папка (по умолчанию `Документы\Kazna`),
+//! Папка сохранности: одна видимая папка (по умолчанию `backups`),
 //! которую программа сама обновляет при закрытии и раз в день.
 //!
 //! ```text
@@ -361,9 +361,8 @@ fn readme() -> String {
          \x20                 из него программа восстановит данные, если копии нет.\r\n\r\n\
          Как перенести на другой компьютер\r\n\
          ---------------------------------\r\n\
-         1. Скопируйте эту папку целиком в «Документы» нового компьютера\r\n\
-         \x20  (или просто войдите в облачный диск, если папка лежит в нём).\r\n\
-         2. Установите Kazna и запустите.\r\n\
+         1. Установите Kazna на новом компьютере.\r\n\
+         2. Скопируйте эту папку как backups рядом с программой или укажите её при восстановлении.\r\n\
          3. На первом экране нажмите «Перенести данные»: программа найдёт папку сама\r\n\
          \x20  или попросит её показать.\r\n\r\n\
          Excel-файлы можно открывать и смотреть. Правки в них программа не подхватывает:\r\n\
@@ -782,7 +781,14 @@ pub fn inspect_file(path: &Path) -> Result<Found> {
             .unwrap_or(MAIN_NAME);
         (stem.to_string(), parent)
     };
-    let in_vault = |f: &Path| f.join(README).exists() || is_vault_name(f);
+    let in_vault = |f: &Path| {
+        f.join(README).exists()
+            || is_vault_name(f)
+            || f.file_name().is_some_and(|n| n == "backups")
+            || f.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == "archive")
+    };
     Ok(Found {
         path: path.display().to_string(),
         name,
@@ -805,7 +811,28 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     let mut seen = Vec::new();
     for d in dirs {
-        let candidates = [d.clone(), d.join(FOLDER), d.join(LEGACY_FOLDER)];
+        let mut candidates = Vec::new();
+        for root in [
+            d.clone(),
+            d.join("backups"),
+            d.join(FOLDER),
+            d.join(LEGACY_FOLDER),
+        ] {
+            candidates.push(root.clone());
+            if root.file_name().is_some_and(|n| n == "backups") {
+                candidates.push(root.join(HISTORY));
+                candidates.push(root.join("system"));
+                if let Ok(entries) = fs::read_dir(root.join("archive")) {
+                    for entry in entries.flatten().filter(|e| {
+                        !e.file_name().to_string_lossy().starts_with('.')
+                            && e.file_type().is_ok_and(|t| t.is_dir())
+                    }) {
+                        candidates.push(entry.path());
+                        candidates.push(entry.path().join(HISTORY));
+                    }
+                }
+            }
+        }
         for dir in candidates {
             let Ok(canon) = fs::canonicalize(&dir) else {
                 continue;
@@ -820,10 +847,10 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<Found> {
             let mut entries: Vec<PathBuf> =
                 entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
             entries.sort();
-            for p in entries
-                .iter()
-                .filter(|p| p.extension().is_some_and(|e| e == EXT))
-            {
+            for p in entries.iter().filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(EXT) || e.eq_ignore_ascii_case("db"))
+            }) {
                 if let Ok(f) = inspect_file(p) {
                     found.push(f);
                 }
@@ -1123,6 +1150,23 @@ mod tests {
             .all(|f| f.folder.as_deref() == Some(vault.to_str().unwrap())));
         assert_eq!(found[0].transactions, 3);
         assert!(scan(&[dir.path().join("нет такой")]).is_empty());
+    }
+
+    #[test]
+    fn scan_offers_valid_manual_db_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = root.path().join("backups");
+        fs::create_dir(&vault).unwrap();
+        let db = Storage::open_in_memory().unwrap();
+        sample(db.conn());
+        let path = vault.join("Моя ручная копия.db");
+        backups::backup(db.conn(), &path).unwrap();
+        fs::write(vault.join("другая.db"), b"unrelated").unwrap();
+        let found = scan(&[root.path().to_owned(), vault.clone()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Моя ручная копия");
+        assert_eq!(found[0].transactions, 3);
+        assert_eq!(found[0].folder.as_deref(), vault.to_str());
     }
 
     #[test]

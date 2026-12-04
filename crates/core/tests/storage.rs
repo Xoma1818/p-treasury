@@ -1185,5 +1185,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(36), "bank_analytics");
     assert_eq!(at(37), "operation_inclusion");
     assert_eq!(at(38), "unpaired_own_transfer");
-    assert_eq!(LATEST_VERSION, 38);
+    assert_eq!(at(39), "tbank_roundings");
+    assert_eq!(LATEST_VERSION, 39);
 }

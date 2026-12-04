@@ -73,7 +73,7 @@ test("после перезапуска открывается последни�
   await waitText(browser, "main", /Кошелёк дачи/);
 });
 
-test("переносная версия: файл portable рядом с программой — данные в папке data", async () => {
+test("переносная версия открывает бюджет и копии рядом с программой", async () => {
   await stop(browser);
   const dir = mkdtempSync(join(tmpdir(), "p-treasury-portable-"));
   // Жёсткая ссылка: программа «лежит» в этой папке, места на диске не занимает.
@@ -90,6 +90,8 @@ test("переносная версия: файл portable рядом с про�
   await browser.$("//h1[normalize-space()='Основная валюта']").waitForDisplayed({ timeout: 15000 });
   await onboard(browser, [{ name: "Флешка", balance: "100" }]);
   await openSettings(browser, "data");
-  await waitText(browser, '[data-testid="portable-note"]', new RegExp(`Переносная версия: все данные лежат в папке ${join(dir, "data").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-  assert.ok(existsSync(join(dir, "data", "budget.db")));
+  await waitText(browser, '[data-testid="portable-note"]', /переносной версии/);
+  assert.equal(await browser.$('[data-testid="saves-dir"]').getText(), join(dir, "saves"));
+  assert.ok(existsSync(join(dir, "saves", "budget.db")));
+  assert.ok(existsSync(join(dir, "backups")));
 });

@@ -43,6 +43,7 @@ export function importRowExplanation(row: ImportRow, bankStatement: boolean): st
 
   const kind = row.type.toLowerCase();
   if (row.duplicate) {
+    if (row.rounding) return "Покупка уже в журнале. Добавим только перевод округления.";
     const pairedLine = transferPartnerLine(row, bankStatement);
     if (pairedLine) {
       return `Вторая сторона перевода из строки №${pairedLine}. Отдельную операцию не добавим.`;

@@ -12,9 +12,13 @@ export interface AppInfo {
   preMigrationBackup: string | null;
   onboardingDone: boolean;
   today: string;
-  /** Переносная версия: данные в папке data рядом с программой. */
+  /** Переносная сборка с ручным обновлением. */
   portable: boolean;
   dataDir: string;
+  savesDir: string;
+  backupsDir: string;
+  besideApp: boolean;
+  storageWarning?: string | null;
 }
 
 export interface BudgetFileRow {
@@ -1487,6 +1491,9 @@ export interface ImportRow {
   account: string;
   accountId?: string | null;
   amount: string;
+  /** Сумма отдельного перевода округления, который предстоит создать. */
+  rounding?: string;
+  roundingCurrency?: string;
   category: string;
   categorySource?: string | null;
   payee: string;
@@ -1504,6 +1511,7 @@ export interface ImportRow {
 }
 
 export interface ImportPreview {
+  roundings?: number;
   plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string; isBroker?: boolean }[];
   accountsToRestore?: { id: string; name: string; currencyCode: string; lines: number[] }[];
   accountIssues?: {

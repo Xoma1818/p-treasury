@@ -20,11 +20,14 @@ pub struct AppState {
     budget_generation: AtomicU64,
     /// Папка данных: там же копии перед миграцией и восстановлением.
     pub data_dir: PathBuf,
+    pub system_backups: PathBuf,
+    pub beside_app: bool,
+    pub storage_warning: Option<String>,
     /// Журнал отмены и повтора (в памяти, очищается при закрытии).
     pub undo: Mutex<budget_core::undo::Journal>,
     /// Переносная версия: данные в папке `data` рядом с программой.
     pub portable: bool,
-    /// Папка сохранности по умолчанию (`Документы\Kazna`).
+    /// Папка сохранности по умолчанию.
     pub vault_default: PathBuf,
 }
 
@@ -55,7 +58,7 @@ impl AppState {
 
     pub fn open_options(&self) -> OpenOptions {
         OpenOptions {
-            backup_dir: self.data_dir.join("backups"),
+            backup_dir: self.system_backups.clone(),
             keep_backups: 10,
         }
     }
@@ -114,27 +117,51 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(quick_window::plugin())
         .setup(move |app| {
+            #[cfg(windows)]
             let test_dir = override_dir.is_some();
-            let data_dir = match (override_dir, &portable) {
-                (Some(dir), _) => dir,
-                (None, Some(dir)) => dir.clone(),
-                (None, None) => app.path().app_data_dir()?,
+            let profile = app.path().app_data_dir()?;
+            let prepared = match override_dir {
+                Some(dir) => Ok(files::layout::Layout::isolated(dir)),
+                None => {
+                    let exe = std::env::current_exe()?;
+                    let dir = exe.parent().ok_or("Не найдена папка программы")?;
+                    files::layout::prepare(
+                        dir,
+                        &profile,
+                        app.path().document_dir().ok().as_deref(),
+                        portable.is_some(),
+                    )
+                }
             };
+            // Keep the error visible in the normal window; do not open a
+            // different/empty database after a failed copy or missing drive.
+            let (layout, layout_error) = match prepared {
+                Ok(layout) => (layout, None),
+                Err(error) => (
+                    files::layout::Layout::isolated(profile),
+                    Some(format!("Не удалось открыть папку бюджетов: {error}")),
+                ),
+            };
+            let data_dir = layout.saves;
             let state = AppState {
                 db: Mutex::new(Err(String::new())),
                 budget_generation: AtomicU64::default(),
                 data_dir: data_dir.clone(),
+                system_backups: layout.system,
+                beside_app: layout.beside_app,
+                storage_warning: layout.warning,
                 undo: Mutex::default(),
                 portable: portable.is_some(),
-                vault_default: vault::default_dir(
-                    app.handle(),
-                    &data_dir,
-                    test_dir,
-                    portable.is_some(),
-                ),
+                vault_default: std::env::var_os("PTREASURY_VAULT_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or(layout.backups),
             };
-            let db = Storage::open(&files::startup_path(&data_dir), &state.open_options())
-                .map_err(|e| e.to_string());
+            let db = match layout_error {
+                Some(error) => Err(error),
+                None => files::startup_path(&data_dir).and_then(|path| {
+                    Storage::open(&path, &state.open_options()).map_err(|e| e.to_string())
+                }),
+            };
             // 0.26: программа стала Kazna — папка по умолчанию переезжает из «P-Treasury».
             if let Ok(db) = &db {
                 match budget_core::vault::migrate_default(db.conn(), &state.vault_default) {
@@ -543,6 +570,9 @@ mod replacement_tests {
             budget_generation: AtomicU64::default(),
             undo: Mutex::new(journal),
             data_dir: PathBuf::new(),
+            system_backups: PathBuf::new(),
+            beside_app: false,
+            storage_warning: None,
             portable: false,
             vault_default: PathBuf::new(),
         }
@@ -605,6 +635,7 @@ mod replacement_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = AppState {
             data_dir: temp.path().into(),
+            system_backups: temp.path().join("backups"),
             ..state_with_history()
         };
         files::create(&state, "Первый").unwrap();

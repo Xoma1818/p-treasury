@@ -31,10 +31,10 @@ export async function pickSave(defaultPath: string, filters: Filter[]): Promise<
   return (await save({ defaultPath, filters })) ?? null;
 }
 
-export async function pickOpen(filters: Filter[]): Promise<string | null> {
+export async function pickOpen(filters: Filter[], defaultPath?: string): Promise<string | null> {
   const t = testAnswer();
   if (t !== undefined) return t;
-  const r = await open({ multiple: false, directory: false, filters });
+  const r = await open({ multiple: false, directory: false, filters, defaultPath });
   return typeof r === "string" ? r : null;
 }
 

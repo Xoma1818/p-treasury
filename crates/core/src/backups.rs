@@ -73,6 +73,33 @@ pub fn check_integrity(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Snapshot an existing budget, including committed WAL pages. Only the new
+/// working copy switches to the new default vault; the source is read-only.
+pub fn relocate_budget(src: &Path, dest: &Path, reset_vault: bool) -> Result<Option<String>> {
+    inspect(src)?;
+    if dest.try_exists()? {
+        return invalid("место для рабочей копии уже занято");
+    }
+    let source = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    backup_to(&source, dest)?;
+    let result = (|| {
+        check_integrity(dest)?;
+        let copy = Connection::open_with_flags(dest, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let old = settings::get(&copy, "vault_dir")?.filter(|s| !s.is_empty());
+        if reset_vault {
+            copy.execute(
+                "UPDATE settings SET value='' WHERE key IN ('vault_dir','vault_synced_at')",
+                [],
+            )?;
+        }
+        Ok(old)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
+}
+
 /// Запомнить итог проверки: успешная обновляет дату последней проверенной
 /// копии, неудачная — только текст ошибки (прежняя успешная дата остаётся).
 pub fn record_verify(conn: &Connection, result: &Result<Verified>) -> Result<()> {

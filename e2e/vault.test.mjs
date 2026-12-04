@@ -41,7 +41,7 @@ test("новый компьютер: папку скопировали в Док
   const fresh = mkdtempSync(join(tmpdir(), "p-treasury-newpc-"));
   cpSync(vault, join(fresh, "Kazna"), { recursive: true });
   ({ browser } = await start(fresh));
-  await waitText(browser, '[data-testid="transfer-offer"]', /Нашлась папка сохранности: Мой бюджет/, 15000);
+  await waitText(browser, '[data-testid="transfer-offer"]', /Найдены сохранённые данные[\s\S]*Мой бюджет/, 15000);
   await click(browser, "Перенести данные");
   await waitText(browser, '[data-testid="found-list"]', /Мой бюджет[\s\S]*счетов 2, операций 0/);
   await click(browser, "Перенести", '//*[@data-testid="found-row"]');
@@ -62,7 +62,7 @@ test("копии нет, остался только Excel: данные вос�
   rmSync(join(fresh, "Kazna", "Мой бюджет.ptreasury"));
   rmSync(join(fresh, "Kazna", "Копии"), { recursive: true });
   ({ browser } = await start(fresh));
-  await waitText(browser, '[data-testid="transfer-offer"]', /Нашлась папка сохранности/, 15000);
+  await waitText(browser, '[data-testid="transfer-offer"]', /Найдены сохранённые данные/, 15000);
   await click(browser, "Перенести данные");
   await waitText(browser, '[data-testid="found-list"]', /из Excel/);
   await click(browser, "Перенести", '//*[@data-testid="found-row"]');

@@ -31,6 +31,8 @@ describe("пояснения в предпросмотре импорта", () =
     expect(importRowExplanation(secondSide, true)).toContain("из строки №3");
     expect(transferPartnerLine(secondSide, true)).toBe("3");
     expect(transferPartnerLine(row({ duplicate: true }), true)).toBeUndefined();
+    expect(importRowExplanation(row({ duplicate: true, rounding: "8,50" }), true))
+      .toBe("Покупка уже в журнале. Добавим только перевод округления.");
     expect(importRowExplanation(secondSide, true)).toContain("операцию не добавим");
     expect(importRowExplanation(secondSide, false)).toContain("Распознано как повтор");
     expect(importRowExplanation(row({ duplicate: true, type: "Возврат" }), true))

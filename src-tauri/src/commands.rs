@@ -135,6 +135,10 @@ pub struct AppInfo {
     /// Переносная версия: обновления ставятся вручную, данные рядом с программой.
     portable: bool,
     data_dir: String,
+    saves_dir: String,
+    backups_dir: String,
+    beside_app: bool,
+    storage_warning: Option<String>,
 }
 
 #[tauri::command(async)]
@@ -150,6 +154,10 @@ pub fn app_info(state: State<AppState>) -> CmdResult<AppInfo> {
             today: time::today_local(),
             portable: state.portable,
             data_dir: state.data_dir.display().to_string(),
+            saves_dir: state.data_dir.display().to_string(),
+            backups_dir: state.vault_default.display().to_string(),
+            beside_app: state.beside_app,
+            storage_warning: state.storage_warning.clone(),
         })
     })
 }

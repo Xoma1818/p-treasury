@@ -831,6 +831,10 @@ pub fn undo(conn: &Connection, import_id: &str) -> Result<usize> {
         [import_id],
     )?;
     conn.execute("DELETE FROM import_links WHERE import_id = ?1", [import_id])?;
+    conn.execute(
+        "DELETE FROM tbank_roundings WHERE import_id=?1",
+        [import_id],
+    )?;
     let n = conn.execute("DELETE FROM transactions WHERE import_id = ?1", [import_id])?;
     conn.execute(
         "UPDATE import_batches SET undone_at = ?2 WHERE id = ?1",
@@ -1185,6 +1189,10 @@ pub(crate) fn carry_matches(conn: &Connection, old: &[String], new: &[String]) -
         // У чека один источник. Временное сосуществование старых и новых
         // частей не должно подставить старый id при выборе нового владельца.
         if let Some(anchor) = new.iter().min() {
+            conn.execute(
+                "UPDATE tbank_roundings SET purchase_id=?2 WHERE purchase_id=?1",
+                params![o, anchor],
+            )?;
             crate::bank_inclusion::move_to(conn, o, anchor, None)?;
             conn.execute(
                 "UPDATE bank_leg_versions SET transaction_id = ?2 WHERE transaction_id = ?1",

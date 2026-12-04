@@ -15,26 +15,6 @@ use crate::AppState;
 
 type CmdResult<T> = Result<T, String>;
 
-/// Папка по умолчанию: `Документы\Kazna`; в переносной версии — рядом с
-/// программой; в тестах (своя папка данных) — внутри папки данных.
-pub fn default_dir(app: &AppHandle, data_dir: &Path, test_dir: bool, portable: bool) -> PathBuf {
-    if let Some(dir) = std::env::var_os("PTREASURY_VAULT_DIR") {
-        return PathBuf::from(dir);
-    }
-    if test_dir {
-        return data_dir.join(vault::FOLDER);
-    }
-    if portable {
-        if let Some(parent) = data_dir.parent() {
-            return parent.join(vault::FOLDER);
-        }
-    }
-    app.path()
-        .document_dir()
-        .unwrap_or_else(|_| data_dir.to_path_buf())
-        .join(vault::FOLDER)
-}
-
 /// Название бюджета для имени копии: «Мой бюджет» или имя из списка файлов.
 fn budget_name(state: &AppState, db: &Storage) -> String {
     crate::files::list(&state.data_dir, db.path())
@@ -174,10 +154,10 @@ pub struct Place {
 /// Куда можно положить папку: по умолчанию и облачные диски, которые есть на компьютере.
 fn places(app: &AppHandle, state: &AppState) -> Vec<Place> {
     let mut out = vec![Place {
-        label: if state.portable {
+        label: if state.beside_app {
             "Рядом с программой"
         } else {
-            "Документы"
+            "В папке данных Kazna"
         }
         .into(),
         path: state.vault_default.display().to_string(),
@@ -217,7 +197,9 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 pub fn set_vault_dir(state: State<AppState>, path: Option<String>) -> CmdResult<Status> {
     let chosen = path
         .filter(|p| !p.trim().is_empty())
-        .map(|p| vault::normalize(Path::new(p.trim())));
+        .map(|p| PathBuf::from(p.trim()))
+        .filter(|p| !same_dir(p, &state.vault_default))
+        .map(|p| vault::normalize(&p));
     if let Some(dir) = &chosen {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("в эту папку нельзя записать ({e}); выберите другую"))?;
@@ -250,6 +232,13 @@ pub fn vault_scan(app: AppHandle, state: State<AppState>, dirs: Option<Vec<Strin
                     .into_iter()
                     .map(|p| PathBuf::from(p.path)),
             );
+            d.extend(crate::files::previous_vaults(&state.data_dir));
+            if state.beside_app && !state.portable {
+                if let Ok(documents) = app.path().document_dir() {
+                    d.push(documents);
+                }
+            }
+            d.push(state.system_backups.clone());
             d
         }
     };
@@ -262,8 +251,7 @@ pub fn vault_inspect(path: String) -> CmdResult<Found> {
 }
 
 /// Перенести данные из найденной копии или «Всех данных». Текущие данные
-/// сохраняются страховочной копией; дальше папка сохранности — та, откуда
-/// перенесли (облако остаётся облаком). Возвращает путь к страховке.
+/// сохраняются страховочной копией. Возвращает путь к страховке.
 #[tauri::command(async)]
 pub fn vault_transfer(app: AppHandle, state: State<AppState>, found: Found) -> CmdResult<String> {
     let opts = state.open_options();
@@ -281,20 +269,7 @@ pub fn vault_transfer(app: AppHandle, state: State<AppState>, found: Found) -> C
         })?;
         let db = guard.as_mut().map_err(|e| e.clone())?;
         let c = db.conn();
-        // Папка со старого компьютера могла остаться в настройках копии.
-        let restored = settings::get(c, "vault_dir")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let folder = found.folder.map(PathBuf::from).or_else(|| {
-            Some(PathBuf::from(&restored)).filter(|p| !restored.is_empty() && p.is_dir())
-        });
-        let value = folder
-            .filter(|f| !same_dir(f, &state.vault_default))
-            .map(|f| f.display().to_string())
-            .unwrap_or_default();
         let set = |k: &str, v: &str| settings::set(c, k, v).map_err(|e| e.to_string());
-        set("vault_dir", &value)?;
         set("vault_error", "")?;
         set("onboarding_done", "1")?;
         Ok(safety.display().to_string())
