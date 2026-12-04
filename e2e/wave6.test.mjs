@@ -12,9 +12,12 @@ const previewHas = (re) => waitContent(browser, '[data-testid="import-preview"]'
 const fixtures = join(import.meta.dirname, "..", "crates/core/testdata");
 const out = mkdtempSync(join(tmpdir(), "p-treasury-wave6-"));
 const pad = (n) => String(n).padStart(2, "0");
-const now = new Date();
 const ru = (d) => `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
-const daysAgo = (n) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n);
+function calendarDay() {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth(), d.getDate()];
+}
+const offsetDay = ([y, m, d], offset) => ru(new Date(y, m, d + offset, 12));
 const dialog = '//*[@role="dialog"]';
 
 let browser;
@@ -71,19 +74,32 @@ test("выписка Сбера (PDF): пять операций с перено
 });
 
 test("регулярный платёж: накануне списания — плашка «спишется завтра», напоминание можно выключить", async () => {
-  // Каждую неделю «Литрес» по 399 ₽: последний платёж 6 дней назад, следующий — завтра.
+  // Две недельные серии: даже если во время импорта наступит полночь, одна спишется завтра.
+  const baseDay = await browser.execute(calendarDay);
   const path = join(out, "литрес.csv");
-  const rows = [27, 20, 13, 6].map((d) => `${ru(daysAgo(d))};Расход;Карта;Образование;Литрес;;399`);
+  const rows = [1, 2].flatMap((due) => {
+    const payee = `Литрес ${offsetDay(baseDay, due)}`;
+    return [28, 21, 14, 7].map((daysBeforeDue) =>
+      `${offsetDay(baseDay, due - daysBeforeDue)};Расход;Карта;Образование;${payee};;399`);
+  });
   writeFileSync(path, "﻿Дата;Тип;Счёт;Категория;Получатель;Комментарий;Сумма\n" + rows.join("\n") + "\n");
   await click(browser, "Импорт выписки или CSV");
   await pick(path);
   await click(browser, "Выбрать файл", dialog);
-  await click(browser, "Загрузить 4", dialog);
-  await waitText(browser, '[data-testid="import-done"]', /Загружено операций: 4/);
+  await click(browser, "Загрузить 8", dialog);
+  await waitText(browser, '[data-testid="import-done"]', /Загружено операций: 8/);
   await browser.keys("Escape");
 
+  const beforeHome = await browser.execute(calendarDay);
   await openSection(browser, "Главная");
-  await waitText(browser, '[data-testid="home-subs"] [data-key="литрес"] [data-testid="sub-soon"]', /спишется завтра/);
+  await waitContent(browser, '[data-testid="home-subs"]', /спишется завтра/);
+  const marked = await browser.execute(() => Array.from(
+    document.querySelectorAll('[data-testid="home-subs"] [data-testid="sub-soon"]'),
+  ).filter(badge => badge.textContent.trim() === "спишется завтра").map(badge => badge.closest("[data-key]").dataset.key));
+  const afterHome = await browser.execute(calendarDay);
+  const expected = [beforeHome, afterHome].map(day => `литрес ${offsetDay(day, 1)}`);
+  assert.equal(marked.length, 1);
+  assert.ok(expected.includes(marked[0]), `На завтра отмечена подписка ${marked[0]}, ожидалась ${expected.join(" или ")}`);
 
   await openSettings(browser, "notifications");
   assert.equal(await (await browser.$('select[name="subsRemind"]')).getValue(), "1");
