@@ -163,6 +163,9 @@ fn prepare_with_probe(
                     .any(|relative| layout.saves.join(relative) == Path::new(path))
                     && backups::inspect(Path::new(path)).is_ok()
             }
+            None if layout.saves.join(LIST).is_file() => {
+                backups::inspect(&layout.saves.join(MAIN)).is_ok()
+            }
             _ => false,
         };
         let source = match prior.as_ref() {
@@ -230,9 +233,7 @@ fn migrate(
         .tempdir_in(root)?;
     let mut registry = read_registry(old)?;
     if legacy && old == root.join("data") {
-        // 0.50 portable registries stored absolute paths. Take the database
-        // carried by this copy even when the original USB/location still exists.
-        registry.map_paths(|p| portable_source(old, p));
+        rebase_portable_registry(old, &mut registry)?;
     }
     let merging = !entries(&layout.saves)?.is_empty();
     let dest_dir = if merging {
@@ -391,25 +392,60 @@ fn migrate(
     Ok(())
 }
 
-fn portable_source(data: &Path, path: &Path) -> PathBuf {
-    let Some(name) = path.file_name() else {
-        return path.to_owned();
-    };
-    let Some(parent) = path.parent() else {
-        return path.to_owned();
-    };
-    let candidate = if name == MAIN && parent.ends_with("data") {
-        data.join(MAIN)
+fn portable_root(path: &Path) -> Option<&Path> {
+    let parent = path.parent()?;
+    if path.file_name()? == MAIN && parent.ends_with("data") {
+        Some(parent)
     } else if parent.ends_with("data/files") {
-        data.join("files").join(name)
+        parent.parent()
     } else {
-        return path.to_owned();
-    };
-    if candidate.is_file() {
-        candidate
-    } else {
-        path.to_owned()
+        None
     }
+}
+
+/// A 0.50 registry can name someone else's portable data/files as well as its
+/// own. Rebase at most one source root, never two budgets by filename alone.
+fn rebase_portable_registry(data: &Path, registry: &mut Registry) -> io::Result<()> {
+    let mut roots: std::collections::BTreeSet<&Path> = registry
+        .current
+        .iter()
+        .chain(registry.files.iter().map(|f| &f.path))
+        .filter_map(|p| portable_root(Path::new(p)))
+        .collect();
+    // 0.50 never put its own main budget into files. A listed data/budget.db
+    // is an external portable budget, even if its drive is unplugged.
+    for file in &registry.files {
+        let path = Path::new(&file.path);
+        if path.ends_with("data/budget.db") {
+            roots.remove(path.parent().expect("data/budget.db has a parent"));
+        }
+    }
+    if roots.is_empty() || roots.contains(data) {
+        return Ok(());
+    }
+    let saved = fs::read(data.join(LIST))?;
+    let mut matching = roots
+        .iter()
+        .copied()
+        .filter(|dir| fs::read(dir.join(LIST)).is_ok_and(|original| original == saved));
+    let previous = match (matching.next(), matching.next()) {
+        (Some(dir), None) => dir,
+        (None, _) if roots.len() == 1 && !roots.first().unwrap().try_exists().unwrap_or(true) => {
+            roots.first().unwrap()
+        }
+        _ => return Ok(()), // Ambiguous or external: preserve each registered source.
+    }
+    .to_owned();
+    registry.map_paths(|p| {
+        if portable_root(p) == Some(&previous) {
+            let local = data.join(p.strip_prefix(&previous).expect("matched portable root"));
+            if local.is_file() {
+                return local;
+            }
+        }
+        p.to_owned()
+    });
+    Ok(())
 }
 
 fn record_copy_failure(
@@ -716,15 +752,17 @@ mod tests {
         let copy = data.join(relative);
         budget_core::storage::backup_to(original_db.conn(), &copy).unwrap();
         settings::set(open(&copy, root).conn(), "hide_amounts", "1").unwrap();
+        let registry = serde_json::to_vec(&serde_json::json!({
+            "current": original,
+            "files": [{"name": "Дача", "path": original}]
+        }))
+        .unwrap();
         fs::write(
-            data.join(LIST),
-            serde_json::to_vec(&serde_json::json!({
-                "current": original,
-                "files": [{"name": "Дача", "path": original}]
-            }))
-            .unwrap(),
+            original.parent().unwrap().parent().unwrap().join(LIST),
+            &registry,
         )
         .unwrap();
+        fs::write(data.join(LIST), &registry).unwrap();
         let layout = prepare(&app, root, None, true).unwrap();
         assert_eq!(
             files::startup_path(&layout.saves).unwrap(),
@@ -744,6 +782,84 @@ mod tests {
             settings::get(original_db.conn(), "hide_amounts")
                 .unwrap()
                 .as_deref(),
+            Some("0")
+        );
+    }
+
+    #[test]
+    fn portable_budgets_with_the_same_filename_keep_both_sources_and_the_selected_one() {
+        let temp = tempfile::tempdir().unwrap();
+        for relative in [Path::new("files/Дача.db"), Path::new(MAIN)] {
+            let root = temp.path().join(relative.file_stem().unwrap());
+            let app = root.join("A");
+            let data = app.join("data");
+            let local = data.join(relative);
+            let other = root.join("B/data").join(relative);
+            drop(open(&local, &root));
+            settings::set(open(&other, &root).conn(), "hide_amounts", "1").unwrap();
+            // 0.50 only registered named or externally opened files; the
+            // ordinary main budget was implicit.
+            let mut rows = vec![serde_json::json!({"name": "Из B", "path": other})];
+            if relative != Path::new(MAIN) {
+                rows.push(serde_json::json!({"name": "Из A", "path": local}));
+            }
+            let registry = serde_json::json!({"current": other, "files": rows});
+            fs::write(data.join(LIST), serde_json::to_vec(&registry).unwrap()).unwrap();
+            let disconnected = root.join("disconnected");
+            fs::rename(root.join("B"), &disconnected).unwrap();
+            assert!(prepare(&app, &root, None, true).is_err());
+            assert!(!app.join(SAVES).exists());
+            fs::rename(disconnected, root.join("B")).unwrap();
+            let layout = prepare(&app, &root, None, true).unwrap();
+            let active = files::startup_path(&layout.saves).unwrap();
+            assert!(active.starts_with(layout.saves.join("imported")));
+            assert_eq!(budget_files(&layout.saves).unwrap().len(), 2);
+            assert_eq!(
+                settings::get(open(&active, &root).conn(), "hide_amounts")
+                    .unwrap()
+                    .as_deref(),
+                Some("1")
+            );
+            assert_eq!(
+                settings::get(
+                    open(&layout.saves.join(relative), &root).conn(),
+                    "hide_amounts"
+                )
+                .unwrap()
+                .as_deref(),
+                Some("0")
+            );
+        }
+    }
+
+    #[test]
+    fn unversioned_registry_keeps_its_active_implicit_main_when_merging() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let app = root.join("app");
+        drop(open(&app.join("data").join(MAIN), root));
+        let saves = app.join(SAVES);
+        let current = saves.join(MAIN);
+        settings::set(open(&current, root).conn(), "hide_amounts", "1").unwrap();
+        fs::write(saves.join(LIST), br#"{"current":null,"files":[]}"#).unwrap();
+        let layout = prepare(&app, root, None, true).unwrap();
+        assert_eq!(files::startup_path(&layout.saves).unwrap(), current);
+        assert_eq!(budget_files(&saves).unwrap().len(), 2);
+        let registry = read_registry(&saves).unwrap();
+        assert_eq!(registry.files.len(), 1);
+        assert_eq!(
+            settings::get(open(&current, root).conn(), "hide_amounts")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            settings::get(
+                open(Path::new(&registry.files[0].path), root).conn(),
+                "hide_amounts"
+            )
+            .unwrap()
+            .as_deref(),
             Some("0")
         );
     }
