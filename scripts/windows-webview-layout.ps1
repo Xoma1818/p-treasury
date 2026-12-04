@@ -1,6 +1,7 @@
 # Run on a Windows test desktop. Launch the release build with its own data and WebView profile.
-param([Parameter(Mandatory)][string]$AppPath, [string]$CaptureDirectory)
+param([Parameter(Mandatory)][string]$AppPath, [string]$CaptureDirectory, [switch]$ProbeStartup)
 $ErrorActionPreference = 'Stop'
+if ($ProbeStartup -and !$CaptureDirectory) { throw 'ProbeStartup requires CaptureDirectory.' }
 $exe = (Resolve-Path -LiteralPath $AppPath).Path
 $profileDir = Join-Path ([IO.Path]::GetTempPath()) ('kazna-layout-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $profileDir
@@ -37,10 +38,11 @@ function Test-OnboardingFrame([Drawing.Bitmap]$image) {
     return $false
 }
 
-function Save-ClientImage($app, [string]$phase) {
+function Save-ClientImage($app, [string]$phase, [IntPtr]$probeWindow = [IntPtr]::Zero) {
     if (!$CaptureDirectory) { return }
     if ($app.HasExited) { throw "Kazna closed before capturing $phase." }
     $hwnd = [WindowsWebView]::GetMainWindow($app, $false)
+    if ($probeWindow -ne [IntPtr]::Zero -and $hwnd -ne $probeWindow) { throw 'The original test window changed.' }
     $bounds = [KaznaTest.WindowCapture+ClientBounds]::new()
     if (![KaznaTest.WindowCapture]::GetClientRect($hwnd, [ref]$bounds) -or $bounds.right -le 25 -or $bounds.bottom -le 25) {
         throw "Cannot capture client bounds for $phase."
@@ -55,6 +57,11 @@ function Save-ClientImage($app, [string]$phase) {
                 try { $captured = [KaznaTest.WindowCapture]::PrintWindow($hwnd, $dc, 3) }
                 finally { $graphics.ReleaseHdc($dc) }
             } finally { $graphics.Dispose() }
+            if ($probeWindow -ne [IntPtr]::Zero) {
+                if (!$captured) { throw "PrintWindow failed at $phase." }
+                $image.Save((Join-Path $CaptureDirectory "$phase.png"), [Drawing.Imaging.ImageFormat]::Png)
+                return (Test-OnboardingFrame $image)
+            }
             if ($captured -and ($phase -eq 'failure' -or (Test-OnboardingFrame $image))) {
                 $image.Save((Join-Path $CaptureDirectory "$phase.png"), [Drawing.Imaging.ImageFormat]::Png)
                 return
@@ -64,6 +71,41 @@ function Save-ClientImage($app, [string]$phase) {
         } while ($timer.Elapsed.TotalSeconds -lt 15)
         throw "No painted first-run screen with matching client edges at $phase."
     } finally { $image.Dispose() }
+}
+
+function Write-StartupMarkers([string]$phase) {
+    Write-Host "SQLite startup markers at $phase"
+    try {
+        $helper = Join-Path $PSScriptRoot 'probe-webview-startup.py'
+        & python -B $helper (Join-Path $profileDir 'budget.db')
+        if ($LASTEXITCODE -ne 0) { Write-Warning "Marker helper exited $LASTEXITCODE." }
+    } catch { Write-Warning "Startup markers unavailable: $_" }
+}
+
+function Test-ProbePhase($app, [IntPtr]$window, [string]$phase) {
+    $detail = ''
+    $aligned = [WindowsWebView]::ProbeSurface($app, $window, [ref]$detail)
+    $painted = Save-ClientImage $app "probe-$phase" $window
+    Write-Host "Probe $phase | PID=$($app.Id) HWND=$window aligned=$aligned painted=$painted $detail"
+    return ($aligned -and $painted)
+}
+
+function Invoke-StartupProbe($app) {
+    $window = [WindowsWebView]::GetMainWindow($app, $false)
+    if (Test-ProbePhase $app $window 'after-failure-capture') { return }
+    Write-Host 'Probe action: wait 3 seconds.'
+    Start-Sleep -Seconds 3
+    if (Test-ProbePhase $app $window 'after-wait') { return }
+    Write-Host 'Probe action: post WM_NULL to the same main window three times at 250ms intervals.'
+    for ($n = 0; $n -lt 3; $n++) {
+        [WindowsWebView]::PostProbeWake($app, $window)
+        Start-Sleep -Milliseconds 250
+    }
+    if (Test-ProbePhase $app $window 'after-wm-null') { return }
+    $request = [WindowsWebView]::PostProbeResize($app, $window)
+    Write-Host "Probe action: resize the same main window ($request), then wait 1 second."
+    Start-Sleep -Seconds 1
+    $null = Test-ProbePhase $app $window 'after-resize'
 }
 
 function Write-WebViewDiagnostics($app) {
@@ -121,6 +163,7 @@ try {
     Write-Output "Initial client and WebView aligned: $($initial[0]) x $($initial[1]) DIPs."
     $stage = 'initial image'
     Save-ClientImage $process 'initial'
+    if ($ProbeStartup) { Write-StartupMarkers 'healthy initial frame' }
     $stage = 'resized geometry'
     $small = [WindowsWebView]::MeasureOrResize($process, 1120, 720)
     Write-Output "Resized client and WebView aligned: $($small[0]) x $($small[1]) DIPs."
@@ -134,8 +177,13 @@ try {
 } catch {
     $layoutFailed = $true
     Write-Warning "Failed at $stage after $($deadline.ElapsedMilliseconds) ms (Kazna PID $($process.Id))."
+    $probeFailure = $ProbeStartup -and $stage -in 'initial geometry', 'initial image'
+    if ($probeFailure) { Write-StartupMarkers "$stage failure" }
     try { Write-WebViewDiagnostics $process } catch { Write-Warning 'WebView2 diagnostics unavailable.' }
     try { Save-ClientImage $process 'failure' } catch { Write-Warning "Could not capture failure: $_" }
+    if ($probeFailure -and !$process.HasExited) {
+        try { Invoke-StartupProbe $process } catch { Write-Warning "Startup probe incomplete: $_" }
+    }
     throw
 } finally {
     try {
