@@ -174,6 +174,7 @@ export interface TxnInput {
 
 export interface BankLeg {
   isTransfer: boolean;
+  excludedByTransferSettings: boolean;
   accountId: string;
   date: string;
   signedAmount: number;

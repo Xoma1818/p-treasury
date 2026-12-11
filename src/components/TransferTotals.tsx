@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type BankSums, type Sums, type TxnFilter } from "../lib/api";
 import { AGGREGATE_STALE_MS } from "../lib/queryPolicy";
+import { BankTransferSettings } from "./BankTransferSettings";
 import { BaseMoney } from "./Money";
 import "./transferTotals.css";
 
@@ -28,12 +29,17 @@ export function BankSwitch({ checked, onChange, screen, transfers = false, disab
   transfers?: boolean;
   disabled?: boolean;
 }) {
-  return <button type="button" className="btn small transfer-totals-switch" role="switch" aria-checked={checked}
+  const toggle = <button type="button" className="btn small transfer-totals-switch" role="switch" aria-checked={checked}
     data-testid={screen + (transfers ? "-bank-without-transfers" : "-bank-mode")} disabled={disabled}
     title={transfers ? "Исключить из итогов банковскую категорию «Переводы». Строки останутся видны." : "Использовать отметку «Учёт в аналитике» и вашу категорию из выписки."}
     onClick={() => onChange(!checked)}>
     <span className="switch" aria-hidden="true" /> {transfers ? "Без переводов" : "Как в банке"}
   </button>;
+  if (!transfers) return toggle;
+  return <div className="bank-transfer-controls">
+    {toggle}
+    <BankTransferSettings screen={screen} withoutTransfers={checked} disabled={disabled} />
+  </div>;
 }
 
 export function TransferTotals({ filter, includeOwnTransfers = false, bankWithoutTransfers = false, screen }: {

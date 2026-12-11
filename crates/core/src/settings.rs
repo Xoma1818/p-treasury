@@ -80,6 +80,9 @@ fn validate(key: &str, value: &str) -> Result<()> {
         "bank_accounts" | "ui_prefs" => {
             serde_json::from_str::<BTreeMap<String, String>>(value).is_ok()
         }
+        "bank_transfer_settings" => {
+            serde_json::from_str::<crate::bank_analytics::TransferSettings>(value).is_ok()
+        }
         _ => true,
     };
     if ok {

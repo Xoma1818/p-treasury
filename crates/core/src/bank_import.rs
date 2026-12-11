@@ -11,7 +11,7 @@ use std::path::Path;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::csv_import::{Parsed, Row};
+use crate::csv_import::{purchase_for, Parsed, RefundSource, Row};
 use crate::transactions::TxnInput;
 use crate::{money, rules, settings, Error, Result};
 
@@ -1068,9 +1068,8 @@ fn statement_days(date: &str) -> impl Iterator<Item = String> {
 /// добавит загрузка: новые категории и возвраты покупок. `account_id` —
 /// счёт, выбранный для этой выписки; без него — запомненный.
 ///
-/// Возврат — поступление от того же получателя в той же категории банка,
-/// что и покупка не дороже него и не позже его (в этой выписке или уже в
-/// программе). Он записывается возвратом покупки, а не доходом.
+/// Возврат ищем на том же счёте по получателю и категории. Сумма не должна
+/// превышать цену покупки, а зачисление не может предшествовать списанию.
 pub(crate) fn to_parsed(
     conn: &Connection,
     bank: Bank,
@@ -1728,6 +1727,28 @@ pub(crate) fn parse_with_transfers(
     let mut transfer_sources = Vec::new();
     let mut converting: HashSet<String> = HashSet::new();
     let mut used_broker_sides = HashSet::new();
+    let has_purchase = |i: usize, t: &TxnInput, parsed: Option<&[Parsed]>| -> Result<bool> {
+        let op = &ops[i];
+        let in_file = ops.iter().enumerate().any(|(j, p)| {
+            !p.income
+                && p.payee == op.payee
+                && p.category == op.category
+                && p.card == op.card
+                && p.account == op.account
+                && p.currency == op.currency
+                && source_ids[j] == source_ids[i]
+                && !p.date.is_empty()
+                && p.date <= op.date
+                && amounts[j].is_some_and(|a| a >= t.amount)
+                && parsed.is_none_or(|rows| {
+                    !rows[j].row.unpaired_own_transfer
+                        && rows[j].input.as_ref().is_some_and(|q| q.kind == "expense")
+                })
+        });
+        Ok(in_file
+            || (t.category_id.is_some()
+                && purchase_for(conn, t, RefundSource::Statement)?.is_some()))
+    };
     for (i, op) in ops.iter().enumerate() {
         let account = accs[i];
         let mut row = Row {
@@ -1996,31 +2017,7 @@ pub(crate) fn parse_with_transfers(
                     category(conn, &cats, &lk, "expense", op).map_err(|e| e.to_string())?
                 {
                     let as_purchase = input("expense", &cat);
-                    let in_file = ops.iter().any(|p| {
-                        !p.income
-                            && p.payee == op.payee
-                            && p.category == op.category
-                            && p.card == op.card
-                            && p.account == op.account
-                            && p.currency == op.currency
-                            && !p.date.is_empty()
-                            && p.date <= op.date
-                            && amount_of(p, account.minor).is_ok_and(|a| a >= amount)
-                    });
-                    let in_db = || match &cat {
-                        Cat::Found(id, ..) => crate::csv_import::purchase_for(
-                            conn,
-                            Some(id),
-                            &as_purchase,
-                            None,
-                            None,
-                            None,
-                        )
-                        .map(|p| p.is_some())
-                        .unwrap_or(false),
-                        Cat::New(_) => false,
-                    };
-                    if in_file || in_db() {
+                    if has_purchase(i, &as_purchase, None).map_err(|e| e.to_string())? {
                         refund = true;
                         let mut t = as_purchase;
                         // Повтор возврата ищется среди поступлений: так он записан.
@@ -2265,10 +2262,23 @@ pub(crate) fn parse_with_transfers(
             &discovery.blocked_brokers,
             &mut out,
         )?;
+        // После проверки округлений покупка могла выбыть. В таком случае
+        // исключаем и зависимый возврат, чтобы загрузить остальные строки.
+        for refund in &extra.refunds {
+            let i = refund.index;
+            let Some(input) = &out[i].input else {
+                continue;
+            };
+            if !has_purchase(i, input, Some(&out))? {
+                out[i].row.error = Some(
+                    "Для возврата нет подходящей покупки на этом счёте. Проверьте строки с ошибками."
+                        .into(),
+                );
+                out[i].input = None;
+            }
+        }
         extra.categories.retain(|(i, _)| out[*i].input.is_some());
         extra.refunds.retain(|r| out[r.index].input.is_some());
-    }
-    if bank == Bank::Tbank {
         for (i, op) in ops.iter().enumerate() {
             if out[i].row.error.is_some() {
                 continue;
@@ -3435,6 +3445,76 @@ mod tests {
         assert_eq!((preview.valid, preview.duplicates), (0, 14));
         let again = crate::csv_import::import(db.conn_mut(), &path, false, None).unwrap();
         assert_eq!(again.added, 0);
+    }
+
+    #[test]
+    fn statement_refund_matches_only_the_credited_account() {
+        use crate::csv_import::{import, preview};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let a = account(db.conn(), "Карта А");
+        let b = account(db.conn(), "Карта Б");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("выписка.csv");
+        let header = "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Учёт в аналитике\n";
+        let purchases = "Карта А;01.11.2026;-500;RUB;Супермаркеты;Магазин;Да\n\
+                         Карта Б;02.11.2026;-500;RUB;Супермаркеты;Магазин;Да\n";
+        let refund = "Карта А;03.11.2026;100;RUB;Супермаркеты;Магазин;Да\n";
+        fs::write(&path, format!("{header}{purchases}{refund}")).unwrap();
+        assert_eq!(import(db.conn_mut(), &path, false, None).unwrap().added, 3);
+        let expense = |id: &str| {
+            let filter = crate::transactions::Filter {
+                account_id: Some(id.into()),
+                ..Default::default()
+            };
+            crate::bank_analytics::sums(db.conn(), &filter, true)
+                .unwrap()
+                .sums
+                .expense
+        };
+        assert_eq!((expense(&a), expense(&b)), (40_000, 50_000));
+        assert_eq!(preview(db.conn(), &path, None).unwrap().duplicates, 3);
+
+        // В новой выписке остались только зачисления. Третья карта ничего не покупала.
+        fs::write(
+            &path,
+            format!(
+                "{header}Карта А;04.11.2026;50;RUB;Супермаркеты;Магазин;Да\n\
+                 Карта В;04.11.2026;50;RUB;Супермаркеты;Магазин;Да\n"
+            ),
+        )
+        .unwrap();
+        let next = preview(db.conn(), &path, None).unwrap();
+        assert_eq!(next.rows[0].kind, "Возврат");
+        assert_eq!(next.rows[1].kind, "Доход");
+    }
+
+    #[test]
+    fn bad_rounding_skips_dependent_refund_and_imports_valid_purchase() {
+        use crate::csv_import::{import, preview};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("выписка.csv");
+        fs::write(
+            &path,
+            "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Округление;Сумма операции с округлением;Учёт в аналитике\n\
+             Карта;03.11.2026;100;RUB;Супермаркеты;Магазин;;;Да\n\
+             Карта;02.11.2026;-500;RUB;Супермаркеты;Магазин;10;-525;Да\n\
+             Карта;01.11.2026;-90;RUB;Транспорт;Автобус;;;Да\n",
+        )
+        .unwrap();
+        let plan = preview(db.conn(), &path, None).unwrap();
+        assert_eq!((plan.valid, plan.errors, plan.roundings), (1, 2, 0));
+        assert!(plan.rows[0].error.as_ref().unwrap().contains("возврата"));
+        assert!(plan.rows[1].error.as_ref().unwrap().contains("округление"));
+        assert!(import(db.conn_mut(), &path, false, None).is_err());
+        assert!(accounts::list(db.conn(), false).unwrap().is_empty());
+        assert_eq!(import(db.conn_mut(), &path, true, None).unwrap().added, 1);
+        let accounts = accounts::list(db.conn(), false).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].balance, -9_000);
+        assert_eq!(import(db.conn_mut(), &path, true, None).unwrap().added, 0);
     }
 
     /// Та же выгрузка через «Импорт из папки»: читается, а повтор не удваивается.

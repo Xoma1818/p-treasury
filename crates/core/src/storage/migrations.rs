@@ -211,6 +211,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "tbank_roundings",
         sql: include_str!("../../migrations/0039_tbank_roundings.sql"),
     },
+    Migration {
+        version: 40,
+        name: "bank_transfer_settings",
+        sql: include_str!("../../migrations/0040_bank_transfer_settings.sql"),
+    },
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

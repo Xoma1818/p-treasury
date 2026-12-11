@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::transactions::{Filter, Sums, Txn};
 use crate::{accounts, currencies, transactions, Error, Result};
 
+mod transfers;
+pub(crate) use transfers::TransferSettings;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BankLeg {
@@ -29,6 +32,7 @@ pub struct DisplayLeg {
     #[serde(flatten)]
     pub leg: BankLeg,
     pub is_transfer: bool,
+    pub excluded_by_transfer_settings: bool,
     pub inclusion_override: Option<bool>,
     pub effective_included: bool,
     pub is_manual: bool,
@@ -41,6 +45,11 @@ pub struct DisplayLeg {
 // Для банковского импорта подбор покупки сам по себе не подтверждает учёт.
 const INCLUDED: &str = "COALESCE(b.inclusion_override, b.in_analytics,
     b.is_manual AND t.refund_of IS NOT NULL AND t.import_id IS NULL)";
+
+const SOURCE_JOINS: &str = "
+    LEFT JOIN import_links l ON l.transaction_id=b.transaction_id AND l.account_id=b.account_id
+    LEFT JOIN import_keys k ON k.transaction_id=b.transaction_id AND k.account_id=b.account_id";
+const SOURCE_PAYEE: &str = "COALESCE(NULLIF(l.bank_payee, ''), k.bank_payee, t.payee, '')";
 
 fn is_transfer(category: &str) -> bool {
     matches!(
@@ -160,12 +169,15 @@ pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
+    let settings = TransferSettings::load(conn)?;
     let ids: Vec<_> = items.iter().map(|t| &t.id).collect();
     let mut query = conn.prepare(&format!(
         "{} SELECT t.id, b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
                 b.inclusion_override, {INCLUDED}, b.is_manual, COALESCE(purchase.bank_date, p.date),
-                CASE WHEN p.id IS NOT NULL THEN COALESCE(purchase.inclusion_override, purchase.in_analytics, 0) END
+                CASE WHEN p.id IS NOT NULL THEN COALESCE(purchase.inclusion_override, purchase.in_analytics, 0) END,
+                {SOURCE_PAYEE}
          FROM transactions t JOIN bank_analytics_legs b ON b.transaction_id = {ANCHOR}
+         {SOURCE_JOINS}
          LEFT JOIN transactions p ON p.id = t.refund_of
          LEFT JOIN purchases origin ON origin.id = p.id
          LEFT JOIN bank_analytics_legs purchase ON purchase.transaction_id = origin.anchor AND purchase.account_id = origin.account_id
@@ -175,10 +187,14 @@ pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
     let mut by_id: HashMap<String, Vec<DisplayLeg>> = HashMap::new();
     for row in query.query_map([serde_json::json!(ids).to_string()], |r| {
         let leg = read_leg(r, 1)?;
+        let is_transfer = is_transfer(&leg.category);
+        let excluded_by_transfer_settings =
+            is_transfer && settings.excludes(leg.signed_amount, &r.get::<_, String>(12)?);
         Ok((
             r.get::<_, String>(0)?,
             DisplayLeg {
-                is_transfer: is_transfer(&leg.category),
+                is_transfer,
+                excluded_by_transfer_settings,
                 leg,
                 inclusion_override: r.get(7)?,
                 effective_included: r.get(8)?,
@@ -264,19 +280,26 @@ pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Resu
         }
     }
     let refunds = purchase_refunds(conn)?;
+    let settings = TransferSettings::load(conn)?;
     let mut query = conn.prepare(&format!(
         "SELECT b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
-                a.currency_code, b.transaction_id, {INCLUDED}, b.is_manual, t.refund_of IS NOT NULL
+                a.currency_code, b.transaction_id, {INCLUDED}, b.is_manual, t.refund_of IS NOT NULL,
+                {SOURCE_PAYEE}
          FROM bank_analytics_legs b JOIN transactions t ON t.id = b.transaction_id
          JOIN accounts a ON a.id = b.account_id
+         {SOURCE_JOINS}
          WHERE b.transaction_id IN (SELECT {ANCHOR} {matched}) {scope}"
     ))?;
     let rows = query.query_map(params_from_iter(&args), |r| {
+        let leg = read_leg(r, 0)?;
+        let excluded = is_transfer(&leg.category)
+            && (!include_transfers
+                || settings.excludes(leg.signed_amount, &r.get::<_, String>(11)?));
         Ok((
-            read_leg(r, 0)?,
+            leg,
             r.get::<_, String>(6)?,
             r.get::<_, String>(7)?,
-            r.get::<_, bool>(8)?,
+            r.get::<_, bool>(8)? && !excluded,
             r.get::<_, bool>(9)?,
             r.get::<_, bool>(10)?,
         ))
@@ -284,7 +307,7 @@ pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Resu
     for row in rows {
         let (leg, currency, id, included, manual, refund) = row?;
         out.source_rows += usize::from(!manual);
-        if !included || refund || (!include_transfers && is_transfer(&leg.category)) {
+        if !included || refund {
             continue;
         }
         let mut signed_amount = leg.signed_amount;
@@ -385,6 +408,83 @@ mod tests {
             in_analytics: flag,
             source_stamp: None,
         }
+    }
+
+    #[test]
+    fn transfer_settings_apply_to_statement_sides_without_rewriting_the_journal() {
+        use crate::{csv_import, settings};
+        let mut db = Storage::open_in_memory().unwrap();
+        categories::seed_defaults(db.conn()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operations.csv");
+        std::fs::write(&path, concat!(
+            "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Ваша категория;Описание;Учёт в аналитике\n",
+            "Карта;01.12.2026;-1;RUB;Переводы;;Себе в другой банк;Да\n",
+            "Карта;02.12.2026;-2;RUB;Переводы;;Себе в Озон;Да\n",
+            "Карта;03.12.2026;-4;RUB;Переводы;;Ирина А.;Да\n",
+            "Карта;04.12.2026;8;RUB;Переводы;;Себе из другого банка;Да\n",
+            "Карта;05.12.2026;16;RUB;Переводы;;Илья Б.;Да\n",
+            "Карта;06.12.2026;32;RUB;Переводы;;Пополнение через банк;Да\n",
+            "Карта;07.12.2026;-64;RUB;Переводы;Работа;Михаил В.;Да\n",
+            "Карта;08.12.2026;-128;RUB;Переводы;;Перевод юридическому лицу;Да\n",
+            "Карта;09.12.2026;-256;RUB;Переводы;;Ирина А.;Нет\n",
+        )).unwrap();
+        let saved = csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+        assert_eq!(saved.added, 9);
+        let c = db.conn();
+        let filter = Filter {
+            bank_mode: true,
+            ..Default::default()
+        };
+        let initial = sums(c, &filter, true).unwrap().sums;
+        assert_eq!((initial.expense, initial.income), (19900, 5600));
+        let before = accounts::list(c, false).unwrap()[0].balance;
+        let ordinary = transactions::sum_filter(c, &Filter::default()).unwrap();
+        let key = "bank_transfer_settings";
+        assert!(settings::set(c, key, "{}").is_err());
+        // Редактирование подписи в журнале не меняет исходный тип перевода.
+        c.execute(
+            "UPDATE transactions SET payee='Новое имя' WHERE amount=400",
+            [],
+        )
+        .unwrap();
+        for mask in 0..32_i64 {
+            let value = serde_json::json!({
+                "toOwnBank": mask & 1 != 0,
+                "toMarketplace": mask & 2 != 0,
+                "toPeople": mask & 4 != 0,
+                "fromOwnBank": mask & 8 != 0,
+                "fromPeople": mask & 16 != 0,
+            });
+            settings::set(c, key, &value.to_string()).unwrap();
+            let bank = sums(c, &filter, true).unwrap();
+            assert_eq!(bank.source_rows, 9);
+            assert_eq!(bank.sums.expense, (192 + (mask & 7)) * 100);
+            assert_eq!(bank.sums.income, (32 + (mask & 24)) * 100);
+            let hidden = sums(c, &filter, false).unwrap().sums;
+            assert_eq!((hidden.expense, hidden.income), (6400, 0));
+            let page = transactions::list(c, &filter).unwrap();
+            assert_eq!(page.items.len(), 9);
+            let person = page.items.iter().find(|t| t.amount == 400).unwrap();
+            let side = &person.bank_legs.as_ref().unwrap()[0];
+            assert_eq!(side.excluded_by_transfer_settings, mask & 4 == 0);
+            assert!(side.effective_included);
+            let selected = Filter {
+                payment_ids: Some(vec![person.id.clone()]),
+                ..filter.clone()
+            };
+            assert_eq!(
+                sums(c, &selected, true).unwrap().sums.expense,
+                (mask & 4) * 100
+            );
+        }
+        assert_eq!(accounts::list(c, false).unwrap()[0].balance, before);
+        let after = transactions::sum_filter(c, &Filter::default()).unwrap();
+        assert_eq!(
+            (after.income, after.expense),
+            (ordinary.income, ordinary.expense)
+        );
+        assert_eq!(csv_import::preview(c, &path, None).unwrap().duplicates, 9);
     }
 
     #[test]

@@ -930,7 +930,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             })
         });
         let found = in_file
-            || purchase_for(conn, input.category_id.as_deref(), input, budget.as_deref(), refund.excluded, refund.purchase_key.as_deref())
+            || purchase_for(conn, input, RefundSource::Template(refund))
                     .ok()
                     .flatten()
                     .is_some()
@@ -1041,17 +1041,30 @@ fn repeated_keyed_refund(
     Ok(*nth <= matching as usize)
 }
 
+pub(crate) enum RefundSource<'a> {
+    /// Автоматически связываем возвраты только в пределах одного счёта.
+    Statement,
+    /// Выгрузка Kazna может явно возвращать деньги на другой счёт.
+    Template(&'a RefundRow),
+}
+
 /// Покупка, к которой относится возврат: обычный проведённый расход той же
 /// категории и получателя, где осталось вернуть не меньше суммы возврата; в дату
 /// для бюджета, если она есть, иначе последняя не позже возврата.
 pub(crate) fn purchase_for(
     conn: &Connection,
-    category: Option<&str>,
     t: &TxnInput,
-    budget: Option<&str>,
-    excluded: Option<bool>,
-    purchase_key: Option<&str>,
+    source: RefundSource<'_>,
 ) -> Result<Option<String>> {
+    let (budget, excluded, purchase_key, account) = match source {
+        RefundSource::Statement => (None, None, None, Some(&t.account_id)),
+        RefundSource::Template(refund) => (
+            refund.budget_date.as_deref(),
+            refund.excluded,
+            refund.purchase_key.as_deref(),
+            None,
+        ),
+    };
     let spending = if excluded.is_some() {
         "AND (p.spending_excluded OR EXISTS (
             SELECT 1 FROM categories c LEFT JOIN categories parent ON parent.id = c.parent_id
@@ -1076,19 +1089,21 @@ pub(crate) fn purchase_for(
                AND p.spread_months IS NULL AND p.debt_id IS NULL
                AND (?8 IS NULL OR (SELECT currency_code FROM accounts WHERE id = p.account_id) =
                                   (SELECT currency_code FROM accounts WHERE id = ?8))
+               AND (?9 IS NULL OR p.account_id = ?9)
                AND p.amount - coalesce((SELECT sum(r.amount) FROM transactions r
                                         WHERE r.refund_of = p.id), 0) >= ?5
                {spending} {exact_purchase} ORDER BY p.date DESC, p.created_at DESC LIMIT 1"
             ),
             params![
-                category,
+                t.category_id,
                 t.payee,
                 t.date,
                 budget,
                 t.amount,
                 excluded,
                 purchase_key,
-                purchase_key.map(|_| &t.account_id)
+                purchase_key.map(|_| &t.account_id),
+                account
             ],
             |r| r.get(0),
         )
@@ -1216,15 +1231,13 @@ fn save_reviewed_rows(
     let refund_count = back.len();
     for (line, t, refund, raw) in back {
         let budget = refund.budget_date.as_deref();
-        let of = purchase_for(
-            conn,
-            t.category_id.as_deref(),
-            &t,
-            budget,
-            refund.excluded,
-            refund.purchase_key.as_deref(),
-        )?
-        .ok_or_else(|| Error::Validation(format!("строка {line}: возврат без покупки")))?;
+        let source = if bank.is_some() {
+            RefundSource::Statement
+        } else {
+            RefundSource::Template(refund)
+        };
+        let of = purchase_for(conn, &t, source)?
+            .ok_or_else(|| Error::Validation(format!("строка {line}: возврат без покупки")))?;
         let id = crate::refunds::create(
             conn,
             &crate::refunds::RefundInput {
