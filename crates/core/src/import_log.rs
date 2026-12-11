@@ -67,6 +67,8 @@ pub struct Saved {
     pub suggested: usize,
     /// Уже загруженные расходом или доходом строки, ставшие переводами.
     pub converted: usize,
+    /// Уже загруженные зачисления, для которых в этой выписке нашлась покупка.
+    pub matched_refunds: usize,
     /// Обработанные подлинные стороны выписки с известной отметкой аналитики.
     pub analytics_rows: usize,
     #[serde(skip)]
@@ -644,10 +646,13 @@ pub(crate) fn save_entries(
     }
     // Две стороны перевода: списание с одного своего счёта и поступление той
     // же суммы на другой в пределах двух дней. Всегда на подтверждение.
-    for (id, t) in &new_ids {
-        for other in transfer_candidates(conn, id, t)? {
-            if suggest(conn, &import_id, "transfer", id, &other, &now)? {
-                out.suggested += 1;
+    if !new_ids.is_empty() {
+        let refunds = refund_sides(conn)?;
+        for (id, t) in &new_ids {
+            for other in transfer_candidates(conn, id, t, &refunds)? {
+                if suggest(conn, &import_id, "transfer", id, &other, &now)? {
+                    out.suggested += 1;
+                }
             }
         }
     }
@@ -685,8 +690,33 @@ fn suggest(
     Ok(true)
 }
 
+/// Объединение в перевод удаляет обе записи. Защищаем также возможные покупки,
+/// пока пользователь выбирает, к какой из них относится зачисление.
+fn refund_sides(conn: &Connection) -> Result<HashSet<String>> {
+    let mut ids = conn
+        .prepare(
+            "SELECT id FROM transactions WHERE refund
+             UNION ALL SELECT refund_of FROM transactions WHERE refund_of IS NOT NULL
+             UNION ALL SELECT credit_id FROM statement_refund_credits WHERE decision='ask'",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<HashSet<String>>>()?;
+    for choice in crate::bank_import::late_refunds::choices(conn)? {
+        ids.extend(choice.purchases.into_iter().map(|p| p.id));
+    }
+    Ok(ids)
+}
+
 /// Противоположная операция той же суммы на другом своём счёте в той же валюте.
-fn transfer_candidates(conn: &Connection, id: &str, t: &TxnInput) -> Result<Vec<String>> {
+fn transfer_candidates(
+    conn: &Connection,
+    id: &str,
+    t: &TxnInput,
+    refunds: &HashSet<String>,
+) -> Result<Vec<String>> {
+    if refunds.contains(id) {
+        return Ok(Vec::new());
+    }
     let opposite = if t.kind == "expense" {
         "income"
     } else {
@@ -701,21 +731,16 @@ fn transfer_candidates(conn: &Connection, id: &str, t: &TxnInput) -> Result<Vec<
            AND t.status = 'cleared' AND t.split_id IS NULL AND t.debt_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM import_links l WHERE l.transaction_id = t.id)
            AND abs(julianday(t.date) - julianday(?5)) <= ?6
-         ORDER BY abs(julianday(t.date) - julianday(?5)) LIMIT ?7",
+         ORDER BY abs(julianday(t.date) - julianday(?5))",
     )?;
     let rows = stmt.query_map(
-        params![
-            t.account_id,
-            opposite,
-            t.amount,
-            id,
-            t.date,
-            TRANSFER_DAYS,
-            MAX_CANDIDATES as i64
-        ],
+        params![t.account_id, opposite, t.amount, id, t.date, TRANSFER_DAYS],
         |r| r.get(0),
     )?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+    Ok(rows
+        .filter(|row| !row.as_ref().is_ok_and(|id| refunds.contains(id)))
+        .take(MAX_CANDIDATES)
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 // ---------- История ----------
@@ -742,17 +767,22 @@ pub struct Batch {
 }
 
 pub fn history(conn: &Connection, limit: i64) -> Result<Vec<Batch>> {
+    let mut pending = HashMap::new();
+    for (_, row) in pending_rows(conn, None)? {
+        *pending.entry(row.import_id).or_insert(0_i64) += 1;
+    }
     let mut stmt = conn.prepare(
         "SELECT b.id, b.created_at, b.origin, b.file_name, b.bank, b.added, b.linked, b.skipped,
                 (SELECT count(*) FROM transactions t WHERE t.import_id = b.id),
                 (SELECT count(*) FROM transactions t WHERE t.import_id = b.id AND t.updated_at <> t.created_at),
-                (SELECT count(*) FROM import_suggestions s WHERE s.import_id = b.id),
                 b.undone_at
          FROM import_batches b ORDER BY b.created_at DESC, b.rowid DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit], |r| {
+        let id = r.get::<_, String>(0)?;
         Ok(Batch {
-            id: r.get(0)?,
+            pending: pending.get(&id).copied().unwrap_or_default(),
+            id,
             created_at: r.get(1)?,
             origin: r.get(2)?,
             file_name: r.get(3)?,
@@ -762,8 +792,7 @@ pub fn history(conn: &Connection, limit: i64) -> Result<Vec<Batch>> {
             skipped: r.get(7)?,
             present: r.get(8)?,
             edited: r.get(9)?,
-            pending: r.get(10)?,
-            undone_at: r.get(11)?,
+            undone_at: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -820,6 +849,7 @@ pub fn undo(conn: &Connection, import_id: &str) -> Result<usize> {
         Some(Some(_)) => return invalid("этот импорт уже отменён"),
         Some(None) => {}
     }
+    crate::bank_import::late_refunds::undo(conn, import_id)?;
     conn.execute(
         "DELETE FROM bank_leg_versions WHERE import_id = ?1",
         [import_id],
@@ -927,25 +957,41 @@ pub(crate) fn side(conn: &Connection, id: &str) -> Result<Side> {
     .ok_or(Error::NotFound("операция"))
 }
 
-/// Совпадения, ждущие подтверждения, новые сверху.
-pub fn suggestions(conn: &Connection) -> Result<Vec<Suggestion>> {
+/// В истории и в списке на проверку должны быть одни и те же предложения.
+fn pending_rows(conn: &Connection, import_id: Option<&str>) -> Result<Vec<(String, Row)>> {
     let mut stmt = conn.prepare(
-        "SELECT id, import_id, kind, new_id, old_id FROM import_suggestions
+        "SELECT import_id, kind, new_id, old_id, id FROM import_suggestions
+         WHERE ?1 IS NULL OR import_id=?1
          ORDER BY created_at DESC, rowid",
     )?;
-    let rows: Vec<(String, String, String, String, String)> = stmt
-        .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<std::result::Result<_, _>>()?;
-    rows.into_iter()
-        .map(|(id, import_id, kind, n, o)| {
+    let mut rows = stmt
+        .query_map([import_id], |r| Ok((r.get(4)?, read_suggestion(r)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.iter().any(|(_, row)| row.kind == "transfer") {
+        let refunds = refund_sides(conn)?;
+        rows.retain(|(_, row)| {
+            row.kind != "transfer"
+                || !(refunds.contains(&row.new_id) || refunds.contains(&row.old_id))
+        });
+    }
+    Ok(rows)
+}
+
+pub(crate) fn pending_count(conn: &Connection, import_id: &str) -> Result<usize> {
+    Ok(pending_rows(conn, Some(import_id))?.len())
+}
+
+/// Совпадения, ждущие подтверждения, новые сверху.
+pub fn suggestions(conn: &Connection) -> Result<Vec<Suggestion>> {
+    pending_rows(conn, None)?
+        .into_iter()
+        .map(|(id, row)| {
             Ok(Suggestion {
                 id,
-                import_id,
-                kind,
-                new: side(conn, &n)?,
-                old: side(conn, &o)?,
+                import_id: row.import_id,
+                kind: row.kind,
+                new: side(conn, &row.new_id)?,
+                old: side(conn, &row.old_id)?,
             })
         })
         .collect()
@@ -958,18 +1004,20 @@ struct Row {
     old_id: String,
 }
 
+fn read_suggestion(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        import_id: r.get(0)?,
+        kind: r.get(1)?,
+        new_id: r.get(2)?,
+        old_id: r.get(3)?,
+    })
+}
+
 fn suggestion(conn: &Connection, id: &str) -> Result<Row> {
     conn.query_row(
         "SELECT import_id, kind, new_id, old_id FROM import_suggestions WHERE id = ?1",
         [id],
-        |r| {
-            Ok(Row {
-                import_id: r.get(0)?,
-                kind: r.get(1)?,
-                new_id: r.get(2)?,
-                old_id: r.get(3)?,
-            })
-        },
+        read_suggestion,
     )
     .optional()?
     .ok_or(Error::NotFound("совпадение"))
@@ -1041,6 +1089,10 @@ pub fn accept(conn: &Connection, id: &str) -> Result<String> {
             [&s.import_id],
         )?;
         return Ok(s.old_id);
+    }
+    let refunds = refund_sides(conn)?;
+    if refunds.contains(&s.new_id) || refunds.contains(&s.old_id) {
+        return invalid("одна из сторон связана с возвратом и не может стать переводом");
     }
     let occupied: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM import_links WHERE transaction_id IN (?1, ?2))",
@@ -1721,9 +1773,11 @@ mod tests {
         .unwrap();
         assert_eq!((saved.added, saved.linked), (0, 1));
         assert!(suggestions(c).unwrap().is_empty());
-        assert!(!transfer_candidates(c, &other, &old_rows[1])
-            .unwrap()
-            .contains(&manual));
+        assert!(
+            !transfer_candidates(c, &other, &old_rows[1], &refund_sides(c).unwrap())
+                .unwrap()
+                .contains(&manual)
+        );
 
         // Такая устаревшая очередь могла сохраниться в базе до обновления.
         old_proposals();
@@ -2080,6 +2134,97 @@ mod tests {
         assert_eq!(count(c), 2, "своя запись с тегом + второй кофе");
         let h = history(c, 1).unwrap();
         assert_eq!((h[0].added, h[0].linked), (1, 1));
+    }
+
+    #[test]
+    fn refunds_and_possible_purchases_cannot_be_merged_as_transfers() {
+        for ambiguous in [false, true] {
+            let mut db = Storage::open_in_memory().unwrap();
+            crate::categories::seed_defaults(db.conn()).unwrap();
+            let card = account(db.conn(), "Карта");
+            let other = account(db.conn(), "Запас");
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("выписка.csv");
+            let header = "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Учёт в аналитике\n";
+            let mut purchases = "Карта;01.11.2026;-500;RUB;Продукты;Магазин;Да\n".to_string();
+            if ambiguous {
+                purchases.push_str("Карта;02.11.2026;-600;RUB;Продукты;Магазин;Да\n");
+            }
+            for rows in ["Карта;03.11.2026;100;RUB;Продукты;Магазин;Да\n", &purchases]
+            {
+                std::fs::write(&file, format!("{header}{rows}")).unwrap();
+                crate::csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+            }
+            let c = db.conn();
+            let choices = crate::bank_import::late_refunds::choices(c).unwrap();
+            assert_eq!(choices.len(), usize::from(ambiguous));
+            let saved = save(
+                c,
+                Origin::Manual,
+                "другой.csv",
+                Some("Т-Банк"),
+                &[
+                    op(
+                        "income",
+                        "2026-11-02",
+                        &other,
+                        50_000,
+                        &cat(c, "Прочие доходы"),
+                        "А",
+                    ),
+                    op(
+                        "expense",
+                        "2026-11-02",
+                        &other,
+                        10_000,
+                        &cat(c, "Питание"),
+                        "Б",
+                    ),
+                ],
+                0,
+            )
+            .unwrap();
+            assert_eq!((saved.added, saved.suggested), (2, 0));
+            let id = |account: &str, amount: i64| -> String {
+                c.query_row(
+                    "SELECT id FROM transactions WHERE account_id=?1 AND amount=?2",
+                    params![account, amount],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            // Подсказка, сохранённая до обновления, в обоих порядках сторон.
+            for (new, old) in [
+                (id(&card, 10_000), id(&other, 10_000)),
+                (id(&other, 50_000), id(&card, 50_000)),
+            ] {
+                assert!(suggest(
+                    c,
+                    &saved.import_id,
+                    "transfer",
+                    &new,
+                    &old,
+                    &time::now_utc()
+                )
+                .unwrap());
+                assert!(suggestions(c).unwrap().is_empty());
+                assert_eq!(pending_count(c, &saved.import_id).unwrap(), 0);
+                assert_eq!(history(c, 1).unwrap()[0].pending, 0);
+                let stale: String = c
+                    .query_row(
+                        "SELECT id FROM import_suggestions WHERE new_id=?1 AND old_id=?2",
+                        params![new, old],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let before = c.total_changes();
+                assert!(accept(c, &stale)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("возврат"));
+                assert_eq!(c.total_changes(), before);
+            }
+        }
     }
 
     #[test]

@@ -16,6 +16,8 @@ use crate::transactions::TxnInput;
 use crate::{money, rules, settings, Error, Result};
 
 mod discovery;
+pub mod late_refunds;
+pub(crate) mod own;
 pub(crate) mod roundings;
 pub(crate) use discovery::create_accounts;
 pub use discovery::{AccountIssue, PlannedAccount, StatementAccount};
@@ -668,12 +670,7 @@ fn transfer_group(op: &Op) -> Option<&'static str> {
         | "перевод между своими картами"
         | "перевод самому себе" => Some("own"),
         "перевод между счетами" if op.bank_transfer => Some("own"),
-        "себе в другой банк"
-        | "перевод себе в другой банк"
-        | "со своего счета в другом банке"
-        | "перевод со своего счета в другом банке" => {
-            Some("externalOwn")
-        }
+        name if own::external(name, op.income).is_some() => Some("externalOwn"),
         _ if op.bank_transfer || transfer_category(&op.category) => Some("other"),
         _ => None,
     }
@@ -1745,6 +1742,10 @@ pub(crate) fn parse_with_transfers(
                 && source_ids[j] == source_ids[i]
                 && !p.date.is_empty()
                 && p.date <= op.date
+                && p.source_stamp
+                    .as_ref()
+                    .zip(op.source_stamp.as_ref())
+                    .is_none_or(|(a, b)| a <= b)
                 && amounts[j].is_some_and(|a| a >= t.amount)
                 && parsed.is_none_or(|rows| {
                     !rows[j].row.unpaired_own_transfer
@@ -1752,7 +1753,8 @@ pub(crate) fn parse_with_transfers(
                 })
         });
         Ok(in_file
-            || (t.category_id.is_some()
+            || (bank != Bank::Tbank
+                && t.category_id.is_some()
                 && purchase_for(conn, t, RefundSource::Statement)?.is_some()))
     };
     for (i, op) in ops.iter().enumerate() {
@@ -1804,6 +1806,7 @@ pub(crate) fn parse_with_transfers(
         let mut new_cat: Option<String> = None;
         let mut convert: Option<(String, Option<String>)> = None;
         let mut refund = false;
+        let mut deferred_refund = false;
         let mut transfer: Option<String> = None;
         let mut prior_broker_credit = None;
         let mut confirmed_move = None;
@@ -2023,7 +2026,35 @@ pub(crate) fn parse_with_transfers(
                     category(conn, &cats, &lk, "expense", op).map_err(|e| e.to_string())?
                 {
                     let as_purchase = input("expense", &cat);
-                    if has_purchase(i, &as_purchase, None).map_err(|e| e.to_string())? {
+                    // При загрузке частями решение зависит от всех доступных
+                    // покупок и подтверждается после сохранения строк выписки.
+                    let previous = if bank == Bank::Tbank {
+                        late_refunds::Source {
+                            account: &as_purchase.account_id,
+                            payee: &op.payee,
+                            amount: as_purchase.amount,
+                            date: &op.date,
+                            stamp: op.source_stamp.as_deref(),
+                            category: &op.category,
+                        }
+                        .purchases(conn, "")
+                        .map_err(|e| e.to_string())?
+                        .len()
+                    } else {
+                        0
+                    };
+                    if previous > 0 {
+                        deferred_refund = true;
+                        row.kind = if previous == 1 {
+                            "Возврат"
+                        } else {
+                            "Уточнить возврат"
+                        }
+                        .into();
+                    }
+                    if previous == 0
+                        && has_purchase(i, &as_purchase, None).map_err(|e| e.to_string())?
+                    {
                         refund = true;
                         let mut t = as_purchase;
                         // Повтор возврата ищется среди поступлений: так он записан.
@@ -2216,9 +2247,10 @@ pub(crate) fn parse_with_transfers(
                     .categories
                     .push((out.len(), crate::csv_import::NewCategory::top(kind, &name)));
             }
-            if refund {
+            if refund || deferred_refund {
                 extra.refunds.push(crate::csv_import::RefundRow {
                     index: out.len(),
+                    deferred: deferred_refund,
                     budget_date: None,
                     excluded: None,
                     purchase_key: None,
@@ -2271,6 +2303,9 @@ pub(crate) fn parse_with_transfers(
         // После проверки округлений покупка могла выбыть. В таком случае
         // исключаем и зависимый возврат, чтобы загрузить остальные строки.
         for refund in &extra.refunds {
+            if refund.deferred {
+                continue;
+            }
             let i = refund.index;
             let Some(input) = &out[i].input else {
                 continue;

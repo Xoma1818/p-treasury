@@ -495,6 +495,8 @@ pub fn run() {
             commands::import_history,
             commands::import_undo,
             commands::import_suggestions,
+            commands::import_refund_choices,
+            commands::import_resolve_refund,
             commands::import_accept,
             commands::import_reject,
             commands::create_transaction_full,

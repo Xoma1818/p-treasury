@@ -216,6 +216,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "bank_transfer_settings",
         sql: include_str!("../../migrations/0040_bank_transfer_settings.sql"),
     },
+    Migration {
+        version: 41,
+        name: "statement_repairs",
+        sql: include_str!("../../migrations/0041_statement_repairs.sql"),
+    },
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -237,6 +242,10 @@ pub fn migrate(conn: &mut Connection, migrations: &[Migration]) -> Result<()> {
         };
         let tx = conn.transaction().map_err(wrap)?;
         tx.execute_batch(m.sql).map_err(wrap)?;
+        if m.version == 41 && m.name == "statement_repairs" {
+            crate::bank_import::own::repair_legacy(&tx).map_err(wrap)?;
+            crate::bank_import::late_refunds::repair_legacy(&tx).map_err(wrap)?;
+        }
         tx.pragma_update(None, "user_version", m.version)
             .map_err(wrap)?;
         tx.commit().map_err(wrap)?;

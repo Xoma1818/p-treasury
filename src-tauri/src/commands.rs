@@ -3122,6 +3122,28 @@ pub fn import_undo(state: State<AppState>, id: String) -> CmdResult<usize> {
 }
 
 #[tauri::command(async)]
+pub fn import_refund_choices(
+    state: State<AppState>,
+) -> CmdResult<Vec<budget_core::bank_import::late_refunds::Choice>> {
+    with_db(&state, |db| {
+        budget_core::bank_import::late_refunds::choices(db.conn())
+    })
+}
+
+#[tauri::command(async)]
+pub fn import_resolve_refund(
+    state: State<AppState>,
+    credit_id: String,
+    purchase_id: Option<String>,
+) -> CmdResult<()> {
+    with_undo(
+        &state,
+        "Уточнить возврат из выписки",
+        |c| budget_core::bank_import::late_refunds::resolve(c, &credit_id, purchase_id.as_deref()),
+    )
+}
+
+#[tauri::command(async)]
 pub fn import_suggestions(state: State<AppState>) -> CmdResult<Vec<Suggestion>> {
     with_db(&state, |db| import_log::suggestions(db.conn()))
 }

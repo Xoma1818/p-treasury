@@ -1826,6 +1826,25 @@ export interface ImportSaved {
   suggested: number;
   /** Уже загруженные расходом или доходом строки, ставшие переводами. */
   converted: number;
+  /** Зачисления из прошлых загрузок, для которых нашлись покупки. В added не входят. */
+  matchedRefunds: number;
+}
+
+/** Уже загруженное зачисление, для которого подходят несколько покупок. */
+export interface ImportRefundChoice {
+  creditId: string;
+  date: string;
+  amount: number;
+  payee: string;
+  account: string;
+  currencyCode: string;
+  purchases: {
+    id: string;
+    date: string;
+    sourceStamp: string | null;
+    amount: number;
+    remaining: number;
+  }[];
 }
 
 /** Запись истории импорта. */
@@ -2357,6 +2376,9 @@ export const api = {
     invoke<CsvProfile>("save_csv_profile", { path, id, name, accountId, mapping }),
   deleteCsvProfile: (id: string) => invoke<void>("delete_csv_profile", { id }),
   importHistory: () => invoke<ImportBatch[]>("import_history"),
+  importRefundChoices: () => invoke<ImportRefundChoice[]>("import_refund_choices"),
+  importResolveRefund: (creditId: string, purchaseId: string | null) =>
+    invoke<void>("import_resolve_refund", { creditId, purchaseId }),
   importUndo: (id: string) => invoke<number>("import_undo", { id }),
   importSuggestions: () => invoke<ImportSuggestion[]>("import_suggestions"),
   importAccept: (id: string) => invoke<string>("import_accept", { id }),

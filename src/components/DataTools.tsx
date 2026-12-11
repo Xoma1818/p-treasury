@@ -5,6 +5,7 @@ import { api, type BankImportDecision, type CsvMapping, type ImportPreview, type
 import { CsvProfileEditor } from "./CsvProfileEditor";
 import { groupImportProblems, importProblem, importRowExplanation, transferPartnerLine } from "../lib/importRowExplanation";
 import { ImportHistoryDialog, MatchesDialog, StatementMatchSide } from "./ImportHistory";
+import { ImportRefundChoices } from "./ImportRefundChoices";
 import { formatDate, monthBounds, today } from "../lib/dates";
 import { baseName, CSV, OFX, pickOpen, pickSave, STATEMENT, XLSX } from "../lib/files";
 import { useAccounts, useSettings } from "../lib/queries";
@@ -211,6 +212,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     `Загружено операций: ${loaded.added}`,
     loaded.converted > 0 && `стали переводами: ${loaded.converted}`,
     loaded.linked > 0 && `связано с вашими записями: ${loaded.linked}`,
+    loaded.matchedRefunds > 0 && `связали с покупками ${loaded.matchedRefunds} ${plural(loaded.matchedRefunds, "зачисление", "зачисления", "зачислений")} из прошлых загрузок`,
     loaded.duplicates > 0 && `повторов пропущено: ${loaded.duplicates}`,
     loaded.paired > 0 && `вторых сторон переводов: ${loaded.paired}`,
     !!loaded.restoredAccounts && `восстановлено счетов: ${loaded.restoredAccounts}`,
@@ -253,10 +255,12 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const dismiss = () => {
     if (!saveGuard.busy) onClose();
   };
-  const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [resolvingRefund, setResolvingRefund] = useState(false);
+  const saving = importing || resolvingRefund;
   useEffect(() => {
-    if (loaded && !saving) resultFocus.current?.focus();
-  }, [loaded, saving]);
+    if (loaded && !importing) resultFocus.current?.focus();
+  }, [loaded, importing]);
   const load = async (
     p: string,
     account: string | null = accountId,
@@ -402,7 +406,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const commit = async (skipErrors: boolean) => {
     if (reading.current || pending || mapperOpen || unresolved || !preview || !path || !canCommit || allInvalid) return;
     await saveGuard.run(async () => {
-    setSaving(true);
+    setImporting(true);
     setError(null);
     try {
       const saved = await api.importCsv(
@@ -421,7 +425,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     } catch (e) {
       setError(String(e));
     } finally {
-      setSaving(false);
+      setImporting(false);
     }
     });
   };
@@ -456,7 +460,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         else finishReview();
       }} />;
   }
-  if (next === "history") return <ImportHistoryDialog onClose={onClose} />;
+  if (next === "history") return <ImportHistoryDialog onClose={dismiss} saveGuard={saveGuard} />;
   if (next === "matches") return <MatchesDialog onClose={onClose} />;
   return (
     <Modal title="Импорт выписки или CSV" onClose={dismiss} dismissDisabled={saving} wide>
@@ -714,7 +718,8 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         </p>
       )}
       <div className={loaded ? "ok" : undefined} data-testid={loaded ? "import-done" : undefined} ref={resultFocus} tabIndex={loaded ? -1 : undefined}>
-        <PendingStatus busy={saving} result={result ?? undefined}>Сохраняем операции…</PendingStatus>
+        <PendingStatus busy={importing} result={result ?? undefined}>Сохраняем операции…</PendingStatus>
+        {loaded && !importing && <ImportRefundChoices saveGuard={saveGuard} onBusyChange={setResolvingRefund} />}
         {loaded && loaded.suggested > 0 && (
           <button className="link" data-testid="open-matches" disabled={saving} onClick={() => setNext("matches")}>Разобрать</button>
         )}

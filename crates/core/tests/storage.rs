@@ -1203,5 +1203,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(38), "unpaired_own_transfer");
     assert_eq!(at(39), "tbank_roundings");
     assert_eq!(at(40), "bank_transfer_settings");
-    assert_eq!(LATEST_VERSION, 40);
+    assert_eq!(at(41), "statement_repairs");
+    assert_eq!(LATEST_VERSION, 41);
 }

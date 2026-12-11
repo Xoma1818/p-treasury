@@ -4,6 +4,7 @@ use regex::Regex;
 use rusqlite::Connection;
 use serde::Deserialize;
 
+use crate::bank_import::own::{external, External};
 use crate::{settings, Error, Result};
 
 #[derive(Deserialize)]
@@ -29,21 +30,21 @@ impl TransferSettings {
     pub(super) fn excludes(&self, amount: i64, payee: &str) -> bool {
         let outgoing = amount < 0;
         let normalized = payee.trim().to_lowercase().replace('ё', "е");
+        if let Some(group) = external(&normalized, !outgoing) {
+            return match group {
+                External::Bank if outgoing => !self.to_own_bank,
+                External::Bank => !self.from_own_bank,
+                External::Marketplace => !self.to_marketplace,
+            };
+        }
         let label = normalized.strip_prefix("перевод ").unwrap_or(&normalized);
         match label {
-            "себе в другой банк" | "себе в другие банки" | "себе на ип" if outgoing => {
-                !self.to_own_bank
-            }
-            "себе из другого банка" | "со своего счета в другом банке" if !outgoing => {
-                !self.from_own_bank
-            }
             "другому человеку" | "физическому лицу" if outgoing => {
                 !self.to_people
             }
             "от другого человека" | "от физического лица" if !outgoing => {
                 !self.from_people
             }
-            _ if outgoing && MARKETPLACE.is_match(label) => !self.to_marketplace,
             _ if PERSON.is_match(label) => {
                 if outgoing {
                     !self.to_people
@@ -56,10 +57,6 @@ impl TransferSettings {
         }
     }
 }
-
-static MARKETPLACE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^себе (?:в|на) (?:озон|ozon|вайлдберриз|wildberries|wb|яндекс|yandex)(?: банк| пэй| pay)?$").unwrap()
-});
 
 // Именные переводы в выписке Т-Банка подписаны именем и инициалом с точкой.
 static PERSON: LazyLock<Regex> =
