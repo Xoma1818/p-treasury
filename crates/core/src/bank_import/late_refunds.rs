@@ -146,28 +146,46 @@ impl Credit {
     }
 }
 
+// У ручной покупки нет import_id. Её подтверждает первая выписка с этой
+// стороной операции. Уточнение аналитики в новом файле не меняет партию.
+const PURCHASE_BATCH: &str = "coalesce(p.import_id, (SELECT v.import_id
+    FROM bank_leg_versions v WHERE v.transaction_id=p.id AND v.account_id=p.account_id
+    ORDER BY v.revision LIMIT 1))";
+
 impl Source<'_> {
     pub(crate) fn purchases(
         &self,
         conn: &Connection,
         except: &str,
     ) -> rusqlite::Result<Vec<Purchase>> {
-        let mut find = conn.prepare_cached(
-            "SELECT p.id,p.date,b.source_stamp,p.amount,p.import_id,
+        let linked_name = super::original_payee_sql("l.bank_payee");
+        let mut find = conn.prepare_cached(&format!(
+            "WITH sources AS (
+                SELECT transaction_id,bank_date,bank_amount FROM import_keys
+                WHERE account_id=?1 AND bank_payee=?2 AND kind='expense' AND bank_date<=?4
+                UNION ALL
+                SELECT m.id,coalesce(l.bank_date,m.date),coalesce(l.bank_amount,m.amount)
+                FROM transactions m
+                LEFT JOIN import_links l ON l.transaction_id=m.id AND l.account_id=m.account_id
+                WHERE m.import_id IS NULL AND m.account_id=?1 AND m.type='expense'
+                  AND ((l.kind='expense' AND {linked_name}=?2)
+                    OR (l.transaction_id IS NULL AND m.payee=?2))
+             )
+             SELECT p.id,b.bank_date,b.source_stamp,p.amount,i.id,
                     p.amount-coalesce((SELECT sum(t.amount) FROM transactions t
                       WHERE t.refund_of=p.id AND t.id<>?7),0) AS remaining
-             FROM import_keys k
-             JOIN transactions p ON p.id=k.transaction_id AND p.account_id=k.account_id
-                  AND p.amount=k.bank_amount AND p.date=k.bank_date
-             JOIN import_batches i ON i.id=p.import_id AND i.bank='Т-Банк'
+             FROM sources k
+             JOIN transactions p ON p.id=k.transaction_id AND p.account_id=?1 AND p.amount=k.bank_amount
+                  AND (p.import_id IS NULL OR p.date=k.bank_date)
+             JOIN import_batches i ON i.id={PURCHASE_BATCH} AND i.bank='Т-Банк'
              JOIN bank_legs b ON b.transaction_id=p.id AND b.account_id=p.account_id
-                  AND b.bank_date=p.date AND b.signed_amount=-p.amount AND b.category=?6
-             WHERE k.account_id=?1 AND k.bank_payee=?2 AND k.kind='expense' AND k.bank_date<=?4
+                  AND b.bank_date=k.bank_date AND b.signed_amount=-p.amount AND b.category=?6
+             WHERE p.date<=?4 AND b.bank_date<=?4
                AND (?5 IS NULL OR b.source_stamp IS NULL OR b.source_stamp<=?5)
                AND p.type='expense' AND p.status='cleared' AND NOT p.refund AND NOT p.unpaired_own_transfer
                AND p.split_id IS NULL AND p.spread_months IS NULL AND p.debt_id IS NULL AND remaining>=?3
-             ORDER BY p.date DESC, b.source_stamp DESC, p.created_at DESC, p.id",
-        )?;
+             ORDER BY b.bank_date DESC, b.source_stamp DESC, p.created_at DESC, p.id"
+        ))?;
         let rows = find.query_map(
             params![
                 self.account,
@@ -313,11 +331,11 @@ pub(crate) fn undo(conn: &Connection, batch: &str) -> crate::Result<()> {
             }
         }
     }
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "SELECT s.credit_id, s.income_category_id FROM statement_refund_credits s
-         JOIN transactions p ON p.id=s.purchase_id AND p.import_id=?1
-         JOIN transactions r ON r.id=s.credit_id AND r.refund_of=p.id",
-    )?;
+         JOIN transactions p ON p.id=s.purchase_id AND {PURCHASE_BATCH}=?1
+         JOIN transactions r ON r.id=s.credit_id AND r.refund_of=p.id"
+    ))?;
     let rows = statement
         .query_map([batch], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))

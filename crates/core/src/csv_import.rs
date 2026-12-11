@@ -1240,6 +1240,7 @@ fn save_reviewed_rows(
         }
     }
     statement_ids.append(&mut saved.statement_ids);
+    let has_purchase_leg = legs_by_line.values().flatten().any(|b| b.signed_amount < 0);
     // Сохраняем исходные реквизиты покупок до поиска возвратов в этом же файле.
     for (line, id) in &statement_ids {
         for leg in legs_by_line.remove(line).into_iter().flatten() {
@@ -1336,7 +1337,7 @@ fn save_reviewed_rows(
             bank_import::late_refunds::remember(conn, &id)?;
         }
     }
-    if bank == Some(bank_import::Bank::Tbank.title()) && saved.added > 0 {
+    if bank == Some(bank_import::Bank::Tbank.title()) && (saved.added > 0 || has_purchase_leg) {
         saved.matched_refunds = bank_import::late_refunds::reconcile(conn, Some(&saved.import_id))?;
         if saved.suggested > 0 {
             saved.suggested = import_log::pending_count(conn, &saved.import_id)?;

@@ -1732,30 +1732,55 @@ pub(crate) fn parse_with_transfers(
     let mut used_broker_sides = HashSet::new();
     let has_purchase = |i: usize, t: &TxnInput, parsed: Option<&[Parsed]>| -> Result<bool> {
         let op = &ops[i];
-        let in_file = ops.iter().enumerate().any(|(j, p)| {
+        let matches = |(j, p): &(usize, &Op)| {
             !p.income
                 && p.payee == op.payee
                 && p.category == op.category
                 && p.card == op.card
                 && p.account == op.account
                 && p.currency == op.currency
-                && source_ids[j] == source_ids[i]
+                && source_ids[*j] == source_ids[i]
                 && !p.date.is_empty()
                 && p.date <= op.date
                 && p.source_stamp
                     .as_ref()
                     .zip(op.source_stamp.as_ref())
                     .is_none_or(|(a, b)| a <= b)
-                && amounts[j].is_some_and(|a| a >= t.amount)
-                && parsed.is_none_or(|rows| {
-                    !rows[j].row.unpaired_own_transfer
-                        && rows[j].input.as_ref().is_some_and(|q| q.kind == "expense")
-                })
-        });
-        Ok(in_file
-            || (bank != Bank::Tbank
-                && t.category_id.is_some()
-                && purchase_for(conn, t, RefundSource::Statement)?.is_some()))
+                && amounts[*j].is_some_and(|a| a >= t.amount)
+        };
+        for (j, p) in ops.iter().enumerate().filter(matches) {
+            let Some(rows) = parsed else { return Ok(true) };
+            if rows[j].row.unpaired_own_transfer || rows[j].row.error.is_some() {
+                continue;
+            }
+            if rows[j].input.as_ref().is_some_and(|q| q.kind == "expense") {
+                return Ok(true);
+            }
+            // Точное совпадение с ручным расходом уже лишилось input, но
+            // получит банковскую сторону при сохранении этой же выписки.
+            if let Some((account, id)) = &rows[j].repeat_source {
+                let eligible: bool = conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM transactions m
+                     WHERE m.id=?1 AND m.account_id=?2 AND m.type='expense' AND m.status='cleared'
+                       AND m.import_id IS NULL AND m.date=?3 AND m.payee=?4 AND m.amount=?5
+                       AND m.debt_id IS NULL AND m.split_id IS NULL AND m.spread_months IS NULL
+                       AND NOT m.unpaired_own_transfer AND NOT m.refund
+                       AND m.amount-coalesce((SELECT sum(r.amount) FROM transactions r
+                                              WHERE r.refund_of=m.id),0)>=?6)",
+                    )?
+                    .query_row(
+                        params![id, account, p.date, p.payee, amounts[j], t.amount],
+                        |r| r.get(0),
+                    )?;
+                if eligible {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(bank != Bank::Tbank
+            && t.category_id.is_some()
+            && purchase_for(conn, t, RefundSource::Statement)?.is_some())
     };
     for (i, op) in ops.iter().enumerate() {
         let account = accs[i];
@@ -3486,6 +3511,64 @@ mod tests {
         assert_eq!((preview.valid, preview.duplicates), (0, 14));
         let again = crate::csv_import::import(db.conn_mut(), &path, false, None).unwrap();
         assert_eq!(again.added, 0);
+    }
+
+    #[test]
+    fn refund_matches_a_manual_purchase_after_bank_confirmation() {
+        use crate::csv_import::{import, preview};
+        for date in ["2026-10-31", "2026-11-01"] {
+            for parts in [false, true] {
+                let mut db = Storage::open_in_memory().unwrap();
+                crate::categories::seed_defaults(db.conn()).unwrap();
+                let id = account(db.conn(), "Карта");
+                let category: String = db
+                    .conn()
+                    .query_row(
+                        "SELECT id FROM categories WHERE kind='expense' LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let mut manual = coffee_input(&id, &category);
+                manual.date = date.to_string();
+                let original = crate::transactions::create(db.conn(), &manual).unwrap();
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("выписка.csv");
+                let header = "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Учёт в аналитике\n";
+                let purchase = "Карта;01.11.2026;-500;RUB;Продукты;Coffee;Да\n";
+                let credit = "Карта;03.11.2026;100;RUB;Продукты;Coffee;Да\n";
+                if parts {
+                    fs::write(&path, format!("{header}{credit}")).unwrap();
+                    import(db.conn_mut(), &path, false, None).unwrap();
+                }
+                fs::write(&path, format!("{header}{purchase}{credit}")).unwrap();
+                let check = preview(db.conn(), &path, None).unwrap();
+                assert_eq!(check.errors, 0, "{date}, parts={parts}");
+                let saved = import(db.conn_mut(), &path, false, None).unwrap();
+                let linked: String = db
+                    .conn()
+                    .query_row(
+                        "SELECT refund_of FROM transactions WHERE type='income'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(linked, original);
+                assert_eq!(
+                    accounts::list(db.conn(), false).unwrap()[0].balance,
+                    -40_000
+                );
+                let before = db.conn().total_changes();
+                assert_eq!(import(db.conn_mut(), &path, false, None).unwrap().added, 0);
+                assert_eq!(db.conn().total_changes(), before);
+                crate::import_log::undo(db.conn(), &saved.import_id).unwrap();
+                let sums = crate::transactions::sum_filter(db.conn(), &Default::default()).unwrap();
+                assert_eq!(
+                    (sums.expense, sums.income),
+                    (50_000, if parts { 10_000 } else { 0 })
+                );
+            }
+        }
     }
 
     #[test]
