@@ -49,7 +49,15 @@ const INCLUDED: &str = "COALESCE(b.inclusion_override, b.in_analytics,
 const SOURCE_JOINS: &str = "
     LEFT JOIN import_links l ON l.transaction_id=b.transaction_id AND l.account_id=b.account_id
     LEFT JOIN import_keys k ON k.transaction_id=b.transaction_id AND k.account_id=b.account_id";
-const SOURCE_PAYEE: &str = "COALESCE(NULLIF(l.bank_payee, ''), k.bank_payee, t.payee, '')";
+
+fn source_payee_sql() -> String {
+    use crate::bank_import::original_payee_sql;
+    format!(
+        "COALESCE({}, {}, t.payee, '')",
+        original_payee_sql("l.bank_payee"),
+        original_payee_sql("k.bank_payee")
+    )
+}
 
 fn is_transfer(category: &str) -> bool {
     matches!(
@@ -171,11 +179,12 @@ pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
     }
     let settings = TransferSettings::load(conn)?;
     let ids: Vec<_> = items.iter().map(|t| &t.id).collect();
+    let source_payee = source_payee_sql();
     let mut query = conn.prepare(&format!(
         "{} SELECT t.id, b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
                 b.inclusion_override, {INCLUDED}, b.is_manual, COALESCE(purchase.bank_date, p.date),
                 CASE WHEN p.id IS NOT NULL THEN COALESCE(purchase.inclusion_override, purchase.in_analytics, 0) END,
-                {SOURCE_PAYEE}
+                {source_payee}
          FROM transactions t JOIN bank_analytics_legs b ON b.transaction_id = {ANCHOR}
          {SOURCE_JOINS}
          LEFT JOIN transactions p ON p.id = t.refund_of
@@ -281,10 +290,11 @@ pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Resu
     }
     let refunds = purchase_refunds(conn)?;
     let settings = TransferSettings::load(conn)?;
+    let source_payee = source_payee_sql();
     let mut query = conn.prepare(&format!(
         "SELECT b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
                 a.currency_code, b.transaction_id, {INCLUDED}, b.is_manual, t.refund_of IS NOT NULL,
-                {SOURCE_PAYEE}
+                {source_payee}
          FROM bank_analytics_legs b JOIN transactions t ON t.id = b.transaction_id
          JOIN accounts a ON a.id = b.account_id
          {SOURCE_JOINS}
@@ -485,6 +495,53 @@ mod tests {
             (ordinary.income, ordinary.expense)
         );
         assert_eq!(csv_import::preview(c, &path, None).unwrap().duplicates, 9);
+    }
+
+    #[test]
+    fn linked_transfer_uses_original_name_for_totals_and_journal() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        categories::seed_defaults(c).unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 0)).unwrap();
+        batch(c, "statement");
+        let keys = [
+            format!("{}Ирина А.", import_log::RAW_LINK_PREFIX),
+            format!(
+                "{}key\u{1f}Ирина А.",
+                crate::csv_import::profiles::SOURCE_KEY_PREFIX
+            ),
+        ];
+        for (i, key) in keys.iter().enumerate() {
+            let amount = 100 * (i as i64 + 1);
+            let id = add(c, &card, None, "expense", amount);
+            c.execute(
+                "INSERT INTO import_links
+                 (transaction_id, account_id, import_id, kind, bank_date, bank_amount, bank_payee, auto)
+                 VALUES (?1, ?2, 'statement', 'expense', '2026-12-01', ?3, ?4, 0)",
+                params![id, card, amount, key],
+            ).unwrap();
+            save_leg(
+                c,
+                &id,
+                &leg(&card, -amount, "Переводы", Some(true)),
+                "statement",
+            )
+            .unwrap();
+        }
+        let filter = Filter {
+            bank_mode: true,
+            ..Default::default()
+        };
+        assert_eq!(sums(c, &filter, true).unwrap().sums.expense, 300);
+        crate::settings::set(c, "bank_transfer_settings",
+            r#"{"toOwnBank":true,"toMarketplace":true,"toPeople":false,"fromOwnBank":true,"fromPeople":true}"#,
+        ).unwrap();
+        assert_eq!(sums(c, &filter, true).unwrap().sums.expense, 0);
+        let page = transactions::list(c, &filter).unwrap();
+        assert_eq!(page.items.len(), 2);
+        for item in page.items {
+            assert!(item.bank_legs.unwrap()[0].excluded_by_transfer_settings);
+        }
     }
 
     #[test]

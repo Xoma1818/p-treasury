@@ -693,18 +693,24 @@ struct StatementTimes {
     transfer_payees: HashMap<String, HashMap<String, HashSet<String>>>,
 }
 
+fn source_payee_sql() -> String {
+    original_payee_sql("bank_payee")
+}
+
 /// Исходное описание строки для сравнений в SQLite. Старый ключ без имени
 /// или неизвестный служебный формат не доказывает совпадение либо различие.
-fn source_payee_sql() -> String {
+pub(crate) fn original_payee_sql(column: &str) -> String {
     let csv = crate::csv_import::profiles::SOURCE_KEY_PREFIX;
     let link = crate::import_log::RAW_LINK_PREFIX;
-    let csv_payload = format!("substr(bank_payee,length('{csv}')+1)");
+    let csv_payload = format!("substr({column},length('{csv}')+1)");
     let separator = format!("instr({csv_payload},char(31))");
-    format!("nullif(CASE
-        WHEN substr(bank_payee,1,length('{link}'))='{link}' THEN substr(bank_payee,length('{link}')+1)
-        WHEN substr(bank_payee,1,length('{csv}'))='{csv}' THEN
+    format!(
+        "nullif(CASE
+        WHEN substr({column},1,length('{link}'))='{link}' THEN substr({column},length('{link}')+1)
+        WHEN substr({column},1,length('{csv}'))='{csv}' THEN
             CASE WHEN {separator}>0 THEN substr({csv_payload},{separator}+1) END
-        WHEN substr(bank_payee,1,1)<>char(31) THEN bank_payee END,'')")
+        WHEN substr({column},1,1)<>char(31) THEN {column} END,'')"
+    )
 }
 
 impl StatementTimes {
