@@ -3572,6 +3572,45 @@ mod tests {
     }
 
     #[test]
+    fn expense_entered_after_a_refund_does_not_replace_its_purchase() {
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let id = account(db.conn(), "Карта");
+        let category: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM categories WHERE kind='expense' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut later = coffee_input(&id, &category);
+        later.date = "2026-11-04".into();
+        crate::transactions::create(db.conn(), &later).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("выписка.csv");
+        fs::write(&path, "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Учёт в аналитике\n\
+                          Карта;01.11.2026;-500;RUB;Продукты;Coffee;Да\n\
+                          Карта;03.11.2026;100;RUB;Продукты;Coffee;Да\n").unwrap();
+        let preview = crate::csv_import::preview(db.conn(), &path, None).unwrap();
+        let saved = crate::csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+        assert_eq!((preview.linked, saved.linked, saved.added), (0, 0, 2));
+        let date: String = db
+            .conn()
+            .query_row(
+                "SELECT p.date FROM transactions r JOIN transactions p ON r.refund_of=p.id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(date, "2026-11-01");
+        assert_eq!(
+            accounts::list(db.conn(), false).unwrap()[0].balance,
+            -90_000
+        );
+    }
+
+    #[test]
     fn statement_refund_matches_only_the_credited_account() {
         use crate::csv_import::{import, preview};
         let mut db = Storage::open_in_memory().unwrap();

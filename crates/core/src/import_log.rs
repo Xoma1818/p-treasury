@@ -84,8 +84,13 @@ struct Candidate {
     transfer: bool,
 }
 
-/// По счёту: записи и целые чеки, уже учтённые при исключении точных повторов.
-pub(crate) type ReservedSources = HashMap<String, HashSet<String>>;
+#[derive(Default)]
+pub(crate) struct ReservedSources {
+    /// По счёту: записи и чеки, уже учтённые при исключении точных повторов.
+    pub occupied: HashMap<String, HashSet<String>>,
+    /// По индексу обычной строки в inputs: дата первого и размер наибольшего возврата.
+    pub refunds: HashMap<usize, (String, i64)>,
+}
 
 /// Подходящие ручные записи для строки выписки.
 fn candidates(
@@ -93,6 +98,7 @@ fn candidates(
     t: &TxnInput,
     reserved: Option<&HashSet<String>>,
     unpaired_own: bool,
+    refund: Option<&(String, i64)>,
 ) -> Result<Vec<Candidate>> {
     // Точная дата полного перевода уже проверена в transfer_repeat. Близкая
     // дата требует решения; сравниваем оба счёта и суммы по обеим сторонам.
@@ -153,6 +159,26 @@ fn candidates(
             split_id: None,
             transfer: false,
         });
+    }
+    // У строки с возвратом должен остаться допустимый расход. В частности,
+    // совпадение суммы в окне ±3 дня не делает более позднюю запись покупкой.
+    if let Some((date, amount)) = refund {
+        let mut eligible = conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM transactions t WHERE t.id=?1 AND t.date<=?2
+                AND t.debt_id IS NULL AND t.spread_months IS NULL AND NOT t.refund
+                AND t.amount-coalesce((SELECT sum(r.amount) FROM transactions r
+                                       WHERE r.refund_of=t.id),0)>=?3)",
+        )?;
+        let mut purchases = Vec::new();
+        for candidate in out {
+            if !reserved.is_some_and(|ids| ids.contains(&candidate.id))
+                && eligible
+                    .query_row(params![candidate.id, date, amount], |r| r.get::<_, bool>(0))?
+            {
+                purchases.push(candidate);
+            }
+        }
+        return Ok(purchases);
     }
     // Разбитый чек: сумма частей равна сумме строки.
     if t.kind == "expense" && !unpaired_own {
@@ -298,8 +324,9 @@ fn plan(
             candidates(
                 conn,
                 t,
-                reserved.get(&t.account_id),
+                reserved.occupied.get(&t.account_id),
                 unpaired_own.get(i) == Some(&true),
+                reserved.refunds.get(&i),
             )
         })
         .collect::<Result<_>>()?;
@@ -418,7 +445,7 @@ pub fn save_with_raw(
             unpaired_own: &[],
             purchase_keys: &[],
             skipped,
-            reserved: &ReservedSources::new(),
+            reserved: &ReservedSources::default(),
             review: None,
         },
     )
@@ -1684,7 +1711,7 @@ mod tests {
                     unpaired_own: &[],
                     purchase_keys: &[],
                     skipped: 0,
-                    reserved: &ReservedSources::new(),
+                    reserved: &ReservedSources::default(),
                     review: Some(BankReview {
                         lines: &[2, 3],
                         decisions,
@@ -1763,7 +1790,7 @@ mod tests {
                 unpaired_own: &[],
                 purchase_keys: &[],
                 skipped: 0,
-                reserved: &ReservedSources::new(),
+                reserved: &ReservedSources::default(),
                 review: Some(BankReview {
                     lines: &[2],
                     decisions: &BankImportDecisions::new(),
@@ -1871,7 +1898,7 @@ mod tests {
                 transfer_sides: &[],
                 unpaired_own: &[],
                 skipped: 0,
-                reserved: &ReservedSources::new(),
+                reserved: &ReservedSources::default(),
                 review: Some(BankReview {
                     lines: &[2],
                     decisions: &[(
@@ -1967,7 +1994,7 @@ mod tests {
             c,
             true,
             std::slice::from_ref(&bank),
-            &ReservedSources::new(),
+            &ReservedSources::default(),
             &[],
         )
         .unwrap();

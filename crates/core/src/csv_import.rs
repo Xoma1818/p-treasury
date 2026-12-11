@@ -142,13 +142,56 @@ pub(crate) struct Parsed {
     pub(crate) rounding: Option<bank_import::roundings::Pending>,
 }
 
-fn reserved_sources(parsed: &[Parsed]) -> import_log::ReservedSources {
-    let mut reserved = import_log::ReservedSources::new();
+fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::ReservedSources {
+    let mut reserved = import_log::ReservedSources::default();
     for (account, id) in parsed.iter().filter_map(|row| row.repeat_source.as_ref()) {
         reserved
+            .occupied
             .entry(account.clone())
             .or_default()
             .insert(id.clone());
+    }
+    // Тот же порядок, что у inputs в предпросмотре и при записи. Учитываем
+    // только стороны Т-Банка с тем же счётом, продавцом и категорией.
+    let credits: Vec<_> = refunds
+        .iter()
+        .filter_map(|r| {
+            let row = &parsed[r.index];
+            Some((row.raw_payee.as_ref()?, row.bank_legs.first()?))
+        })
+        .collect();
+    if credits.is_empty() {
+        return reserved;
+    }
+    let plain = parsed.iter().enumerate().filter(|(i, p)| {
+        p.input.is_some() && p.convert.is_none() && !refunds.iter().any(|r| r.index == *i)
+    });
+    for (index, (_, row)) in plain.enumerate() {
+        let Some(p) = row.bank_legs.first().filter(|p| p.signed_amount < 0) else {
+            continue;
+        };
+        for (payee, c) in &credits {
+            if row.raw_payee.as_ref() != Some(*payee)
+                || p.account_id != c.account_id
+                || p.category != c.category
+                || p.date > c.date
+                || c.signed_amount > -p.signed_amount
+                || p.source_stamp
+                    .as_ref()
+                    .zip(c.source_stamp.as_ref())
+                    .is_some_and(|(a, b)| a > b)
+            {
+                continue;
+            }
+            let (date, amount) = reserved
+                .refunds
+                .entry(index)
+                .or_insert((c.date.clone(), c.signed_amount));
+            if *date > c.date {
+                date.clone_from(&c.date);
+            }
+            *amount = (*amount).max(c.signed_amount);
+        }
     }
     reserved
 }
@@ -1148,7 +1191,7 @@ fn save_reviewed_rows(
     skipped: usize,
     decisions: &BankImportDecisions,
 ) -> Result<import_log::Saved> {
-    let reserved = reserved_sources(&parsed);
+    let reserved = reserved_sources(&parsed, refunds);
     let mut plain = (Vec::new(), Vec::new());
     let mut lines = Vec::new();
     let mut exclusions = Vec::new();
@@ -1462,7 +1505,7 @@ fn describe_plan(
         .filter(|(i, p)| !is_refund(*i) && p.convert.is_none())
         .filter_map(|(_, p)| p.input.clone())
         .collect();
-    let reserved = reserved_sources(parsed);
+    let reserved = reserved_sources(parsed, &extra.refunds);
     let unpaired_own: Vec<_> = parsed
         .iter()
         .enumerate()
