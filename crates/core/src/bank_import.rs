@@ -3611,6 +3611,57 @@ mod tests {
     }
 
     #[test]
+    fn two_partial_refunds_require_enough_room_on_a_manual_purchase() {
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let id = account(db.conn(), "Карта");
+        let category: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM categories WHERE kind='expense' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut old = coffee_input(&id, &category);
+        old.date = "2026-10-31".into();
+        let of = crate::transactions::create(db.conn(), &old).unwrap();
+        crate::refunds::create(
+            db.conn(),
+            &crate::refunds::RefundInput {
+                of,
+                date: old.date,
+                account_id: None,
+                amount: 30_000,
+                in_purchase_month: false,
+                note: None,
+            },
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("выписка.csv");
+        fs::write(&path, "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Учёт в аналитике\n\
+                          Карта;01.11.2026;-500;RUB;Продукты;Coffee;Да\n\
+                          Карта;02.11.2026;110;RUB;Продукты;Coffee;Да\n\
+                          Карта;03.11.2026;100;RUB;Продукты;Coffee;Да\n").unwrap();
+        let preview = crate::csv_import::preview(db.conn(), &path, None).unwrap();
+        let saved = crate::csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+        assert_eq!((preview.linked, saved.linked, saved.added), (0, 0, 3));
+        assert_eq!(
+            accounts::list(db.conn(), false).unwrap()[0].balance,
+            -49_000
+        );
+        let before = db.conn().total_changes();
+        assert_eq!(
+            crate::csv_import::import(db.conn_mut(), &path, false, None)
+                .unwrap()
+                .added,
+            0
+        );
+        assert_eq!(db.conn().total_changes(), before);
+    }
+
+    #[test]
     fn statement_refund_matches_only_the_credited_account() {
         use crate::csv_import::{import, preview};
         let mut db = Storage::open_in_memory().unwrap();

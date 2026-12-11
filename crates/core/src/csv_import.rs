@@ -186,11 +186,13 @@ fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::Reserve
             let (date, amount) = reserved
                 .refunds
                 .entry(index)
-                .or_insert((c.date.clone(), c.signed_amount));
+                .or_insert_with(|| (c.date.clone(), 0));
             if *date > c.date {
                 date.clone_from(&c.date);
             }
-            *amount = (*amount).max(c.signed_amount);
+            // Проверяем все частичные возвраты вместе. Если у продавца было
+            // несколько покупок, от одной нельзя требовать больше её цены.
+            *amount = amount.saturating_add(c.signed_amount).min(-p.signed_amount);
         }
     }
     reserved

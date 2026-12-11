@@ -88,7 +88,7 @@ struct Candidate {
 pub(crate) struct ReservedSources {
     /// По счёту: записи и чеки, уже учтённые при исключении точных повторов.
     pub occupied: HashMap<String, HashSet<String>>,
-    /// По индексу обычной строки в inputs: дата первого и размер наибольшего возврата.
+    /// По индексу обычной строки в inputs: дата первого возврата и необходимая сумма.
     pub refunds: HashMap<usize, (String, i64)>,
 }
 
