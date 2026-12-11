@@ -31,7 +31,7 @@ impl TransferSettings {
         let normalized = payee.trim().to_lowercase().replace('ё', "е");
         let label = normalized.strip_prefix("перевод ").unwrap_or(&normalized);
         match label {
-            "себе в другой банк" | "себе в другие банки" if outgoing => {
+            "себе в другой банк" | "себе в другие банки" | "себе на ип" if outgoing => {
                 !self.to_own_bank
             }
             "себе из другого банка" | "со своего счета в другом банке" if !outgoing => {
@@ -64,3 +64,32 @@ static MARKETPLACE: LazyLock<Regex> = LazyLock::new(|| {
 // Именные переводы в выписке Т-Банка подписаны именем и инициалом с точкой.
 static PERSON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:от )?[\p{L}][\p{L}-]+ \p{L}\.$").unwrap());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_business_and_marketplaces_follow_distinct_outgoing_switches() {
+        let mut settings = TransferSettings {
+            to_own_bank: false,
+            to_marketplace: true,
+            to_people: true,
+            from_own_bank: true,
+            from_people: true,
+        };
+        assert!(settings.excludes(-100, "Себе на ИП"));
+        assert!(!settings.excludes(100, "Себе на ИП"));
+        assert!(!settings.excludes(-100, "Перевод ИП"));
+        assert!(!settings.excludes(-100, "Себе в Озон"));
+        settings.to_own_bank = true;
+        settings.to_marketplace = false;
+        assert!(!settings.excludes(-100, "Перевод себе на ИП"));
+        for label in ["Себе в Озон", "Себе на Вайлдберриз", "Себе в Яндекс Пэй"]
+        {
+            assert!(settings.excludes(-100, label));
+            assert!(!settings.excludes(100, label));
+        }
+        assert!(!settings.excludes(-100, "Яндекс Пэй"));
+    }
+}
