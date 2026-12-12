@@ -109,25 +109,15 @@ impl Storage {
     /// проходит те же миграции, что и при настоящем восстановлении. Рабочие
     /// данные и файл копии не меняются.
     pub fn rehearse_restore(src: &Path) -> Result<Self> {
-        Self::upgrade_snapshot(Self::read_snapshot(src, None)?)
+        Self::upgrade_snapshot(Self::read_snapshot(src)?)
     }
 
     /// Читаем согласованное состояние SQLite, включая подтверждённые страницы WAL.
-    /// Размер и содержимое фиксируются одной транзакцией чтения.
-    pub(crate) fn read_snapshot(src: &Path, max_bytes: Option<u64>) -> Result<Connection> {
+    /// Предпросмотр, пробная проверка и восстановление используют один путь.
+    pub(crate) fn read_snapshot(src: &Path) -> Result<Connection> {
         let mut source =
             Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = source.transaction()?;
-        if let Some(limit) = max_bytes {
-            let pages: i64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
-            let size: i64 = tx.pragma_query_value(None, "page_size", |r| r.get(0))?;
-            if pages.saturating_mul(size) as u64 > limit {
-                return crate::error::invalid(format!(
-                    "Объём копии превышает {} МиБ. Текущий бюджет сохранён.",
-                    limit / (1024 * 1024)
-                ));
-            }
-        }
         let mut conn = Connection::open_in_memory()?;
         {
             let backup = rusqlite::backup::Backup::new(&tx, &mut conn)?;

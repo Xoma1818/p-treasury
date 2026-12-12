@@ -247,7 +247,7 @@ pub(crate) fn check_digest(expected: &str, actual: &str) -> Result<()> {
 
 fn snapshot(path: &Path) -> Result<(Connection, String)> {
     // Снимок и буфер сериализации кратковременно находятся в памяти вместе.
-    let mut conn = Storage::read_snapshot(path, Some(512 * 1024 * 1024))?;
+    let mut conn = Storage::read_snapshot(path)?;
     let digest = snapshot_digest(path, "sqlite", &conn.serialize(rusqlite::MAIN_DB)?);
     Ok((conn, digest))
 }

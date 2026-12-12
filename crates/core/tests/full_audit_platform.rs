@@ -57,6 +57,18 @@ fn old_snapshot_inherits_its_own_marker_and_demo_clear_resets_it() {
     );
     demo::clear(db.conn_mut()).unwrap();
     assert_eq!(settings::get(db.conn(), "vault_owner").unwrap(), None);
+    let personal = tmp.path().join("personal");
+    let path = vault::sync_copy(db.conn(), &personal, vault::MAIN_NAME).unwrap();
+    assert_eq!(backups::verify(&path).unwrap().transactions, 0);
+    for key in [
+        "last_backup_at",
+        "vault_synced_at",
+        "vault_error",
+        "backup_verified_info",
+        "backup_verify_error",
+    ] {
+        settings::set(db.conn(), key, "").unwrap();
+    }
 }
 
 #[test]
