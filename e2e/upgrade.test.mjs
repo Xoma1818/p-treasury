@@ -7,7 +7,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { start, stop, openSection, openSettings, onboard, fill, choose, click, clickControl, save, waitText, money } from "./app.mjs";
+import { start, stop, openSection, openSettings, onboard, fill, choose, click, clickControl, save, waitText, waitCount, money } from "./app.mjs";
 
 const OLD = process.env.PTREASURY_OLD_BIN;
 // Последняя версия схемы данных: по числу миграций ядра.
@@ -25,6 +25,8 @@ after(async () => {
 async function figures(showAllLabel) {
   const f = {};
   await openSection(browser, "Счета");
+  // Заголовок раздела появляется до загрузки двух счетов, созданных в мастере.
+  await waitCount(browser, '[data-testid="account-row"]', 2);
   // Сравниваем данные строки, а не кнопки действий: в 0.30 «Изменить» и «Закрыть» ушли в меню «⋯».
   f.accounts = await browser.execute(() =>
     [...document.querySelectorAll('[data-testid="account-row"]')].map((r) =>

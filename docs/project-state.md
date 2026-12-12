@@ -6,7 +6,7 @@
 
 Опубликована [Kazna 0.52.0](https://github.com/Xoma1818/p-treasury-releases/releases/tag/v0.52.0). По [№137](https://github.com/Xoma1818/p-treasury/issues/137) проведена серия холодных запусков публичной версии на Windows Server 2025. При новом случае белого окна следующий шаг — сопоставить кадр в момент отказа и стадию запуска с успешным прогоном. Для этого подготовлена [диагностика в PR №158](https://github.com/Xoma1818/p-treasury/pull/158). По [№105](https://github.com/Xoma1818/p-treasury/issues/105) зависание на Windows 11 с RivaTuner и без него повторить не удалось. [Отчёт](testing/reminder-theme-rtss-0.50.0.md).
 
-Ветка `codex/statement-reconciliation` готовит 0.53.0. Координатор — Codex. Реализация и локальная проверка завершены. [Как проверяли](testing/statement-reconciliation-0.53.0.md). Следующий шаг — сверить проверки ветки и получить решение OTTO. Для отчёта об обновлении на 0.52.0 остаётся отдельный [PR №167](https://github.com/Xoma1818/p-treasury/pull/167).
+Для 0.53.0 открыт [черновик PR №168](https://github.com/Xoma1818/p-treasury/pull/168) из ветки `codex/statement-reconciliation`. Координатор — Codex. Реализация и локальная проверка завершены. [Отчёт со снимками учебного бюджета](testing/statement-reconciliation-0.53.0.md). Тест обновления с 0.16.0 теперь ждёт загрузки обоих счетов перед сравнением. Следующий шаг — сверить [результаты проверок](https://github.com/Xoma1818/p-treasury/pull/168/checks) и получить решение OTTO. Для отчёта об обновлении на 0.52.0 остаётся отдельный [PR №167](https://github.com/Xoma1818/p-treasury/pull/167).
 
 ## Три последних задания
 
