@@ -332,6 +332,14 @@ fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
         for key in ["home_bank_mode", "home_bank_without_transfers"] {
             assert_eq!(upgraded.remove(key).as_deref(), Some("0"));
         }
+        let key = "bank_transfer_settings";
+        let mut transfers: serde_json::Value =
+            serde_json::from_str(&upgraded.remove(key).unwrap()).unwrap();
+        let groups = transfers.as_object().unwrap();
+        assert_eq!(groups.len(), 5);
+        assert!(groups.values().all(|v| v == true));
+        transfers["toPeople"] = false.into();
+        settings::set(c, key, &transfers.to_string()).unwrap();
         assert_eq!(upgraded, previous_settings);
         assert_eq!(accounts::balance(c, &card, None).unwrap(), balance);
         settings::set(c, "home_without_transfers", "1").unwrap();
@@ -349,6 +357,14 @@ fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
         "1"
     );
     let other = Storage::open_in_memory().unwrap();
+    let people = |db: &Storage| {
+        let json = &settings::all(db.conn()).unwrap()["bank_transfer_settings"];
+        serde_json::from_str::<serde_json::Value>(json).unwrap()["toPeople"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!people(&reopened));
+    assert!(people(&other));
     assert_eq!(
         settings::all(other.conn()).unwrap()["home_without_transfers"],
         "0"
@@ -1186,5 +1202,7 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(37), "operation_inclusion");
     assert_eq!(at(38), "unpaired_own_transfer");
     assert_eq!(at(39), "tbank_roundings");
-    assert_eq!(LATEST_VERSION, 39);
+    assert_eq!(at(40), "bank_transfer_settings");
+    assert_eq!(at(41), "statement_repairs");
+    assert_eq!(LATEST_VERSION, 41);
 }

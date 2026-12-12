@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type ImportBatch, type ImportSuggestion, type MatchSide } from "../lib/api";
 import { formatDate } from "../lib/dates";
+import type { ImportSaveGuard } from "../lib/importSaveGuard";
 import { useCurrencies } from "../lib/queries";
 import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
+import { ImportRefundChoices } from "./ImportRefundChoices";
 
 /** «19.10.2026, 14:05» из времени UTC в записи истории. */
 function when(utc: string): string {
@@ -22,22 +24,24 @@ export function useSuggestions() {
 }
 
 /** История импорта: что и когда загружено, отмена импорта целиком. */
-export function ImportHistoryDialog({ onClose }: { onClose: () => void }) {
+export function ImportHistoryDialog({ onClose, saveGuard }: { onClose: () => void; saveGuard?: ImportSaveGuard }) {
   const history = useQuery({ queryKey: ["importHistory"], queryFn: api.importHistory }).data;
   const pending = useSuggestions().data?.length ?? 0;
   const [matches, setMatches] = useState(false);
+  const [resolvingRefund, setResolvingRefund] = useState(false);
   const [confirm, setConfirm] = useState<ImportBatch | null>(null);
   const undo = useAction(api.importUndo, () => setConfirm(null));
   const showTransactions = useUi((s) => s.showTransactions);
 
   if (matches) return <MatchesDialog onClose={() => setMatches(false)} />;
   return (
-    <Modal title="История импорта" onClose={onClose} wide>
+    <Modal title="История импорта" onClose={onClose} dismissDisabled={resolvingRefund} wide>
+      <ImportRefundChoices saveGuard={saveGuard} onBusyChange={setResolvingRefund} disabled={!!confirm || undo.busy} />
       <p className="muted">Каждая загрузка выписки или CSV — вручную или из папки. Отмена импорта удаляет добавленные им операции; ваши записи, с которыми связались строки выписки, остаются как есть.</p>
       {pending > 0 && (
         <p className="warn" data-testid="history-pending">
           Ждут подтверждения совпадений: {pending}.{" "}
-          <button className="link" onClick={() => setMatches(true)}>
+          <button className="link" disabled={resolvingRefund} onClick={() => setMatches(true)}>
             Разобрать
           </button>
         </p>
@@ -76,11 +80,11 @@ export function ImportHistoryDialog({ onClose }: { onClose: () => void }) {
                     ) : (
                       <>
                         {b.present > 0 && (
-                          <button className="link" onClick={() => (showTransactions({ importId: b.id }), onClose())}>
+                          <button className="link" disabled={resolvingRefund} onClick={() => (showTransactions({ importId: b.id }), onClose())}>
                             Операции
                           </button>
                         )}
-                        <button className="link danger" data-testid="history-undo" onClick={() => setConfirm(b)}>
+                        <button className="link danger" data-testid="history-undo" disabled={resolvingRefund} onClick={() => setConfirm(b)}>
                           Отменить импорт
                         </button>
                       </>
@@ -112,7 +116,7 @@ export function ImportHistoryDialog({ onClose }: { onClose: () => void }) {
       )}
       <div className="actions">
         <span className="spacer" />
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={resolvingRefund} onClick={onClose}>
           Закрыть
         </button>
       </div>

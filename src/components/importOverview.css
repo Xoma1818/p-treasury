@@ -147,6 +147,28 @@
 .statement-review-description { display: grid; min-width: 0; }
 .statement-review-amount { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .statement-review .actions { flex-wrap: wrap; }
+.refund-choice {
+  margin-block: 12px;
+  padding: 14px;
+  gap: 10px;
+  color: var(--text);
+  background: var(--fill);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.refund-choice .statement-review-entry { padding: 10px 12px; }
+.refund-choice .actions { align-items: center; margin: 0; }
+.refund-choice .btn { max-width: 100%; white-space: normal; }
+.refund-purchases { max-height: min(230px, 30dvh); overflow-y: auto; }
+.refund-purchases .statement-review-option {
+  cursor: pointer;
+  padding-inline: 8px;
+  border-radius: var(--control-radius);
+  border-bottom: 0;
+}
+.refund-purchases .statement-review-option:hover { background: var(--hover); }
+.refund-purchases .statement-review-option:has(input:checked) { background: var(--accent-soft); }
+.refund-purchases .statement-review-amount { text-align: right; }
 .statement-review-summary { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-block: 12px; padding: 12px; border-radius: var(--radius); background: var(--hover); }
 .statement-review-summary > div { display: grid; gap: 2px; }
 .statement-review-summary > div > span, .statement-revisit { color: var(--muted); font-size: 13px; }

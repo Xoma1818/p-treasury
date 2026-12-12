@@ -492,6 +492,8 @@ fn delete_in(tx: &Connection, id: &str, move_to: Option<&str>) -> Result<()> {
             "SELECT (SELECT count(*) FROM transactions WHERE category_id = ?1)
                   + (SELECT count(*) FROM budget_lines WHERE category_id = ?1)
                   + (SELECT count(*) FROM recurring_rules WHERE category_id = ?1)
+                  + (SELECT count(*) FROM statement_refund_credits WHERE income_category_id = ?1
+                      AND purchase_id IS NOT NULL)
                   + (SELECT count(*) FROM import_merges
                      WHERE json_extract(row_json, '$.category_id') = ?1)",
             [cid],
@@ -510,6 +512,10 @@ fn delete_in(tx: &Connection, id: &str, move_to: Option<&str>) -> Result<()> {
         for cid in &doomed {
             tx.execute(
                 "UPDATE transactions SET category_id = ?2 WHERE category_id = ?1",
+                params![cid, target],
+            )?;
+            tx.execute(
+                "UPDATE statement_refund_credits SET income_category_id=?2 WHERE income_category_id=?1",
                 params![cid, target],
             )?;
             tx.execute(

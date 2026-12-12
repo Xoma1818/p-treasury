@@ -25,7 +25,7 @@ test("Счета из выписки и банковские итоги на Г�
     const path = join(dataDir, "три-учебных-счёта.csv");
     const rows = [
       ["Основная", "-125,30", "Продукты", "", "Учебный магазин", "Да"],
-      ["Основная", "-50,00", "Переводы", "", "Учебный получатель", "Да"],
+      ["Основная", "-50,00", "Переводы", "", "Ирина А.", "Да"],
       ["Основная", "+600,00", "Переводы", "Гонорар", "Учебная оплата", "Да"],
       ["Основная", "-90,00", "Общепит", "", "Учебное кафе", "Нет"],
       ["Запасная", "+20,00", "Доход", "", "Учебный доход", "Да"],
@@ -76,8 +76,24 @@ test("Счета из выписки и банковские итоги на Г�
     assert.deepEqual(await rowAmounts(), before);
     await waitText(browser, '[data-testid="txn-count"]', /Показано 6 из 6/);
 
+    const changePeople = async (screen, expected) => {
+      await field(screen + "-bank-settings").click();
+      const toggle = field("bank-transfer-toPeople");
+      await toggle.waitForDisplayed();
+      assert.equal(await toggle.getAttribute("aria-checked"), String(expected));
+      await toggle.click();
+      await field("bank-transfer-apply").click();
+      await field("bank-transfer-apply").waitForExist({ reverse: true });
+    };
+    await changePeople("txn", true);
+    await totals("txn", "620", "155,30", "+464,70");
+    await waitText(browser, ".txn-table", /исключён в настройках операций/);
+    assert.deepEqual(await rowAmounts(), before);
+    assert.deepEqual(await accounts(), imported);
     await openSection(browser, "Главная");
     await field("home-bank-without-transfers").click();
+    await totals("home", "620", "155,30", "+464,70");
+    await changePeople("home", false);
     await totals("home", "620", "205,30", "+414,70");
     await field("home-bank-account").selectByAttribute("value", card.id);
     await totals("home", "600", "175,30", "+424,70");

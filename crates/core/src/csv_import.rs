@@ -142,13 +142,58 @@ pub(crate) struct Parsed {
     pub(crate) rounding: Option<bank_import::roundings::Pending>,
 }
 
-fn reserved_sources(parsed: &[Parsed]) -> import_log::ReservedSources {
-    let mut reserved = import_log::ReservedSources::new();
+fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::ReservedSources {
+    let mut reserved = import_log::ReservedSources::default();
     for (account, id) in parsed.iter().filter_map(|row| row.repeat_source.as_ref()) {
         reserved
+            .occupied
             .entry(account.clone())
             .or_default()
             .insert(id.clone());
+    }
+    // Тот же порядок, что у inputs в предпросмотре и при записи. Учитываем
+    // только стороны Т-Банка с тем же счётом, продавцом и категорией.
+    let credits: Vec<_> = refunds
+        .iter()
+        .filter_map(|r| {
+            let row = &parsed[r.index];
+            Some((row.raw_payee.as_ref()?, row.bank_legs.first()?))
+        })
+        .collect();
+    if credits.is_empty() {
+        return reserved;
+    }
+    let plain = parsed.iter().enumerate().filter(|(i, p)| {
+        p.input.is_some() && p.convert.is_none() && !refunds.iter().any(|r| r.index == *i)
+    });
+    for (index, (_, row)) in plain.enumerate() {
+        let Some(p) = row.bank_legs.first().filter(|p| p.signed_amount < 0) else {
+            continue;
+        };
+        for (payee, c) in &credits {
+            if row.raw_payee.as_ref() != Some(*payee)
+                || p.account_id != c.account_id
+                || p.category != c.category
+                || p.date > c.date
+                || c.signed_amount > -p.signed_amount
+                || p.source_stamp
+                    .as_ref()
+                    .zip(c.source_stamp.as_ref())
+                    .is_some_and(|(a, b)| a > b)
+            {
+                continue;
+            }
+            let (date, amount) = reserved
+                .refunds
+                .entry(index)
+                .or_insert_with(|| (c.date.clone(), 0));
+            if *date > c.date {
+                date.clone_from(&c.date);
+            }
+            // Проверяем все частичные возвраты вместе. Если у продавца было
+            // несколько покупок, от одной нельзя требовать больше её цены.
+            *amount = amount.saturating_add(c.signed_amount).min(-p.signed_amount);
+        }
     }
     reserved
 }
@@ -280,6 +325,8 @@ pub(crate) type Refunds = Vec<RefundRow>;
 #[derive(Debug)]
 pub(crate) struct RefundRow {
     pub(crate) index: usize,
+    /// Покупки из предыдущих загрузок проверяем после записи новой партии.
+    pub(crate) deferred: bool,
     pub(crate) budget_date: Option<String>,
     /// None — исходный файл не содержит признака учёта расходов.
     pub(crate) excluded: Option<bool>,
@@ -811,6 +858,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
                     i.kind = "income".into();
                     refunds.push(RefundRow {
                         index: out.len(),
+                        deferred: false,
                         budget_date,
                         excluded: c_excluded.filter(|_| purchase_key.is_none()).map(|_| {
                             category_rule_excludes
@@ -930,7 +978,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             })
         });
         let found = in_file
-            || purchase_for(conn, input.category_id.as_deref(), input, budget.as_deref(), refund.excluded, refund.purchase_key.as_deref())
+            || purchase_for(conn, input, RefundSource::Template(refund))
                     .ok()
                     .flatten()
                     .is_some()
@@ -1041,17 +1089,30 @@ fn repeated_keyed_refund(
     Ok(*nth <= matching as usize)
 }
 
+pub(crate) enum RefundSource<'a> {
+    /// Автоматически связываем возвраты только в пределах одного счёта.
+    Statement,
+    /// Выгрузка Kazna может явно возвращать деньги на другой счёт.
+    Template(&'a RefundRow),
+}
+
 /// Покупка, к которой относится возврат: обычный проведённый расход той же
 /// категории и получателя, где осталось вернуть не меньше суммы возврата; в дату
 /// для бюджета, если она есть, иначе последняя не позже возврата.
 pub(crate) fn purchase_for(
     conn: &Connection,
-    category: Option<&str>,
     t: &TxnInput,
-    budget: Option<&str>,
-    excluded: Option<bool>,
-    purchase_key: Option<&str>,
+    source: RefundSource<'_>,
 ) -> Result<Option<String>> {
+    let (budget, excluded, purchase_key, account) = match source {
+        RefundSource::Statement => (None, None, None, Some(&t.account_id)),
+        RefundSource::Template(refund) => (
+            refund.budget_date.as_deref(),
+            refund.excluded,
+            refund.purchase_key.as_deref(),
+            None,
+        ),
+    };
     let spending = if excluded.is_some() {
         "AND (p.spending_excluded OR EXISTS (
             SELECT 1 FROM categories c LEFT JOIN categories parent ON parent.id = c.parent_id
@@ -1076,19 +1137,21 @@ pub(crate) fn purchase_for(
                AND p.spread_months IS NULL AND p.debt_id IS NULL
                AND (?8 IS NULL OR (SELECT currency_code FROM accounts WHERE id = p.account_id) =
                                   (SELECT currency_code FROM accounts WHERE id = ?8))
+               AND (?9 IS NULL OR p.account_id = ?9)
                AND p.amount - coalesce((SELECT sum(r.amount) FROM transactions r
                                         WHERE r.refund_of = p.id), 0) >= ?5
                {spending} {exact_purchase} ORDER BY p.date DESC, p.created_at DESC LIMIT 1"
             ),
             params![
-                category,
+                t.category_id,
                 t.payee,
                 t.date,
                 budget,
                 t.amount,
                 excluded,
                 purchase_key,
-                purchase_key.map(|_| &t.account_id)
+                purchase_key.map(|_| &t.account_id),
+                account
             ],
             |r| r.get(0),
         )
@@ -1130,7 +1193,7 @@ fn save_reviewed_rows(
     skipped: usize,
     decisions: &BankImportDecisions,
 ) -> Result<import_log::Saved> {
-    let reserved = reserved_sources(&parsed);
+    let reserved = reserved_sources(&parsed, refunds);
     let mut plain = (Vec::new(), Vec::new());
     let mut lines = Vec::new();
     let mut exclusions = Vec::new();
@@ -1143,7 +1206,16 @@ fn save_reviewed_rows(
     let mut legs_by_line = BTreeMap::new();
     let mut statement_ids = Vec::new();
     let mut roundings = BTreeMap::new();
+    let mut possible_refunds = HashSet::new();
     for (i, mut p) in parsed.into_iter().enumerate() {
+        if p.row.transfer_group.is_none()
+            && p.input.as_ref().is_some_and(|t| t.kind == "income")
+            && p.bank_legs
+                .iter()
+                .any(|b| b.signed_amount > 0 && !b.category.is_empty())
+        {
+            possible_refunds.insert(p.row.line);
+        }
         if p.rounding.is_some() || !p.bank_legs.is_empty() {
             if let Some(rounding) = p.rounding {
                 roundings.insert(p.row.line, rounding);
@@ -1213,30 +1285,59 @@ fn save_reviewed_rows(
         }
     }
     statement_ids.append(&mut saved.statement_ids);
+    let has_purchase_leg = legs_by_line.values().flatten().any(|b| b.signed_amount < 0);
+    // Сохраняем исходные реквизиты покупок до поиска возвратов в этом же файле.
+    for (line, id) in &statement_ids {
+        for leg in legs_by_line.remove(line).into_iter().flatten() {
+            crate::bank_analytics::save_leg(conn, id, &leg, &saved.import_id)?;
+            saved.analytics_rows += usize::from(leg.in_analytics.is_some());
+        }
+    }
     let refund_count = back.len();
     for (line, t, refund, raw) in back {
         let budget = refund.budget_date.as_deref();
-        let of = purchase_for(
-            conn,
-            t.category_id.as_deref(),
-            &t,
-            budget,
-            refund.excluded,
-            refund.purchase_key.as_deref(),
-        )?
-        .ok_or_else(|| Error::Validation(format!("строка {line}: возврат без покупки")))?;
-        let id = crate::refunds::create(
-            conn,
-            &crate::refunds::RefundInput {
-                of,
-                date: t.date.clone(),
-                account_id: Some(t.account_id.clone()),
-                amount: t.amount,
-                in_purchase_month: budget.is_some(),
-                note: t.note.clone(),
-            },
-        )
-        .map_err(|e| Error::Validation(format!("строка {line}: {e}")))?;
+        let id = if refund.deferred {
+            // Не отдаём возможный возврат обычному подбору ручных доходов.
+            crate::transactions::create(conn, &t)?
+        } else {
+            let of = if bank == Some(bank_import::Bank::Tbank.title()) {
+                let leg = legs_by_line
+                    .get(&line)
+                    .and_then(|legs| legs.first())
+                    .ok_or_else(|| {
+                        Error::Validation(format!("строка {line}: нет данных возврата"))
+                    })?;
+                bank_import::late_refunds::Source {
+                    account: &t.account_id,
+                    payee: raw.as_deref().unwrap_or_default(),
+                    amount: t.amount,
+                    date: &t.date,
+                    stamp: leg.source_stamp.as_deref(),
+                    category: &leg.category,
+                }
+                .purchases(conn, "")?
+                .into_iter()
+                .next()
+                .map(|p| p.id)
+            } else if bank.is_some() {
+                purchase_for(conn, &t, RefundSource::Statement)?
+            } else {
+                purchase_for(conn, &t, RefundSource::Template(refund))?
+            }
+            .ok_or_else(|| Error::Validation(format!("строка {line}: возврат без покупки")))?;
+            crate::refunds::create(
+                conn,
+                &crate::refunds::RefundInput {
+                    of,
+                    date: t.date.clone(),
+                    account_id: Some(t.account_id.clone()),
+                    amount: t.amount,
+                    in_purchase_month: budget.is_some(),
+                    note: t.note.clone(),
+                },
+            )
+            .map_err(|e| Error::Validation(format!("строка {line}: {e}")))?
+        };
         conn.execute(
             "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
             params![id, saved.import_id],
@@ -1276,6 +1377,15 @@ fn save_reviewed_rows(
         for leg in legs_by_line.remove(&line).into_iter().flatten() {
             crate::bank_analytics::save_leg(conn, &id, &leg, &saved.import_id)?;
             saved.analytics_rows += usize::from(leg.in_analytics.is_some());
+        }
+        if possible_refunds.contains(&line) {
+            bank_import::late_refunds::remember(conn, &id)?;
+        }
+    }
+    if bank == Some(bank_import::Bank::Tbank.title()) && (saved.added > 0 || has_purchase_leg) {
+        saved.matched_refunds = bank_import::late_refunds::reconcile(conn, Some(&saved.import_id))?;
+        if saved.suggested > 0 {
+            saved.suggested = import_log::pending_count(conn, &saved.import_id)?;
         }
     }
     if rounding_count > 0 {
@@ -1397,7 +1507,7 @@ fn describe_plan(
         .filter(|(i, p)| !is_refund(*i) && p.convert.is_none())
         .filter_map(|(_, p)| p.input.clone())
         .collect();
-    let reserved = reserved_sources(parsed);
+    let reserved = reserved_sources(parsed, &extra.refunds);
     let unpaired_own: Vec<_> = parsed
         .iter()
         .enumerate()

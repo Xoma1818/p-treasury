@@ -42,7 +42,8 @@ function BankRowNote({ items, view }: { items: Txn[]; view: JournalFilter }) {
         : !leg.inAnalytics ? "выключен учёт в аналитике" : null;
       const purchase = leg.refundPurchaseDate ? "Возврат к покупке от " + formatDate(leg.refundPurchaseDate) : null;
       const excludedPurchase = leg.effectiveIncluded && leg.refundPurchaseIncluded === false ? "Покупка исключена из итогов" : null;
-      const transfer = leg.isTransfer && view.bankWithoutTransfers ? "перевод вне итога" : null;
+      const transfer = leg.isTransfer && view.bankWithoutTransfers ? "перевод вне итога"
+        : leg.excludedByTransferSettings ? "исключён в настройках операций" : null;
       notes.add([leg.isManual ? "Вручную" : "По выписке", account, category, explicit ?? sourceRule, purchase, excludedPurchase, transfer].filter(Boolean).join(" · "));
     }
   }

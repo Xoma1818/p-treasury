@@ -4,7 +4,7 @@ import { operationInclusion } from "./operationInclusion";
 
 const txn = { accountId: "a", toAccountId: null, inclusionOverride: null, toInclusionOverride: null, effectiveIncluded: true };
 const leg: BankLeg = {
-  accountId: "a", signedAmount: -100, category: "Еда", date: "2026-02-08", isTransfer: false,
+  accountId: "a", signedAmount: -100, category: "Еда", date: "2026-02-08", isTransfer: false, excludedByTransferSettings: false,
   inAnalytics: false, inclusionOverride: null, effectiveIncluded: false, isManual: false, refundPurchaseDate: null, refundPurchaseIncluded: null,
 };
 
@@ -13,6 +13,11 @@ describe("Отметка учёта в журнале", () => {
     const operation = { ...txn, bankLegs: [leg] };
     expect(operationInclusion([operation], false)).toEqual({ pressed: true, hasOverride: false, available: true });
     expect(operationInclusion([operation], true)).toEqual({ pressed: false, hasOverride: false, available: true });
+  });
+
+  it("исключение вида перевода из сводки не меняет отметку самой операции", () => {
+    const transfer = { ...txn, bankLegs: [{ ...leg, isTransfer: true, effectiveIncluded: true, excludedByTransferSettings: true }] };
+    expect(operationInclusion([transfer], true)).toEqual({ pressed: true, hasOverride: false, available: true });
   });
 
   it("показывает правило стороны выбранного счёта и смешанный перенос на всех счетах", () => {

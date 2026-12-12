@@ -247,7 +247,7 @@ export function Transactions() {
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
   const includeOwnTransfers = !!f.includeOwnTransfers;
   const allExceptTransfers = !!f.withoutTransfers && !f.types?.length;
-  if (allExceptTransfers) chips.push({ id: "chip-type", label: "Без переводов", clear: () => set({ withoutTransfers: undefined }) });
+  if (allExceptTransfers) chips.push({ id: "chip-type", label: "Строки переводов скрыты", clear: () => set({ withoutTransfers: undefined }) });
   if (f.types?.length) {
     const label = f.types.map((type) => {
       if (f.counted && type === "expense") return "Расход с возвратами";

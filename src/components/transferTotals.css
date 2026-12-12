@@ -10,6 +10,43 @@
   transform: translateX(16px);
 }
 
+.bank-transfer-controls {
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.btn.small.bank-transfer-settings { gap: 5px; padding-inline: 8px; }
+.bank-transfer-settings span { color: var(--accent); font-variant-numeric: tabular-nums; }
+.modal:has(> .bank-transfer-groups) { width: 33rem; }
+.bank-transfer-groups { display: grid; gap: 12px; }
+.bank-transfer-groups section {
+  padding: 16px 10px 8px;
+  background: var(--fill);
+  border-radius: var(--radius);
+}
+.bank-transfer-groups h3 {
+  margin: 0 8px 8px;
+  font-size: 1.05rem;
+  line-height: 1.3;
+}
+.bank-transfer-groups .toggle-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 9px 8px;
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  text-align: left;
+}
+.bank-transfer-groups .switch { display: flex; align-items: center; padding-inline-start: 4px; color: var(--on-accent); }
+.bank-transfer-groups .hint { margin: 0 2px; }
+.bank-transfer-actions { justify-content: flex-end; }
+@media (forced-colors: active) {
+  .bank-transfer-groups .switch { outline: 1px solid ButtonText; }
+  .bank-transfer-groups .switch::after { background: ButtonText; }
+}
+
 .flow-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
