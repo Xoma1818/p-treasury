@@ -619,7 +619,7 @@ pub(crate) fn save_entries(
             WriteDecision::Link(candidate, automatic) => {
                 if unpaired_own.get(i) == Some(&true) && !candidate.transfer {
                     remember_convert(conn, &import_id, &candidate.id, "update", None)?;
-                    transactions::set_unpaired_own_transfer(conn, &candidate.id, true)?;
+                    transactions::set_own_flag(conn, &candidate.id, true)?;
                 }
                 link(conn, candidate, t, source_payee, &import_id, automatic)?;
                 if let Some(review) = &review {
@@ -651,7 +651,7 @@ pub(crate) fn save_entries(
         };
         conn.execute(assign_batch, params![id, import_id])?;
         if unpaired_own.get(i) == Some(&true) {
-            transactions::set_unpaired_own_transfer(conn, &id, true)?;
+            transactions::set_own_flag(conn, &id, true)?;
         }
         // Ключ строки банка: повтор узнаётся и после правки записи (B3).
         conn.execute(

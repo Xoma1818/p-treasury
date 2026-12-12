@@ -188,7 +188,7 @@ pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
         "{} SELECT t.id, b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
                 b.inclusion_override, {INCLUDED}, b.is_manual, COALESCE(purchase.bank_date, p.date),
                 CASE WHEN p.id IS NOT NULL THEN COALESCE(purchase.inclusion_override, purchase.in_analytics, 0) END,
-                {source_payee}, decision.own
+                {source_payee}, CASE WHEN decision.transaction_id IS NOT NULL THEN t.unpaired_own_transfer END
          FROM transactions t JOIN bank_analytics_legs b ON b.transaction_id = {ANCHOR}
          {SOURCE_JOINS}
          LEFT JOIN transactions p ON p.id = t.refund_of
@@ -236,18 +236,28 @@ pub struct BankSums {
     pub manual_rows: usize,
 }
 
-/// Привязка идёт от возврата к исходному списанию независимо от фильтров
-/// журнала. Остаток возвращён в валюте покупки, до пересчёта по её курсу.
-fn purchase_refunds(conn: &Connection) -> Result<HashMap<(String, String), i64>> {
-    let mut query = conn.prepare_cached(&format!(
-        "{} SELECT p.anchor, p.account_id, SUM(b.signed_amount)
+/// Итог и его объяснение используют одни и те же возвраты, даже когда
+/// зачисление за границами периода или на другой счёт.
+fn included_refunds() -> String {
+    format!(
+        "{}, included_refunds AS (
+         SELECT t.id, p.anchor, p.account_id, b.signed_amount
          FROM transactions t JOIN purchases p ON p.id = t.refund_of
          JOIN bank_analytics_legs b ON b.transaction_id = t.id
          JOIN accounts credited ON credited.id = b.account_id
          JOIN accounts debited ON debited.id = p.account_id AND debited.currency_code = credited.currency_code
          WHERE t.refund_of IS NOT NULL AND t.status = 'cleared' AND b.signed_amount > 0 AND {INCLUDED}
-         GROUP BY p.anchor, p.account_id",
+         )",
         refund_purchases()
+    )
+}
+
+/// Сумма возвращена в валюте покупки, до пересчёта по её курсу.
+fn purchase_refunds(conn: &Connection) -> Result<HashMap<(String, String), i64>> {
+    let mut query = conn.prepare_cached(&format!(
+        "{} SELECT anchor, account_id, SUM(signed_amount)
+         FROM included_refunds GROUP BY anchor, account_id",
+        included_refunds()
     ))?;
     let rows = query.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -307,7 +317,7 @@ fn sums_with_trace(
     let mut query = conn.prepare(&format!(
         "SELECT b.account_id, b.bank_date, b.signed_amount, b.category, b.in_analytics, b.source_stamp,
                 a.currency_code, b.transaction_id, {INCLUDED}, b.is_manual, t.refund_of IS NOT NULL,
-                {source_payee}, decision.own
+                {source_payee}, CASE WHEN decision.transaction_id IS NOT NULL THEN t.unpaired_own_transfer END
          FROM bank_analytics_legs b JOIN transactions t ON t.id = b.transaction_id
          JOIN accounts a ON a.id = b.account_id
          {SOURCE_JOINS}
@@ -331,12 +341,16 @@ fn sums_with_trace(
     for row in rows {
         let (leg, currency, id, included, excluded, manual, refund) = row?;
         out.source_rows += usize::from(!manual);
+        // Связанный возврат участвует только через покупку и included_refunds.
+        if refund {
+            continue;
+        }
         let part = trace.as_deref_mut().map(|trace| {
             let part = trace.entry(id.clone()).or_default();
             part.observe(&leg, manual, included, excluded, include_transfers);
             part
         });
-        if !included || excluded || refund {
+        if !included || excluded {
             continue;
         }
         let mut signed_amount = leg.signed_amount;
@@ -586,6 +600,70 @@ mod tests {
             (9, 9, 0, 0)
         );
         assert!(row.reason.contains("Округление"));
+    }
+
+    #[test]
+    fn comparison_explains_excluded_refund_credited_after_the_purchase_month() {
+        use crate::refunds::{self, RefundInput};
+        let mut db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        categories::seed_defaults(c).unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 0)).unwrap();
+        batch(c, "batch");
+        let purchase = add(c, &card, None, "expense", 10_000);
+        c.execute(
+            "UPDATE transactions SET date='2026-01-01' WHERE id=?1",
+            [&purchase],
+        )
+        .unwrap();
+        let refund = refunds::create(
+            c,
+            &RefundInput {
+                of: purchase.clone(),
+                date: "2026-02-01".into(),
+                account_id: None,
+                amount: 3_000,
+                in_purchase_month: true,
+                note: None,
+            },
+        )
+        .unwrap();
+        for (id, date, amount, included) in [
+            (&purchase, "2026-01-01", -10_000, true),
+            (&refund, "2026-02-01", 3_000, false),
+        ] {
+            let mut side = leg(&card, amount, "Покупка", Some(included));
+            side.date = date.into();
+            save_leg(c, id, &side, "batch").unwrap();
+        }
+        let january = || ComparisonInput {
+            counted: true,
+            to: Some("2026-01-31".into()),
+            ..comparison_day("2026-01-01")
+        };
+        let result = compare(db.conn_mut(), january()).unwrap();
+        assert_eq!(
+            (result.regular.expense, result.bank.expense),
+            (7_000, 10_000)
+        );
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0].ids, [purchase, refund.clone()]);
+        assert_eq!(
+            result.rows[0].reason,
+            "Возврат исключён из банковской аналитики"
+        );
+
+        // Личное решение важнее отметки банка и для зачисления вне периода.
+        db.conn().execute(
+            "INSERT INTO operation_inclusion(transaction_id,account_id,included) VALUES (?1,?2,1)",
+            params![refund, card],
+        ).unwrap();
+        let confirmed = compare(db.conn_mut(), january()).unwrap();
+        assert_eq!(
+            (confirmed.regular.expense, confirmed.bank.expense),
+            (7_000, 7_000)
+        );
+        assert!(confirmed.rows.is_empty());
     }
 
     #[test]

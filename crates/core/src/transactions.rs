@@ -236,13 +236,21 @@ pub fn update(conn: &Connection, id: &str, input: &TxnInput) -> Result<()> {
 
 /// Личная отметка для известной стороны своего перевода. Сумма и счёт сохраняются.
 pub fn set_unpaired_own_transfer(conn: &Connection, id: &str, own: bool) -> Result<()> {
-    if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM transfer_decisions WHERE transaction_id=?1)",
-        [id],
-        |r| r.get::<_, bool>(0),
-    )? {
-        return crate::bank_analytics::clarification::revise(conn, id, own);
+    let update = |conn: &Connection| {
+        crate::bank_analytics::clarification::remember_if_ambiguous(conn, id)?;
+        set_own_flag(conn, id, own)
+    };
+    if !conn.is_autocommit() {
+        return update(conn);
     }
+    let tx = conn.unchecked_transaction()?;
+    update(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Автоматический импорт не подтверждает владельца от имени пользователя.
+pub(crate) fn set_own_flag(conn: &Connection, id: &str, own: bool) -> Result<()> {
     existing(conn, id)?;
     let changed = conn.execute(
         "UPDATE transactions SET unpaired_own_transfer = ?2, updated_at = ?3

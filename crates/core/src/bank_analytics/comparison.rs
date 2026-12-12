@@ -157,8 +157,8 @@ fn rows(
     }
     // Измениться могла лишь одна часть или возврат. Для расшифровки нужны
     // также исходная покупка и остальные части, в том числе вне периода.
-    let mut stmt = conn.prepare(
-        "WITH roots AS (
+    let mut stmt = conn.prepare(&format!(
+        "{}, roots AS (
             SELECT COALESCE(t.refund_of, t.id) AS id FROM transactions t
             WHERE t.id IN (SELECT value FROM json_each(?1))
          ), parts AS (
@@ -174,6 +174,7 @@ fn rows(
                 t.id IN (SELECT id FROM analytics_excluded_transactions) AS excluded,
                 t.unpaired_own_transfer OR t.type='transfer' AS own,
                 t.refund AND t.refund_of IS NULL AS orphan,
+                t.id IN (SELECT id FROM included_refunds) AS included_refund,
                 EXISTS(SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id AND b.bank_date<>t.date) AS different_date,
                 EXISTS(SELECT 1 FROM bank_legs b WHERE b.transaction_id=t.id
                     AND b.account_id<>t.account_id AND b.account_id IS NOT t.to_account_id) AS different_account,
@@ -183,7 +184,8 @@ fn rows(
          LEFT JOIN transactions p ON p.id=t.refund_of
          WHERE t.status='cleared'
          ORDER BY t.refund_of IS NOT NULL,t.date,t.id",
-    )?;
+         super::included_refunds()
+    ))?;
     let mut cursor = stmt.query([serde_json::json!(changed).to_string()])?;
     let mut groups = BTreeMap::<String, Group>::new();
     while let Some(record) = cursor.next()? {
@@ -200,10 +202,10 @@ fn rows(
             Reason::Loan
         } else if flag("orphan")? {
             Reason::OrphanRefund
-        } else if flag("refund")? && source.reason == Reason::BankExcluded {
-            Reason::RefundExcluded
-        } else if flag("refund")? {
+        } else if flag("included_refund")? {
             Reason::Refund
+        } else if flag("refund")? && ledger.expense != 0 {
+            Reason::RefundExcluded
         } else if flag("excluded")? {
             Reason::Excluded
         } else if filter.counted && flag("spread")? {

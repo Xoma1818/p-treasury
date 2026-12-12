@@ -1988,6 +1988,7 @@ export interface TotalsComparison {
 }
 
 export interface UnclearTransfer {
+  sourceStamp: string | null;
   id: string; date: string; accountId: string; payee: string; amount: number; currencyCode: string;
   decision: boolean | null; revision: string;
   bankIfOwn: boolean; bankIfPerson: boolean; bankIfUnknown: boolean; regularIfPerson: boolean; bankTransfer: boolean;

@@ -19,6 +19,7 @@ pub struct Scope {
 pub struct Candidate {
     pub id: String,
     pub date: String,
+    pub source_stamp: Option<String>,
     pub account_id: String,
     pub payee: String,
     pub amount: i64,
@@ -61,8 +62,9 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
     let payee = source_payee_sql();
     let mut statement = conn.prepare_cached(&format!(
         "SELECT t.id, t.date, t.account_id, {payee}, b.signed_amount, a.currency_code,
-                decision.own, b.category, {INCLUDED}, t.id NOT IN (SELECT id FROM analytics_excluded_transactions),
-                t.updated_at, b.revision
+                CASE WHEN decision.transaction_id IS NOT NULL THEN t.unpaired_own_transfer END,
+                b.category, {INCLUDED}, t.id NOT IN (SELECT id FROM analytics_excluded_transactions),
+                t.updated_at, b.revision, b.source_stamp
          FROM transactions t JOIN accounts a ON a.id=t.account_id
          JOIN bank_analytics_legs b ON b.transaction_id=t.id AND b.account_id=t.account_id
          {SOURCE_JOINS}
@@ -71,7 +73,7 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
            AND t.status='cleared' AND t.type IN ('income','expense') AND NOT b.is_manual
            AND b.bank_date=t.date AND b.signed_amount=CASE t.type WHEN 'income' THEN t.amount ELSE -t.amount END
            AND t.debt_id IS NULL AND NOT t.refund AND t.split_id IS NULL AND t.spread_months IS NULL
-           AND (NOT t.unpaired_own_transfer OR decision.own=1)
+           AND (NOT t.unpaired_own_transfer OR decision.transaction_id IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of=t.id)
            AND NOT EXISTS (SELECT 1 FROM tbank_roundings x WHERE x.purchase_id=t.id)
          ORDER BY t.date DESC,b.source_stamp DESC,t.id"
@@ -91,6 +93,7 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
         let mut item = Candidate {
             id: row.get(0)?,
             date: row.get(1)?,
+            source_stamp: row.get(12)?,
             account_id: row.get(2)?,
             bank_if_own: applies(true),
             bank_if_unknown: included
@@ -119,27 +122,38 @@ pub fn list(conn: &mut Connection, scope: Scope) -> Result<Vec<Candidate>> {
     Ok(items)
 }
 
-fn save(conn: &Connection, id: &str, expected: Option<&str>, own: Option<bool>) -> Result<()> {
+fn remember(conn: &Connection, item: &Candidate) -> Result<()> {
+    conn.execute(
+        "INSERT INTO transfer_decisions(transaction_id,account_id) VALUES(?1,?2)
+         ON CONFLICT(transaction_id) DO NOTHING",
+        params![item.id, item.account_id],
+    )?;
+    Ok(())
+}
+
+/// Из журнала можно уточнить владельца даже после изменения даты или суммы.
+/// Если ответ уже записан, достаточно поменять признак в самой операции.
+pub(crate) fn remember_if_ambiguous(conn: &Connection, id: &str) -> Result<()> {
+    if let [item] = candidates(conn, &Scope::default(), Some(id))?.as_slice() {
+        remember(conn, item)?;
+    }
+    Ok(())
+}
+
+fn save(conn: &Connection, id: &str, expected: &str, own: Option<bool>) -> Result<()> {
     let mut found = candidates(conn, &Scope::default(), Some(id))?;
     let [item] = found.as_mut_slice() else {
         return invalid("Перевод изменился или больше не требует уточнения. Обновите список.");
     };
-    if expected.is_some_and(|s| s != item.revision) {
+    if expected != item.revision {
         return invalid("Данные перевода изменились. Обновите список и проверьте сумму.");
     }
     if item.decision == own {
         return Ok(());
     }
-    conn.execute(
-        "UPDATE transactions SET unpaired_own_transfer=?2, updated_at=?3 WHERE id=?1",
-        params![id, own.unwrap_or(false), time::now_utc()],
-    )?;
-    if let Some(value) = own {
-        conn.execute(
-            "INSERT INTO transfer_decisions(transaction_id,account_id,own) VALUES(?1,?2,?3)
-             ON CONFLICT(transaction_id) DO UPDATE SET own=excluded.own",
-            params![id, item.account_id, value],
-        )?;
+    crate::transactions::set_own_flag(conn, id, own.unwrap_or(false))?;
+    if own.is_some() {
+        remember(conn, item)?;
     } else {
         conn.execute(
             "DELETE FROM transfer_decisions WHERE transaction_id=?1",
@@ -151,18 +165,7 @@ fn save(conn: &Connection, id: &str, expected: Option<&str>, own: Option<bool>) 
 
 pub fn apply(conn: &mut Connection, id: &str, revision: &str, own: Option<bool>) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    save(&tx, id, Some(revision), own)?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Прежний пункт в меню журнала не должен расходиться с решением в карточке.
-pub(crate) fn revise(conn: &Connection, id: &str, own: bool) -> Result<()> {
-    if !conn.is_autocommit() {
-        return save(conn, id, None, Some(own));
-    }
-    let tx = conn.unchecked_transaction()?;
-    save(&tx, id, None, Some(own))?;
+    save(&tx, id, revision, own)?;
     tx.commit()?;
     Ok(())
 }
@@ -196,6 +199,98 @@ mod tests {
             7
         );
         db
+    }
+
+    #[test]
+    fn journal_and_question_use_same_switch_for_ambiguous_credits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = setup(&dir.path().join("test.csv"));
+        settings::set(db.conn(),"bank_transfer_settings",r#"{"toOwnBank":true,"toMarketplace":true,"toPeople":true,"fromOwnBank":false,"fromPeople":true}"#).unwrap();
+        let items = list(
+            db.conn_mut(),
+            Scope {
+                to: Some("2026-01-01".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bank_income = |db: &Storage| {
+            bank_analytics::sums(db.conn(), &Default::default(), true)
+                .unwrap()
+                .sums
+                .income
+        };
+        let before = bank_income(&db);
+        transactions::set_unpaired_own_transfer(db.conn(), &items[0].id, true).unwrap();
+        assert_eq!(bank_income(&db), before - 10_000);
+        apply(db.conn_mut(), &items[1].id, &items[1].revision, Some(true)).unwrap();
+        assert_eq!(bank_income(&db), before - 20_000);
+        let reviewed = list(db.conn_mut(), Scope::default()).unwrap();
+        assert_eq!(
+            reviewed.iter().filter(|r| r.decision == Some(true)).count(),
+            2
+        );
+    }
+
+    #[test]
+    fn edited_statement_row_can_still_be_counted_from_journal_and_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = setup(&dir.path().join("test.csv"));
+        let item = list(db.conn_mut(), Scope::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        apply(db.conn_mut(), &item.id, &item.revision, Some(true)).unwrap();
+        transactions::move_to(db.conn(), &item.id, "2026-01-05").unwrap();
+        db.conn()
+            .execute(
+                "UPDATE transactions SET amount=amount+200 WHERE id=?1",
+                [&item.id],
+            )
+            .unwrap();
+        let before = transactions::sum_filter(db.conn(), &Default::default())
+            .unwrap()
+            .income;
+        let mut journal = undo::Journal::default();
+        journal
+            .record(db.conn_mut(), "Учесть доход", |c| {
+                transactions::set_unpaired_own_transfer(c, &item.id, false)
+            })
+            .unwrap();
+        let income = || {
+            transactions::sum_filter(db.conn(), &Default::default())
+                .unwrap()
+                .income
+        };
+        assert_eq!(income(), before + item.amount + 200);
+        journal.undo(db.conn()).unwrap();
+        assert_eq!(income(), before);
+        journal.redo(db.conn()).unwrap();
+        assert_eq!(income(), before + item.amount + 200);
+    }
+
+    #[test]
+    fn same_day_transfers_have_distinct_statement_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("time.csv");
+        std::fs::write(&path, concat!(
+            "Имя счёта;Дата операции;Сумма операции;Валюта операции;Категория;Описание;Учёт в аналитике\n",
+            "Карта;01.01.2026 10:00:00;100;RUB;Переводы;Пополнение через банк;Да\n",
+            "Карта;01.01.2026 18:00:00;100;RUB;Переводы;Пополнение через банк;Да\n",
+        )).unwrap();
+        let mut db = Storage::open_in_memory().unwrap();
+        categories::seed_defaults(db.conn()).unwrap();
+        csv_import::import(db.conn_mut(), &path, false, None).unwrap();
+        let items = list(db.conn_mut(), Scope::default()).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0].source_stamp.as_deref(),
+            Some("2026-01-01T18:00:00")
+        );
+        assert_eq!(
+            items[1].source_stamp.as_deref(),
+            Some("2026-01-01T10:00:00")
+        );
     }
 
     #[test]

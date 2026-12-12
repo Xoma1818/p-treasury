@@ -3,7 +3,7 @@ import { ArrowLeftRight, ListFilter } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type ReviewScope, type TxnFilter, type UnclearTransfer } from "../lib/api";
-import { formatDate } from "../lib/dates";
+import { formatDate, formatDateTime } from "../lib/dates";
 import { useAccounts } from "../lib/queries";
 import { currentBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
 import { useAction } from "../lib/useAction";
@@ -87,7 +87,7 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
         {[false, true].map(mode => <button key={String(mode)} type="button" aria-pressed={reviewed === mode}
           className={reviewed === mode ? "tab active" : "tab"} disabled={busy}
           onClick={() => { showReviewed(mode); move(); }}>
-          {mode ? "Уточнены" : "Без ответа"}{"\u00a0·\u00a0"}{mode ? rows.length - unanswered : unanswered}
+          {mode ? "Уточнены · " + (rows.length - unanswered) : "Без ответа · " + unanswered}
         </button>)}
       </div>
       {query.isPending ? <p role="status">Ищем переводы без указания владельца…</p>
@@ -95,9 +95,15 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
         : !item ? <p role="status">{reviewed ? "За этот период вы ещё не уточняли переводы." : "За этот период нет переводов, требующих уточнения."}</p>
         : <>
           <section aria-live="polite">
-            <div className="hint">{formatDate(item.date)} · {account(item.accountId)}</div>
+            <div className="hint">
+              {item.sourceStamp ? formatDateTime(item.sourceStamp.replace(" ", "T")) : formatDate(item.date)}
+              {" · "}{account(item.accountId)} · {items.indexOf(item) + 1} из {items.length}
+            </div>
             <h3>{item.payee}</h3>
-            <BaseMoney amount={item.amount} currencyCode={item.currencyCode} signed />
+            <BaseMoney amount={item.amount} currencyCode={item.currencyCode} wholeUnits={false} signed />
+            {rows.some(r => r.id !== item.id && r.accountId === item.accountId && r.date === item.date &&
+              r.amount === item.amount && r.payee === item.payee && r.sourceStamp === item.sourceStamp) &&
+              <p className="warn">В выписке есть ещё одна такая же строка. Если сомневаетесь, отложите ответ.</p>}
           </section>
           <fieldset disabled={busy}>
             <legend>{item.amount > 0 ? "От кого поступили деньги?" : "Кому вы перевели деньги?"}</legend>

@@ -7,11 +7,11 @@ CREATE TABLE statement_accounts (
     PRIMARY KEY (import_id, account_id)
 );
 
--- Выбор владельца у единственной известной стороны. Исходная выписка неизменна.
+-- Сам ответ хранится в transactions.unpaired_own_transfer. Наличие записи
+-- отличает подтверждённое «Другой человек» от отсутствия ответа.
 CREATE TABLE transfer_decisions (
     transaction_id TEXT PRIMARY KEY NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    own INTEGER NOT NULL CHECK (own IN (0,1))
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE
 );
 
 CREATE TRIGGER invalidate_transfer_decision

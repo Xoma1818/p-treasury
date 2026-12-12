@@ -53,7 +53,7 @@ function useSwap(amount: number, on: boolean): number {
 }
 
 /** Сумма в основной валюте (все отчёты считаются в ней). */
-export function BaseMoney({ currencyCode, ...props }: { amount: number; currencyCode?: string; signed?: boolean; animate?: boolean; className?: string }) {
+export function BaseMoney({ currencyCode, ...props }: { amount: number; currencyCode?: string; signed?: boolean; animate?: boolean; className?: string; wholeUnits?: boolean }) {
   const { data: settings } = useSettings();
   useFine(); // Г12: копейки и «RUB» меняются сразу
   const base = useCurrencies().data?.find((c) => c.code === (currencyCode ?? settings?.base_currency ?? "RUB"));
