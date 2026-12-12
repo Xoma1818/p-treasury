@@ -2509,8 +2509,8 @@ export const api = {
   refundInfo: (of: string, except?: string | null) => invoke<RefundInfo>("refund_info", { of, except: except ?? null }),
   createRefund: (input: RefundInput) => invoke<string>("create_refund", { input }),
   updateRefund: (id: string, input: RefundInput) => invoke<void>("update_refund", { id, input }),
-  balanceChange: (from: string, to: string, accountIds: string[] | null) =>
-    invoke<import("./balanceChange").BalanceChange>("balance_change", { from, to, accountIds }),
+  balanceChange: (from: string, to: string, accountIds: string[] | null, view?: import("./balanceChange").BalanceView) =>
+    invoke<import("./balanceChange").BalanceChange>("balance_change", { from, to, accountIds, view }),
   accountForecast: (trial: import("./accountForecast").TransferTrial | null = null) =>
     invoke<import("./accountForecast").AccountForecast>("account_forecast", { trial }),
   habitGoal: (categoryId?: string) =>

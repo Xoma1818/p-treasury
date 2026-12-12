@@ -420,6 +420,42 @@ mod tests {
     }
 
     #[test]
+    fn snoozed_payment_moved_to_an_earlier_day_stays_in_both_forecasts_once() {
+        use crate::reminders::{self, Key, ReminderInput};
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let card = acc(c, "Карта", "debit", 10_000);
+        let input = ReminderInput {
+            title: "Занятия".into(),
+            start_at: "2026-11-10T09:00".into(),
+            repeat: "once".into(),
+            amount: Some(15_000),
+            account_id: Some(card.clone()),
+            ..Default::default()
+        };
+        let key = Key {
+            source: "reminder".into(),
+            ref_id: reminders::create(c, &input).unwrap(),
+            scheduled_at: input.start_at,
+        };
+        reminders::edit_occurrence(c, &key, None, Some("2026-11-08T09:00")).unwrap();
+        reminders::snooze(c, &key, "2026-11-12T11:00").unwrap();
+        for day in ["2026-11-09", "2026-11-11", "2026-11-12"] {
+            let p = preview_purchase(c, day, None, None).unwrap();
+            assert_eq!(p.before.payments.len(), 1);
+            assert_eq!(p.before_shortfall_date.as_deref(), Some("2026-11-12"));
+            let before = &line(&p.account_forecast, &card).before;
+            let risk = before.shortfall.as_ref().unwrap();
+            assert_eq!((risk.date.as_str(), risk.gap), ("2026-11-12", 5_000));
+            assert_eq!((p.before.free, before.closing), (-5_000, -5_000));
+            assert_eq!(until_income(c, day).unwrap().free, -5_000);
+        }
+        reminders::complete(c, &key, None).unwrap();
+        let after = account_forecast(c, "2026-11-12", None).unwrap();
+        assert_eq!(line(&after, &card).before.closing, 10_000);
+    }
+
+    #[test]
     fn trial_requires_distinct_included_accounts_in_the_declared_currency() {
         let db = Storage::open_in_memory().unwrap();
         let c = db.conn();
@@ -511,6 +547,47 @@ mod tests {
             accounts::balance(c, &card, Some("2026-11-01")).unwrap(),
             100_000
         );
+    }
+
+    #[test]
+    fn future_opening_funds_later_payments_once_but_not_a_transfer_today() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let card = acc(c, "Зарплата", "debit", 100_000);
+        c.execute("UPDATE accounts SET opening_date = '2026-11-02'", [])
+            .unwrap();
+        let other = acc(c, "Другая карта", "debit", 0);
+        cleared(c, "expense", "2026-11-03", &card, 40_000);
+        let changes = c.total_changes();
+        let now = preview_purchase(c, "2026-11-01", None, None).unwrap();
+        let a = line(&now.account_forecast, &card);
+        assert!(!a.open);
+        assert_eq!(now.before.until, "2026-12-01");
+        assert_eq!(now.inflows.len(), 1);
+        assert_eq!(now.inflows[0].kind, "opening");
+        assert_eq!(now.inflows[0].date, "2026-11-02");
+        assert_eq!((a.before.start, a.before.available), (0, 0));
+        assert!(a.before.shortfall.is_none());
+        assert_eq!((a.before.closing, now.before.free), (60_000, 60_000));
+        assert_eq!(now.before_shortfall, 0);
+        assert_eq!(
+            a.before.closing,
+            accounts::historical_balance(c, &card, "2026-11-03").unwrap()
+        );
+        let transfer = trial(&card, &other, 1);
+        assert!(account_forecast(c, "2026-11-01", Some(&transfer)).is_err());
+        let later = preview_purchase(c, "2026-11-02", None, None).unwrap();
+        assert!(later.inflows.is_empty());
+        assert_eq!(later.before.free, 60_000);
+        assert_eq!(line(&later.account_forecast, &card).before.closing, 60_000);
+        assert_eq!(c.total_changes(), changes);
+
+        // День зарплаты уже вне окна прогноза, включая открытие счёта в этот день.
+        planned(c, "income", "2026-11-02", &other, 300_000);
+        let short = account_forecast(c, "2026-11-01", None).unwrap();
+        assert_eq!(short.until, "2026-11-02");
+        assert_eq!((short.free, line(&short, &card).before.closing), (0, 0));
     }
 
     #[test]

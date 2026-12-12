@@ -132,7 +132,7 @@ struct Group {
     reason: Reason,
 }
 
-fn rows(
+pub(super) fn rows(
     conn: &Connection,
     filter: &Filter,
     mut regular: Contributions,
@@ -288,6 +288,7 @@ pub fn compare(conn: &mut Connection, input: ComparisonInput) -> Result<Comparis
         !input.without_transfers,
         Some(&mut source),
         false,
+        None,
     )?
     .sums;
     let rows = rows(&tx, &filter, ledger, source, input.without_transfers)?;

@@ -51,6 +51,7 @@ pub struct Item {
     pub date: String,
     pub title: String,
     /// `reminder`, `debt`, `planned` или `change` (изменение сценария).
+    /// В примерке на Главной также `cleared` и `opening` (начальный остаток).
     pub kind: String,
     pub amount: i64,
 }
@@ -364,6 +365,20 @@ pub(crate) struct ScheduledCredit {
 }
 
 impl ScheduledItem {
+    pub(crate) fn opening(account: &accounts::Account) -> Self {
+        Self {
+            date: account.opening_date.clone(),
+            title: format!("Начальный остаток · {}", account.name),
+            category_id: None,
+            ordinary_income: false,
+            kind: "opening",
+            account_id: Some(account.id.clone()),
+            currency: account.currency_code.clone(),
+            amount: account.opening_balance,
+            credit: None,
+        }
+    }
+
     pub(crate) fn convert(
         &self,
         conn: &Connection,
@@ -441,12 +456,13 @@ pub(crate) fn scheduled_items(
 
     // Ещё не выполненные напоминания. Будущие суммы оцениваем по курсу на сегодня.
     // Отложенное считается в день, до которого отложено: поэтому начинаем с
-    // самого раннего срабатывания, отложенного на сегодня и позже, — перенос
-    // может быть сколь угодно долгим.
+    // самого раннего срабатывания с отсрочкой в пределах прогноза.
+    // После переноса occurrences отбирает его по новой дате платежа.
     let earliest: Option<String> = conn.query_row(
-        "SELECT min(scheduled_at) FROM reminder_occurrences
-         WHERE source = 'reminder' AND status = 'snoozed' AND snoozed_until >= ?1",
-        [today],
+        "SELECT min(coalesce(moved_to, scheduled_at)) FROM reminder_occurrences
+         WHERE source = 'reminder' AND status = 'snoozed'
+           AND snoozed_until >= ?1 AND snoozed_until < ?2 || 'T24:00'",
+        [today, last],
         |r| r.get(0),
     )?;
     let from_day = earliest
@@ -471,7 +487,7 @@ pub(crate) fn scheduled_items(
             _ => continue,
         };
         // Просроченные и не отложенные в прогноз не идут (как в Календаре).
-        if date.as_str() < today {
+        if date.as_str() < today || date.as_str() > last {
             continue;
         }
         let Some(a) = o.amount else { continue };

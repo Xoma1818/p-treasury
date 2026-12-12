@@ -55,6 +55,9 @@
   border-block-end: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+.change-item > .hint { margin-bottom: 10px; }
+.change-details .change-drill { text-align: left; min-width: 0; max-width: 100%; }
+.change-details .change-drill span { flex: 1; }
 .change-item > button {
   width: 100%;
   color: inherit;

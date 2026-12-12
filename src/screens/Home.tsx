@@ -243,8 +243,10 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         </div>
       )}
       {!editing && (bankMode ? bankScope && <BalanceChangeLink from={bankFrom} to={bankTo}
+        view={bankWithoutTransfers ? "bankWithoutTransfers" : "bank"}
         bank={{ accountId: bankAccount, from: bankFrom, to: bankTo }} /> :
-        tileFrom && tileTo && <BalanceChangeLink from={tileFrom} to={tileTo} />)}
+        tileFrom && tileTo && <BalanceChangeLink from={tileFrom} to={tileTo}
+          view={includeOwnTransfers ? "turnover" : undefined} />)}
     </div>
   );
   const freeBalance = <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;

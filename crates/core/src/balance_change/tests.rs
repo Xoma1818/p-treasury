@@ -227,6 +227,55 @@ fn roundings_and_bank_settlement_dates_are_not_extra_spending() {
 }
 
 #[test]
+fn selected_home_mode_explains_bank_transfer_filter_and_turnover() {
+    let db = budget();
+    let c = db.conn();
+    let card = account(c, "Карта", "debit", 100_000);
+    let savings = account(c, "Копилка", "savings", 5_000);
+    let person = movement(c, &card, "2026-11-02", -10_000, None);
+    let own = movement(c, &card, "2026-11-03", 15_000, Some((&savings, 15_000)));
+    let another = movement(c, &savings, "2026-11-03", 3_000, None);
+    batch(c);
+    c.execute(
+        "INSERT INTO bank_leg_versions(transaction_id,account_id,import_id,bank_date,signed_amount,category,in_analytics)
+         VALUES(?1,?2,'batch','2026-11-02',-10000,'Переводы',1),
+               (?3,?4,'batch','2026-11-03',3000,'Пополнение',1)",
+        params![person, card, another, savings],
+    ).unwrap();
+    let view = |mode| {
+        let r = explain_view(
+            c,
+            "2026-11-01",
+            "2026-11-30",
+            Some(std::slice::from_ref(&card)),
+            Some(mode),
+        )
+        .unwrap();
+        assert_eq!((r.net, r.change, r.closing), (-10_000, -25_000, 75_000));
+        let start = r.comparison.unwrap();
+        assert_eq!(start.net + start.to_report, r.net);
+        start
+    };
+    let bank = view(View::Bank);
+    let filtered = view(View::BankWithoutTransfers);
+    assert_eq!(bank.net - filtered.net, -10_000);
+    assert_eq!(filtered.net, 0);
+    assert!(filtered
+        .reasons
+        .iter()
+        .any(|r| r.payment_ids.contains(&person) && r.amount == -10_000));
+    let turnover = view(View::Turnover);
+    assert_eq!(turnover.net, -25_000);
+    assert_eq!(turnover.reasons[0].payment_ids, [own]);
+    let both = explain_view(c, "2026-11-01", "2026-11-30", None, Some(View::Turnover)).unwrap();
+    let start = both.comparison.unwrap();
+    assert_eq!(
+        (start.income, start.expense, start.to_report),
+        (18_000, 25_000, 0)
+    );
+}
+
+#[test]
 fn full_currency_revaluation_and_missing_rates_are_distinct() {
     let db = budget();
     let c = db.conn();

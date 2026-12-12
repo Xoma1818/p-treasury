@@ -125,6 +125,16 @@ fn evaluate(
     let available = plan.accounts.iter().map(|a| a.id.as_str()).collect();
     let mut schedule =
         forecast::scheduled_items(conn, today, &plan.last, ScheduleScope::Purchase(&available))?;
+    // В historical_balance уже есть начальные суммы открытых счетов.
+    // Остальные появятся в обоих прогнозах только в день открытия.
+    for account in &plan.accounts {
+        if account.opening_date.as_str() > today
+            && account.opening_date <= plan.last
+            && account.opening_balance != 0
+        {
+            schedule.push(forecast::ScheduledItem::opening(account));
+        }
+    }
     schedule.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
     let salary = schedule.iter().position(|i| {
         i.ordinary_income

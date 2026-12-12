@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { CategoryMark } from "../components/CategoryMark";
 import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
 import { HabitGoalDialog, HabitGoalPanel } from "../components/HabitGoal";
@@ -12,6 +12,7 @@ import type { HabitCategory, HabitsReport } from "../lib/habits";
 import { amountToInput, parseAmount } from "../lib/money";
 import { useSettings } from "../lib/queries";
 import type { ReportContext, TxnJump } from "../lib/store";
+import { currentBudgetGeneration, watchBudgetGeneration } from "../lib/uiPrefs";
 import "./habitReport.css";
 
 type Options = NonNullable<ReportContext["habits"]>;
@@ -28,21 +29,29 @@ interface Props {
 const checks = (n: number) => `${n} ${plural(n, "чек", "чека", "чеков")}`;
 const dateRange = (a: string, b: string) => a === b ? formatDate(a) : `${formatDate(a)} – ${formatDate(b)}`;
 
-export function HabitReport({ period, kind, options = {}, update, openOperations, showSubscriptions }: Props) {
+export function HabitReport(props: Props) {
+  const generation = useSyncExternalStore(watchBudgetGeneration, currentBudgetGeneration, currentBudgetGeneration);
+  // Восстановление даже в тот же файл закрывает черновики и меняет ключи кэша.
+  return generation === null ? <section className="habit-report" aria-busy="true" />
+    : <BudgetHabits key={generation} {...props} generation={generation} />;
+}
+
+function BudgetHabits({ period, kind, options = {}, update, openOperations, showSubscriptions, generation }: Props & { generation: number }) {
   const now = today();
   const future = period.start > now;
   const fewer = options.fewerVisits ?? 2;
   const [goalCategory, setGoalCategory] = useState<string | null>(null);
   const goal = useQuery({
-    queryKey: ["habits", "goal", now],
+    queryKey: ["habits", generation, "goal", now],
     queryFn: () => api.habitGoal(),
   });
   const query = useQuery({
-    queryKey: ["habits", "report", kind, period.start, period.end, now, fewer, options.smallLimit],
+    queryKey: ["habits", generation, "report", kind, period.start, period.end, now, fewer, options.smallLimit],
     queryFn: () => api.reportHabits(kind, period.start, period.end, fewer, options.smallLimit),
     enabled: !future,
   });
-  const r = query.data;
+  const r = query.isError ? undefined : query.data;
+  const saved = goal.isError ? undefined : goal.data;
   const category = r?.categories.find(c => c.categoryId === options.categoryId) ?? r?.categories[0];
   const compare = r?.hasHistory === true && !r.missingRates.length;
   const savings = r && compare && r.categories.some(c => c.current.count > 0)
@@ -51,11 +60,13 @@ export function HabitReport({ period, kind, options = {}, update, openOperations
   const select = (categoryId: string) => update({ ...options, categoryId });
   return (
     <section className="habit-report" data-testid="report-habits" aria-label="Привычки">
-      {goal.error && <p className="error" role="alert">Не удалось загрузить цель. {String(goal.error)}</p>}
-      {goal.data && <HabitGoalPanel key={goal.data.id} goal={goal.data} openOperations={openOperations} />}
-      {goalCategory && <HabitGoalDialog categoryId={goalCategory} now={now} fewer={fewer} onClose={() => setGoalCategory(null)} />}
+      {goal.error && <p className="error" role="alert">Не удалось загрузить цель. {String(goal.error)}{" "}
+        <button type="button" className="link" disabled={goal.isFetching} onClick={() => void goal.refetch()}>Повторить</button>
+      </p>}
+      {saved && <HabitGoalPanel key={saved.id} generation={generation} goal={saved} openOperations={openOperations} />}
+      {goalCategory && <HabitGoalDialog generation={generation} categoryId={goalCategory} now={now} fewer={fewer} onClose={() => setGoalCategory(null)} />}
       {future ? <p className="muted reports-status">Этот период ещё не начался. Выберите более ранние даты.</p>
-        : <ChartStatus query={query} loading="Считаем чеки и сравниваем периоды…" />}
+        : <ChartStatus query={query.isError ? { ...query, data: undefined } : query} loading="Считаем чеки и сравниваем периоды…" />}
       {r && <MissingChartRates rates={r.missingRates} />}
       {r && !category && <p className="muted reports-status">
         {r.missingRates.length ? "Пока нет расходов с известным курсом." : "В обоих периодах нет расходов."}
@@ -93,7 +104,7 @@ export function HabitReport({ period, kind, options = {}, update, openOperations
                   {category.annualSaving != null && <> Если повторять каждый месяц, за год выйдет около <strong><M amount={category.annualSaving} /></strong>.</>}
                 </p>
               )}
-              {goal.data === null && <button type="button" className="btn small habit-goal-start" data-testid="habit-goal-open"
+              {saved === null && <button type="button" className="btn small habit-goal-start" data-testid="habit-goal-open"
                 onClick={() => setGoalCategory(category.categoryId)}>Поставить цель на 4 недели</button>}
             </div>
           </div>

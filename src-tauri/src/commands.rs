@@ -2804,9 +2804,16 @@ pub fn balance_change(
     from: String,
     to: String,
     account_ids: Option<Vec<String>>,
+    view: Option<budget_core::balance_change::View>,
 ) -> CmdResult<budget_core::balance_change::Explanation> {
     with_db(&state, |db| {
-        budget_core::balance_change::explain(db.conn(), &from, &to, account_ids.as_deref())
+        budget_core::balance_change::explain_view(
+            db.conn(),
+            &from,
+            &to,
+            account_ids.as_deref(),
+            view,
+        )
     })
 }
 

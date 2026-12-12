@@ -4,7 +4,7 @@ import { addDays, formatDate } from "./dates";
 import { AGGREGATE_STALE_MS } from "./queryPolicy";
 import { currentBudgetGeneration } from "./uiPrefs";
 
-type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" };
+type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" | "opening" };
 
 export interface PurchasePreview {
   before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };

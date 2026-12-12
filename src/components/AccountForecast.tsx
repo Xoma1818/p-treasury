@@ -79,7 +79,7 @@ function AccountDetails({ plan, refreshing }: { plan: AccountForecast; refreshin
     <div className="forecast-accounts">
       {plan.accounts.map(a => <section key={a.id} className="forecast-account" data-testid="forecast-account">
         <h3>{a.name}</h3>
-        {!a.open && <p className="hint warn">Счёт ещё не открыт. Начальная сумма пока недоступна.</p>}
+        {!a.open && <p className="hint warn">Начальная сумма появится в день открытия счёта. До этого примерить перевод нельзя.</p>}
         <dl className="forecast-stats">
           <div><dt>Сейчас</dt><dd>{sum(a, a.before.start)}</dd></div>
           {!!a.reserved && <div><dt>Из них в резерве</dt><dd>{sum(a, a.reserved)}</dd></div>}

@@ -2,6 +2,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::error::invalid;
 use crate::money::Rate;
@@ -234,6 +235,75 @@ fn invert_string(rate: &Rate) -> Result<String> {
         .unwrap_or_default())
 }
 
+/// В пределах одного расчёта курс, его направление и точность валют постоянны
+/// для пары на дату. Кэшируем и отсутствие курса, но не округлённые суммы.
+pub(crate) struct PeriodRates {
+    to: String,
+    quotes: HashMap<String, HashMap<String, Option<Conversion>>>,
+}
+
+struct Conversion {
+    rate: Rate,
+    inverse: bool,
+    from_minor: u32,
+    to_minor: u32,
+}
+
+impl Conversion {
+    fn lookup(conn: &Connection, from: &str, to: &str, date: &str) -> Result<Option<Self>> {
+        let (from_minor, to_minor) = (minor_units(conn, from)?, minor_units(conn, to)?);
+        Ok(
+            find_rate(conn, from, to, date)?.map(|(rate, inverse)| Self {
+                rate,
+                inverse,
+                from_minor,
+                to_minor,
+            }),
+        )
+    }
+
+    fn apply(&self, amount: i64) -> Result<i64> {
+        if self.inverse {
+            self.rate
+                .convert_inverse(amount, self.from_minor, self.to_minor)
+        } else {
+            self.rate.convert(amount, self.from_minor, self.to_minor)
+        }
+    }
+}
+
+impl PeriodRates {
+    pub(crate) fn new(to: &str) -> Self {
+        Self {
+            to: to.to_owned(),
+            quotes: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn convert(
+        &mut self,
+        conn: &Connection,
+        amount: i64,
+        from: &str,
+        date: &str,
+    ) -> Result<Option<i64>> {
+        if from == self.to {
+            return Ok(Some(amount));
+        }
+        let dates = self.quotes.entry(from.to_owned()).or_default();
+        if !dates.contains_key(date) {
+            dates.insert(
+                date.to_owned(),
+                Conversion::lookup(conn, from, &self.to, date)?,
+            );
+        }
+        dates[date]
+            .as_ref()
+            .map(|quote| quote.apply(amount))
+            .transpose()
+    }
+}
+
 /// Пересчитать сумму между валютами по курсу на дату. `None`, если курса нет.
 pub fn convert(
     conn: &Connection,
@@ -245,15 +315,8 @@ pub fn convert(
     if from == to {
         return Ok(Some(amount));
     }
-    let (from_minor, to_minor) = (minor_units(conn, from)?, minor_units(conn, to)?);
-    find_rate(conn, from, to, on)?
-        .map(|(rate, inverse)| {
-            if inverse {
-                rate.convert_inverse(amount, from_minor, to_minor)
-            } else {
-                rate.convert(amount, from_minor, to_minor)
-            }
-        })
+    Conversion::lookup(conn, from, to, on)?
+        .map(|q| q.apply(amount))
         .transpose()
 }
 

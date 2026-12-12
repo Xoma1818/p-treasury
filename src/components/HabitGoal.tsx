@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { formatDate } from "../lib/dates";
 import { goalStatus, targetCount, type HabitGoal } from "../lib/habitGoal";
 import type { TxnJump } from "../lib/store";
+import { withBudgetWrite } from "../lib/uiPrefs";
 import { useAction } from "../lib/useAction";
 import { CategoryMark } from "./CategoryMark";
 import { plural } from "./Dashboard";
@@ -37,17 +38,18 @@ function History({ goal }: { goal: HabitGoal }) {
   </>;
 }
 
-export function HabitGoalDialog({ categoryId, now, fewer, onClose }: {
-  categoryId: string; now: string; fewer: number; onClose: () => void;
+export function HabitGoalDialog({ generation, categoryId, now, fewer, onClose }: {
+  generation: number; categoryId: string; now: string; fewer: number; onClose: () => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const query = useQuery({
-    queryKey: ["habits", "goalPreview", now, categoryId],
+    queryKey: ["habits", generation, "goalPreview", now, categoryId],
     queryFn: () => api.habitGoal(categoryId),
     retry: false,
   });
-  const start = useAction(api.startHabitGoal, onClose, { singleSubmit: true });
-  const goal = query.data;
+  const start = useAction((...args: Parameters<typeof api.startHabitGoal>) =>
+    withBudgetWrite(generation, () => api.startHabitGoal(...args)), onClose, { singleSubmit: true });
+  const goal = query.isError ? undefined : query.data;
   const count = goal?.previous.count ?? 0;
   const value = draft ?? String(Math.max(0, count - fewer));
   const target = targetCount(value, count);
@@ -105,11 +107,12 @@ function Outcome({ goal }: { goal: HabitGoal }) {
   </>;
 }
 
-export function HabitGoalPanel({ goal, openOperations }: {
-  goal: HabitGoal; openOperations: (filter: TxnJump, source: string) => void;
+export function HabitGoalPanel({ generation, goal, openOperations }: {
+  generation: number; goal: HabitGoal; openOperations: (filter: TxnJump, source: string) => void;
 }) {
   const [action, setAction] = useState<"cancel" | "stop" | null>(null);
-  const finish = useAction(api.finishHabitGoal, () => setAction(null), { singleSubmit: true });
+  const finish = useAction((...args: Parameters<typeof api.finishHabitGoal>) =>
+    withBudgetWrite(generation, () => api.finishHabitGoal(...args)), () => setAction(null), { singleSubmit: true });
   const active = goal.state === "active";
   const usable = goal.available && goal.through !== null;
   const title = active ? "Отказаться от цели" : "Убрать цель";

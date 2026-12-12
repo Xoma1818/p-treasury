@@ -20,7 +20,17 @@ export interface ChangeGroup {
   parts: { accountId: string; amount: number }[];
 }
 
+export type BalanceView = "bank" | "bankWithoutTransfers" | "turnover";
+
 export interface BalanceChange {
+  comparison: {
+    income: number;
+    expense: number;
+    net: number;
+    toReport: number;
+    missingRates: string[];
+    reasons: { reason: string; amount: number; paymentIds: string[] }[];
+  } | null;
   from: string;
   to: string;
   baseCurrency: string;
@@ -46,6 +56,7 @@ export interface BalanceOrigin {
   reviewMonth?: string;
   reviewNote?: string | null;
   bank?: { accountId: string; from: string; to: string };
+  view?: BalanceView;
   from: string;
   to: string;
   accountIds: string[];

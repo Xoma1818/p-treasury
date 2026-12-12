@@ -64,6 +64,8 @@ struct Plan {
 /// У CSV нет гарантии непрерывности. Проверяем крайние даты и наличие
 /// движения в каждом окне отдельно по каждому затронутому счёту.
 /// Ручные записи не должны продлевать период загруженной выписки.
+/// Приоритет даты для каждой стороны операции — банк, связь с выпиской,
+/// затем дата из журнала (обычный CSV или импорт без данных аналитики).
 fn coverage(
     conn: &Connection,
     accounts: &BTreeSet<String>,
@@ -82,9 +84,18 @@ fn coverage(
             SELECT account_id, bank_date AS dt, 1 AS bank FROM bank_legs
             WHERE bank_date <= ?1 AND account_id IN (SELECT id FROM wanted)
             UNION ALL
-            SELECT account_id, date, 0 FROM transactions
-            WHERE status='cleared' AND type IN ('income','expense') AND date <= ?1
-            AND account_id IN (SELECT id FROM wanted)
+            SELECT l.account_id, l.bank_date, 1 FROM import_links l
+            WHERE l.bank_date <= ?1 AND l.account_id IN (SELECT id FROM wanted)
+            AND NOT EXISTS (SELECT 1 FROM bank_leg_versions b
+                WHERE b.transaction_id=l.transaction_id AND b.account_id=l.account_id)
+            UNION ALL
+            SELECT t.account_id, t.date, t.import_id IS NOT NULL FROM transactions t
+            WHERE t.status='cleared' AND t.type IN ('income','expense') AND t.date <= ?1
+            AND t.account_id IN (SELECT id FROM wanted)
+            AND NOT EXISTS (SELECT 1 FROM bank_leg_versions b
+                WHERE b.transaction_id=t.id AND b.account_id=t.account_id)
+            AND NOT EXISTS (SELECT 1 FROM import_links l
+                WHERE l.transaction_id=t.id AND l.account_id=t.account_id)
         ), sources AS (
             SELECT account_id, max(bank) AS bank FROM activity GROUP BY account_id
         )

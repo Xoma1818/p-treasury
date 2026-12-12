@@ -12,7 +12,7 @@ import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
 import "./balanceChange.css";
 
-type Source = Pick<BalanceOrigin, "from" | "to" | "reviewMonth" | "reviewNote" | "bank">;
+type Source = Pick<BalanceOrigin, "from" | "to" | "reviewMonth" | "reviewNote" | "bank" | "view">;
 
 export function restoredBalance() {
   const { section, balanceOrigin: origin } = useUi.getState();
@@ -54,12 +54,15 @@ function ChangeDialog({ initial, restored, generation, onClose }: {
   const invalid = !!from && !!to && from > to;
   const empty = ids?.length === 0;
   const query = useQuery({
-    queryKey: ["balanceChange", generation, from, to, ids, today()],
-    queryFn: () => api.balanceChange(from, to, ids),
+    queryKey: ["balanceChange", generation, from, to, ids, initial.view, today()],
+    queryFn: () => api.balanceChange(from, to, ids, initial.view),
     enabled: !invalid && !empty,
     retry: false,
   });
   const result = invalid || empty || query.isError ? undefined : query.data;
+  const comparison = result?.comparison;
+  const modeName = initial.view === "turnover" ? "Kazna · со своими переводами" :
+    initial.view === "bankWithoutTransfers" ? "Как в банке · без переводов" : "Как в банке · с переводами";
   const selected = ids ?? result?.accounts.map(a => a.accountId) ?? [];
   const byId = new Map(result?.accounts.map(a => [a.accountId, a]));
   const showTransactions = useUi(s => s.showTransactions);
@@ -112,11 +115,28 @@ function ChangeDialog({ initial, restored, generation, onClose }: {
         {query.isFetching && <p role="status">Сверяем операции и остатки…</p>}
         <ErrorText error={accounts.error || query.error ? String(accounts.error ?? query.error) : null} />
         {result && result.accounts.length > 0 && <>
-          <div className="hint">Учёт Kazna · {formatDate(result.from)} – {formatDate(result.to)} · {result.baseCurrency} · счетов {result.accounts.length}</div>
+          <div className="hint">{formatDate(result.from)} – {formatDate(result.to)} · {result.baseCurrency} · счетов {result.accounts.length}</div>
           {result.to > today() && <p className="hint">Период включает будущие даты. В остаток входят только проведённые операции, включая проведённые будущим числом.</p>}
           {result.missingRates.length > 0 && <p role="status" className="hint warn">Нет курса для {result.missingRates.join(", ")}. Общий итог недоступен. Ниже показаны остатки в валюте каждого счёта.</p>}
+          {comparison && (comparison.missingRates.length > 0 ?
+            <p className="hint warn">Для сравнения с режимом «{modeName}» нужны курсы {comparison.missingRates.join(", ")}.</p> :
+            <div className="change-item" data-testid="change-comparison">
+              <button type="button" aria-expanded={expanded.includes("mode")}
+                onClick={() => setExpanded(values => changeSelection(values, "mode"))}>
+                <span>{modeName}</span>{money(comparison.net, true)}
+              </button>
+              <p className="hint">За этот период по выбранным счетам. Поправка до отчёта Kazna {money(comparison.toReport, true)}</p>
+              {expanded.includes("mode") && <div className="change-details">
+                <div><span>Доходы</span>{money(comparison.income)}</div>
+                <div><span>Расходы</span>{money(comparison.expense)}</div>
+                {comparison.reasons.map(r => <div key={r.reason}>
+                  {drill("mode:" + r.reason, r.paymentIds, r.reason)}{money(r.amount, true)}
+                </div>)}
+                {!comparison.reasons.length && !result.missingRates.length && <p>Оба способа учёта дают одинаковые суммы.</p>}
+              </div>}
+            </div>)}
           <div className="change-totals">
-            <section><span>Доходы минус расходы</span>
+            <section><span>{comparison ? "Отчёт Kazna · " : ""}Доходы минус расходы</span>
               <strong data-testid="change-net">{money(result.net, true)}</strong>
               <div>{drill("income", result.incomeIds, "Доходы") ?? "Доходы"} {money(result.income)}</div>
               <div>{drill("expense", result.expenseIds, "Расходы") ?? "Расходы"} {money(result.expense)}</div>

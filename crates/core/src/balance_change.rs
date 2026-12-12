@@ -8,12 +8,39 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 
 use crate::error::invalid;
-use crate::{accounts, currencies, forecast, time, wealth, Result};
+use crate::{accounts, bank_analytics, currencies, forecast, time, transactions, wealth, Result};
 
 mod reasons;
 use reasons::Reason;
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum View {
+    Bank,
+    BankWithoutTransfers,
+    Turnover,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub income: i64,
+    pub expense: i64,
+    pub net: i64,
+    pub to_report: i64,
+    pub reasons: Vec<Difference>,
+    pub missing_rates: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Difference {
+    pub reason: &'static str,
+    pub amount: i64,
+    pub payment_ids: Vec<String>,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +64,8 @@ pub struct Explanation {
     pub missing_rates: Vec<String>,
     /// Указание на разные даты в выписке. Остатки уже учитывают обе стороны по дате Kazna.
     pub bank_date_ids: Vec<String>,
+    /// Дополнительный переход от выбранного способа подсчёта к отчёту Kazna.
+    pub comparison: Option<Comparison>,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,6 +188,8 @@ struct Dated {
 struct Bridge<'a> {
     conn: &'a Connection,
     base: currencies::Currency,
+    rates: currencies::PeriodRates,
+    report_rows: Option<transactions::Contributions>,
     accounts: Vec<Account>,
     indexes: HashMap<String, usize>,
     opening: i128,
@@ -174,9 +205,12 @@ struct Bridge<'a> {
 
 impl<'a> Bridge<'a> {
     fn new(conn: &'a Connection) -> Result<Self> {
+        let base = currencies::get(conn, &currencies::base_currency(conn)?)?;
         Ok(Self {
             conn,
-            base: currencies::get(conn, &currencies::base_currency(conn)?)?,
+            rates: currencies::PeriodRates::new(&base.code),
+            base,
+            report_rows: None,
             accounts: Vec::new(),
             indexes: HashMap::new(),
             opening: 0,
@@ -195,8 +229,7 @@ impl<'a> Bridge<'a> {
         let code = &self.accounts[index].result.currency_code;
         let base = if value == 0 || code == &self.base.code {
             value
-        } else if let Some(v) = currencies::convert(self.conn, value, code, &self.base.code, date)?
-        {
+        } else if let Some(v) = self.rates.convert(self.conn, value, code, date)? {
             v
         } else {
             self.missing.insert(code.clone());
@@ -300,6 +333,8 @@ impl<'a> Bridge<'a> {
                 SELECT opening_date AS d FROM accounts WHERE id IN selected
                 UNION ALL SELECT date FROM transactions WHERE status='cleared'
                     AND (account_id IN selected OR to_account_id IN selected)
+                UNION ALL SELECT bank_date FROM bank_legs WHERE account_id IN selected
+                UNION ALL SELECT date FROM txn_by_month WHERE status='cleared' AND account_id IN selected
               ) SELECT min(d), max(d) FROM dates",
             [self.selection()],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -364,6 +399,14 @@ impl<'a> Bridge<'a> {
             let income: bool = row.get(4)?;
             let value: i64 = row.get(3)?;
             let v = self.amount(index, if income { value } else { -value }, &date)?;
+            if let Some(trace) = &mut self.report_rows {
+                let part = trace.entry(id.clone()).or_default();
+                if income {
+                    part.income = exact(i128::from(part.income) + v.base)?;
+                } else {
+                    part.expense = exact(i128::from(part.expense) - v.base)?;
+                }
+            }
             self.accounts[index].net += v.native;
             if row.get::<_, bool>(5)? || row.get::<_, bool>(6)? {
                 let entry = self.dated.entry(id.clone()).or_insert(Dated {
@@ -478,7 +521,88 @@ impl<'a> Bridge<'a> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn finish(mut self, from: &str, to: &str) -> Result<Explanation> {
+    fn comparison(&mut self, from: &str, to: &str, view: View) -> Result<Comparison> {
+        let filter = transactions::Filter {
+            date_from: Some(from.to_owned()),
+            date_to: Some(to.to_owned()),
+            counted: true,
+            ..Default::default()
+        };
+        let mut reasons = Vec::new();
+        let sums = if matches!(view, View::Turnover) {
+            let mut out = transactions::Sums {
+                base_currency: self.base.code.clone(),
+                income: exact(self.income)?,
+                expense: exact(self.expense)?,
+                ..Default::default()
+            };
+            let mut trace = transactions::Contributions::new();
+            transactions::add_transfer_sums(
+                self.conn,
+                &filter,
+                Some(self.selection()),
+                &mut out,
+                Some(&mut trace),
+            )?;
+            if !trace.is_empty() {
+                let mut payment_ids: Vec<_> = trace.into_keys().collect();
+                payment_ids.sort_unstable();
+                reasons.push(Difference {
+                    reason: "Убираем оборот между своими счетами",
+                    amount: exact(self.income - self.expense - i128::from(out.total))?,
+                    payment_ids,
+                });
+            }
+            out
+        } else {
+            let (out, rows) = bank_analytics::for_balance(
+                self.conn,
+                &filter,
+                matches!(view, View::Bank),
+                self.selection(),
+                self.report_rows.take().unwrap_or_default(),
+            )?;
+            let mut grouped = BTreeMap::<_, (i128, BTreeSet<String>)>::new();
+            for row in rows {
+                let (amount, ids) = grouped.entry(row.reason).or_default();
+                *amount += i128::from(row.regular_income)
+                    - i128::from(row.regular_expense)
+                    - i128::from(row.bank_income)
+                    + i128::from(row.bank_expense);
+                ids.extend(row.ids);
+            }
+            for (reason, (amount, ids)) in grouped {
+                reasons.push(Difference {
+                    reason,
+                    amount: exact(amount)?,
+                    payment_ids: ids.into_iter().collect(),
+                });
+            }
+            out
+        };
+        let delta = self.income - self.expense - i128::from(sums.total);
+        if self.missing.is_empty()
+            && sums.missing_rates.is_empty()
+            && reasons.iter().map(|r| i128::from(r.amount)).sum::<i128>() != delta
+        {
+            return invalid("Не удалось объяснить разницу с отчётом Kazna.");
+        }
+        Ok(Comparison {
+            income: sums.income,
+            expense: sums.expense,
+            net: sums.total,
+            to_report: exact(delta)?,
+            reasons,
+            missing_rates: sums.missing_rates,
+        })
+    }
+
+    fn finish(
+        mut self,
+        from: &str,
+        to: &str,
+        comparison: Option<Comparison>,
+    ) -> Result<Explanation> {
         let mut fx = 0;
         for (i, account) in self.accounts.iter_mut().enumerate() {
             account.result.net = exact(account.net)?;
@@ -530,6 +654,7 @@ impl<'a> Bridge<'a> {
             accounts: self.accounts.into_iter().map(|a| a.result).collect(),
             missing_rates: self.missing.into_iter().collect(),
             bank_date_ids,
+            comparison,
         })
     }
 }
@@ -542,6 +667,16 @@ pub fn explain(
     to: &str,
     account_ids: Option<&[String]>,
 ) -> Result<Explanation> {
+    explain_view(conn, from, to, account_ids, None)
+}
+
+pub fn explain_view(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    account_ids: Option<&[String]>,
+    view: Option<View>,
+) -> Result<Explanation> {
     if account_ids.is_some_and(|ids| ids.is_empty()) {
         return invalid("Выберите хотя бы один счёт.");
     }
@@ -550,6 +685,9 @@ pub fn explain(
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     let mut bridge = Bridge::new(conn)?;
+    if matches!(view, Some(View::Bank | View::BankWithoutTransfers)) {
+        bridge.report_rows = Some(Default::default());
+    }
     bridge.select(account_ids)?;
     let (from, to) = bridge.period(from, to)?;
     let before = time::parse_date(&from)?
@@ -560,5 +698,8 @@ pub fn explain(
         bridge.report(&from, &to)?;
         bridge.ledger(&from, &to)?;
     }
-    bridge.finish(&from, &to)
+    let comparison = view
+        .map(|view| bridge.comparison(&from, &to, view))
+        .transpose()?;
+    bridge.finish(&from, &to, comparison)
 }

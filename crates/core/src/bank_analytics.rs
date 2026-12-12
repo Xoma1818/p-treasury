@@ -273,7 +273,29 @@ pub fn journal_sums(
     include_transfers: bool,
     daily: bool,
 ) -> Result<BankSums> {
-    sums_with_trace(conn, filter, include_transfers, None, daily)
+    sums_with_trace(conn, filter, include_transfers, None, daily, None)
+}
+
+/// Сопоставляем банковские строки с отчётом по тем же счетам в основной
+/// валюте. Обычный compare также поддерживает отдельный режим оборота.
+pub(crate) fn for_balance(
+    conn: &Connection,
+    filter: &Filter,
+    include_transfers: bool,
+    selected: String,
+    ledger: transactions::Contributions,
+) -> Result<(Sums, Vec<ComparisonRow>)> {
+    let mut trace = comparison::Trace::new();
+    let bank = sums_with_trace(
+        conn,
+        filter,
+        include_transfers,
+        Some(&mut trace),
+        false,
+        Some(selected),
+    )?;
+    let rows = comparison::rows(conn, filter, ledger, trace, true)?;
+    Ok((bank.sums, rows))
 }
 
 fn sums_with_trace(
@@ -282,6 +304,7 @@ fn sums_with_trace(
     include_transfers: bool,
     mut trace: Option<&mut comparison::Trace>,
     daily: bool,
+    selected: Option<String>,
 ) -> Result<BankSums> {
     let filter = Filter {
         counted: false,
@@ -312,6 +335,13 @@ fn sums_with_trace(
         manual_rows: 0,
     };
     let mut scope = String::new();
+    if let Some(selected) = selected {
+        args.push(Value::Text(selected));
+        scope.push_str(&format!(
+            " AND b.account_id IN (SELECT value FROM json_each(?{}))",
+            args.len()
+        ));
+    }
     for (clause, value) in [
         ("b.account_id =", &filter.account_id),
         ("b.bank_date >=", &filter.date_from),
@@ -349,6 +379,7 @@ fn sums_with_trace(
             r.get::<_, bool>(10)?,
         ))
     })?;
+    let mut rates = currencies::PeriodRates::new(&out.sums.base_currency);
     for row in rows {
         let (leg, currency, id, included, excluded, manual, refund) = row?;
         out.source_rows += usize::from(!manual);
@@ -370,13 +401,7 @@ fn sums_with_trace(
                 signed_amount = (signed_amount + returned).min(0);
             }
         }
-        let converted = currencies::convert(
-            conn,
-            signed_amount,
-            &currency,
-            &out.sums.base_currency,
-            &leg.date,
-        )?;
+        let converted = rates.convert(conn, signed_amount, &currency, &leg.date)?;
         out.sums.record_day(&leg.date, false, converted)?;
         let Some(amount) = converted else {
             if !out.sums.missing_rates.contains(&currency) {

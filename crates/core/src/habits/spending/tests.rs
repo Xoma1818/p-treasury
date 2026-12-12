@@ -153,6 +153,62 @@ fn goal_does_not_claim_success_on_an_empty_or_partial_statement() {
 }
 
 #[test]
+fn goal_keeps_statement_coverage_separate_from_manual_activity() {
+    for linked in [false, true] {
+        let (mut db, card) = setup();
+        let c = db.conn();
+        let id = category(c, "Общепит");
+        c.execute(
+            "INSERT INTO import_batches(id,created_at,origin,file_name,bank)
+             VALUES ('source','2026-11-01','manual','sample',?1)",
+            [linked.then_some("Сбер")],
+        )
+        .unwrap();
+        let mark = |c: &Connection, txn: &str, date: &str| {
+            if linked {
+                c.execute(
+                    "INSERT INTO import_links(transaction_id,account_id,import_id,kind,bank_date,bank_amount,auto)
+                     SELECT id,account_id,'source',type,?2,amount,1 FROM transactions WHERE id=?1",
+                    [txn, date],
+                )
+            } else {
+                c.execute("UPDATE transactions SET import_id='source' WHERE id=?1", [txn])
+            }
+            .unwrap();
+        };
+        for day in ["2026-10-04", "2026-10-31"] {
+            let txn = record(c, &card, day, "Обеды", 9_000, "Кафе");
+            mark(c, &txn, day);
+        }
+        goal::start(db.conn_mut(), &id, "2026-11-01", 0, "2026-11-01").unwrap();
+        let c = db.conn();
+        let last = record(
+            c,
+            &card,
+            "2026-11-28",
+            "Заработная плата",
+            20_000,
+            "Выплата",
+        );
+        let outcome = || goal::view(c, None, "2026-11-29").unwrap().unwrap();
+        let pending = outcome();
+        assert!(pending.coverage[0].bank && pending.coverage[0].previous_covered);
+        assert_eq!(pending.coverage[0].last.as_deref(), Some("2026-10-31"));
+        assert_eq!(pending.met, None);
+        if linked {
+            mark(c, &last, "2026-11-27");
+            assert_eq!(outcome().coverage[0].last.as_deref(), Some("2026-11-27"));
+            assert_eq!(outcome().met, None);
+            let other = record(c, &card, "2026-11-28", "Магазины", 1_000, "Магазин");
+            mark(c, &other, "2026-11-28");
+        } else {
+            mark(c, &last, "2026-11-28");
+        }
+        assert_eq!(outcome().met, Some(true));
+    }
+}
+
+#[test]
 fn goal_counts_a_split_once_and_keeps_refunds_separate() {
     let (mut db, card) = setup();
     let c = db.conn();
