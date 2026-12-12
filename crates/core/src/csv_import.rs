@@ -342,6 +342,16 @@ pub(crate) struct Extra {
     pub(crate) needs_fallback_account: bool,
     pub(crate) categories: NewCategories,
     pub(crate) refunds: Refunds,
+    /// Валидные по дате и счёту нулевые строки, не создающие движения денег.
+    pub(crate) zero_movements: HashSet<usize>,
+}
+
+impl Extra {
+    pub(crate) fn all_movements_valid(&self, parsed: &[Parsed]) -> bool {
+        parsed
+            .iter()
+            .all(|p| p.row.error.is_none() || self.zero_movements.contains(&p.row.line))
+    }
 }
 
 /// Категория из файла, которой нет в программе: её создаст загрузка.
@@ -1182,6 +1192,38 @@ pub(crate) fn save_rows(
     )
 }
 
+/// Для парного перевода обе строки указывают свои счета, хотя вторая
+/// помечена как повтор. Получателя без собственной строки здесь нет.
+fn statement_dates(
+    conn: &Connection,
+    parsed: &[Parsed],
+    decisions: &BankImportDecisions,
+) -> Result<Vec<import_log::StatementDate>> {
+    let mut latest = BTreeMap::<&str, &str>::new();
+    for row in parsed.iter().map(|p| &p.row) {
+        if row.error.is_some() || matches!(decisions.get(&row.line), Some(BankImportDecision::Skip))
+        {
+            continue;
+        }
+        if let Some(id) = row.account_id.as_deref() {
+            let date = latest.entry(id).or_default();
+            *date = (*date).max(row.date.as_str());
+        }
+    }
+    let mut dates = Vec::new();
+    // У пропущенной пары второй счёт мог остаться только в плане.
+    let mut exists = conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id=?1)")?;
+    for (id, date) in latest {
+        if exists.query_row([id], |r| r.get::<_, bool>(0))? {
+            dates.push(import_log::StatementDate {
+                account_id: id.into(),
+                date: date.into(),
+            });
+        }
+    }
+    Ok(dates)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn save_reviewed_rows(
     conn: &Connection,
@@ -1193,6 +1235,11 @@ fn save_reviewed_rows(
     skipped: usize,
     decisions: &BankImportDecisions,
 ) -> Result<import_log::Saved> {
+    let statement_accounts = if bank.is_some() {
+        statement_dates(conn, &parsed, decisions)?
+    } else {
+        Vec::new()
+    };
     let reserved = reserved_sources(&parsed, refunds);
     let mut plain = (Vec::new(), Vec::new());
     let mut lines = Vec::new();
@@ -1395,6 +1442,7 @@ fn save_reviewed_rows(
         )?;
         saved.added += rounding_count;
     }
+    saved.statement_accounts = statement_accounts;
     Ok(saved)
 }
 
@@ -1820,7 +1868,10 @@ fn apply_parsed(
         })
         && decisions.is_empty()
     {
-        return Ok(import_log::Saved::default());
+        return Ok(import_log::Saved {
+            statement_accounts: statement_dates(conn, &parsed, decisions)?,
+            ..Default::default()
+        });
     }
     let saves_operation = |row: &Parsed| {
         !matches!(
@@ -1858,6 +1909,10 @@ fn apply_parsed(
         bank_import::remember(conn, *bank, ops, &parsed, account_id)?;
     }
     let skipped = parsed.iter().filter(|p| p.row.duplicate).count();
+    let complete = extra.all_movements_valid(&parsed)
+        && !decisions
+            .values()
+            .any(|d| matches!(d, BankImportDecision::Skip));
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -1876,6 +1931,7 @@ fn apply_parsed(
         bank_import::remember_self(conn, *bank, Some(id).filter(|id| !id.is_empty()))?;
     }
     saved.restored_accounts = restored;
+    crate::reconciliation::record_import(conn, &saved, &extra.planned_accounts, complete)?;
     Ok(saved)
 }
 

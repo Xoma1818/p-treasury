@@ -59,6 +59,8 @@ impl Origin {
 #[serde(rename_all = "camelCase")]
 pub struct Saved {
     pub import_id: String,
+    /// Только счета исходных строк, без вычисленного назначения перевода.
+    pub statement_accounts: Vec<StatementDate>,
     pub restored_accounts: usize,
     pub added: usize,
     /// Строки, сами связанные с уже записанными операциями.
@@ -73,6 +75,14 @@ pub struct Saved {
     pub analytics_rows: usize,
     #[serde(skip)]
     pub(crate) statement_ids: Vec<(usize, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementDate {
+    pub account_id: String,
+    /// Последняя видимая операция счёта. День сверки можно изменить.
+    pub date: String,
 }
 
 /// Запись, с которой можно связать строку выписки: одна операция или
@@ -609,7 +619,7 @@ pub(crate) fn save_entries(
             WriteDecision::Link(candidate, automatic) => {
                 if unpaired_own.get(i) == Some(&true) && !candidate.transfer {
                     remember_convert(conn, &import_id, &candidate.id, "update", None)?;
-                    transactions::set_unpaired_own_transfer(conn, &candidate.id, true)?;
+                    transactions::set_own_flag(conn, &candidate.id, true)?;
                 }
                 link(conn, candidate, t, source_payee, &import_id, automatic)?;
                 if let Some(review) = &review {
@@ -641,7 +651,7 @@ pub(crate) fn save_entries(
         };
         conn.execute(assign_batch, params![id, import_id])?;
         if unpaired_own.get(i) == Some(&true) {
-            transactions::set_unpaired_own_transfer(conn, &id, true)?;
+            transactions::set_own_flag(conn, &id, true)?;
         }
         // Ключ строки банка: повтор узнаётся и после правки записи (B3).
         conn.execute(

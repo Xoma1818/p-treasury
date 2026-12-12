@@ -17,6 +17,7 @@ import { TemplatesCard } from "../components/Templates";
 import { OccurrenceItem } from "../components/Reminders";
 import { TxnTable } from "../components/TxnTable";
 import { BankSwitch, TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
+import { StatementReview } from "../components/StatementReview";
 import { api } from "../lib/api";
 import { addDays, formatDate, monthTitle, today } from "../lib/dates";
 import { useAccounts, useBudget, useMonthOf, useSettings } from "../lib/queries";
@@ -322,6 +323,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
       {bankMode && bankScope && <TransferTotals filter={bankScope} bankWithoutTransfers={bankWithoutTransfers} screen="home" />}
       {!bankMode && includeOwnTransfers && periodOperations && <TransferTotals filter={periodOperations} includeOwnTransfers screen="home" />}
+      {bankMode && bankScope && <StatementReview filter={bankScope} withoutTransfers={bankWithoutTransfers} screen="home" />}
+      {!bankMode && periodOperations && <StatementReview filter={periodOperations} withoutTransfers={!includeOwnTransfers} screen="home" />}
       {(bankMode || (includeOwnTransfers && !visible("tiles"))) && openFlows}
     </div>
   );

@@ -1853,6 +1853,20 @@ pub(crate) fn parse_with_transfers(
             let amount =
                 amount_of(op, account.minor).map_err(|_| format!("сумма «{}»", op.amount))?;
             if amount == 0 {
+                // Нулевую строку по-прежнему показываем в проверке. Для сверки
+                // она безопасна, только если нет ни округления, ни списания.
+                let zero = |raw: &str| {
+                    matches!(
+                        money::parse_amount(&raw.replace('−', "-"), account.minor),
+                        Ok(0)
+                    )
+                };
+                if bank == Bank::Tbank
+                    && op.rounding.as_deref().is_none_or(zero)
+                    && op.rounded_total.as_deref().is_none_or(zero)
+                {
+                    extra.zero_movements.insert(op.line);
+                }
                 return Err("сумма равна нулю".into());
             }
             let input = |kind: &str, cat: &Cat| TxnInput {

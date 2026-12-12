@@ -236,6 +236,21 @@ pub fn update(conn: &Connection, id: &str, input: &TxnInput) -> Result<()> {
 
 /// Личная отметка для известной стороны своего перевода. Сумма и счёт сохраняются.
 pub fn set_unpaired_own_transfer(conn: &Connection, id: &str, own: bool) -> Result<()> {
+    let update = |conn: &Connection| {
+        crate::bank_analytics::clarification::remember_if_ambiguous(conn, id)?;
+        set_own_flag(conn, id, own)
+    };
+    if !conn.is_autocommit() {
+        return update(conn);
+    }
+    let tx = conn.unchecked_transaction()?;
+    update(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Автоматический импорт не подтверждает владельца от имени пользователя.
+pub(crate) fn set_own_flag(conn: &Connection, id: &str, own: bool) -> Result<()> {
     existing(conn, id)?;
     let changed = conn.execute(
         "UPDATE transactions SET unpaired_own_transfer = ?2, updated_at = ?3
@@ -1080,33 +1095,78 @@ pub struct Sums {
     pub missing_rates: Vec<String>,
 }
 
-type SumRow = (String, String, i64, String);
+/// Для сравнения режимов сохраняем вклад исходной операции уже после пересчёта
+/// валюты. Одной операции могут принадлежать несколько долей или две стороны.
+#[derive(Default)]
+pub(crate) struct Contribution {
+    pub income: i64,
+    pub expense: i64,
+    pub missing_rate: bool,
+}
+
+pub(crate) type Contributions = std::collections::HashMap<String, Contribution>;
+
+type SumRow = (String, String, i64, String, Option<String>);
 
 fn add_rows(
     conn: &Connection,
     out: &mut Sums,
     rows: impl IntoIterator<Item = rusqlite::Result<SumRow>>,
+    mut contributions: Option<&mut Contributions>,
 ) -> Result<i64> {
     let mut count = 0;
     for row in rows {
-        let (kind, date, amount, cur) = row?;
+        let (kind, date, amount, cur, id) = row?;
         count += 1;
         if !matches!(kind.as_str(), "expense" | "income") {
             continue;
         }
+        let part = contributions
+            .as_deref_mut()
+            .zip(id)
+            .map(|(m, id)| m.entry(id).or_default());
         match crate::currencies::convert(conn, amount, &cur, &out.base_currency, &date)? {
-            Some(v) if kind == "expense" => out.expense += v,
-            Some(v) => out.income += v,
-            None if !out.missing_rates.contains(&cur) => out.missing_rates.push(cur),
-            None => {}
+            Some(v) => {
+                let expense = kind == "expense";
+                let total = if expense {
+                    &mut out.expense
+                } else {
+                    &mut out.income
+                };
+                *total = total.checked_add(v).ok_or_else(sum_overflow)?;
+                if let Some(part) = part {
+                    let value = if expense {
+                        &mut part.expense
+                    } else {
+                        &mut part.income
+                    };
+                    *value = value.checked_add(v).ok_or_else(sum_overflow)?;
+                }
+            }
+            None => {
+                if !out.missing_rates.contains(&cur) {
+                    out.missing_rates.push(cur);
+                }
+                if let Some(part) = part {
+                    part.missing_rate = true;
+                }
+            }
         }
     }
-    out.total = out.income - out.expense;
+    out.total = out
+        .income
+        .checked_sub(out.expense)
+        .ok_or_else(sum_overflow)?;
     Ok(count)
 }
 
-fn sum_row(r: &rusqlite::Row) -> rusqlite::Result<SumRow> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+fn sum_overflow() -> Error {
+    Error::Validation("Итог операций превышает допустимую сумму".into())
+}
+
+fn sum_row(r: &rusqlite::Row, trace: bool) -> rusqlite::Result<SumRow> {
+    let id = if trace { r.get(4)? } else { None };
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, id))
 }
 
 /// Сумма выделенных операций (Г1). Неизвестные id пропускаются.
@@ -1125,12 +1185,26 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          WHERE t.id IN (SELECT value FROM json_each(?1))",
     )?;
-    out.count = add_rows(conn, &mut out, stmt.query_map([selection], sum_row)?)?;
+    out.count = add_rows(
+        conn,
+        &mut out,
+        stmt.query_map([selection], |r| sum_row(r, false))?,
+        None,
+    )?;
     Ok(out)
 }
 
 /// Сумма всех операций, найденных фильтром (без учёта страниц).
 pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
+    filtered_sums(conn, f, None)
+}
+
+fn filtered_sums(
+    conn: &Connection,
+    f: &Filter,
+    contributions: Option<&mut Contributions>,
+) -> Result<Sums> {
+    let trace = contributions.is_some();
     let mut out = Sums {
         base_currency: period_currency(conn, f)?,
         ..Default::default()
@@ -1157,32 +1231,32 @@ pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
                  JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
                  LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}
              )
-             SELECT p.type, p.date, p.amount, a.currency_code, 0
+             SELECT p.type, p.date, p.amount, a.currency_code, p.id, 0
              FROM txn_by_month p JOIN accounts a ON a.id = p.account_id
              WHERE p.id IN (SELECT id FROM matched)
                AND (?{from} IS NULL OR p.date >= ?{from})
                AND (?{to} IS NULL OR p.date <= ?{to})
-             UNION ALL SELECT 'excluded', '', 0, '', count(*) FROM matched"
+             UNION ALL SELECT 'excluded', '', 0, '', NULL, count(*) FROM matched"
         ))?;
         let mut count = 0;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-            count = r.get(4)?;
-            sum_row(r)
+            count = r.get(5)?;
+            sum_row(r, trace)
         })?;
-        add_rows(conn, &mut out, rows)?;
+        add_rows(conn, &mut out, rows, contributions)?;
         out.count = count;
         return Ok(out);
     }
     let mut stmt = conn.prepare(&format!(
         "SELECT CASE WHEN t.unpaired_own_transfer = 1 OR t.id IN (SELECT id FROM analytics_excluded_transactions) THEN 'excluded'
                      WHEN t.refund = 1 THEN 'expense' ELSE t.type END, t.date,
-                    CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code
+                    CASE WHEN t.refund = 1 THEN -t.amount ELSE t.amount END, a.currency_code, t.id
              FROM transactions t
          JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
          LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}"
     ))?;
-    let rows = stmt.query_map(params_from_iter(args.iter()), sum_row)?;
-    out.count = add_rows(conn, &mut out, rows)?;
+    let rows = stmt.query_map(params_from_iter(args.iter()), |r| sum_row(r, trace))?;
+    out.count = add_rows(conn, &mut out, rows, contributions)?;
     Ok(out)
 }
 
@@ -1193,7 +1267,17 @@ pub fn sum_filter_with_transfers(
     f: &Filter,
     include_own_transfers: bool,
 ) -> Result<Sums> {
-    let mut out = sum_filter(conn, f)?;
+    sum_with_contributions(conn, f, include_own_transfers, None)
+}
+
+pub(crate) fn sum_with_contributions(
+    conn: &Connection,
+    f: &Filter,
+    include_own_transfers: bool,
+    mut contributions: Option<&mut Contributions>,
+) -> Result<Sums> {
+    let trace = contributions.is_some();
+    let mut out = filtered_sums(conn, f, contributions.as_deref_mut())?;
     if !include_own_transfers || (!f.types.is_empty() && !f.types.iter().any(|t| t == "transfer")) {
         return Ok(out);
     }
@@ -1212,11 +1296,11 @@ pub fn sum_filter_with_transfers(
                     (t.unpaired_own_transfer = 1 AND t.id NOT IN (SELECT id FROM analytics_excluded_transactions)))
                AND t.debt_id IS NULL AND a.type <> 'debt' AND {where_sql}
          )
-         SELECT CASE WHEN type='income' THEN 'income' ELSE 'expense' END, date, amount, src_currency FROM moves
+         SELECT CASE WHEN type='income' THEN 'income' ELSE 'expense' END, date, amount, src_currency, id FROM moves
          WHERE (?{scope} IS NULL OR account_id = ?{scope})
            AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.account_id AND o.included=0)
          UNION ALL
-         SELECT 'income', date, to_amount, dest_currency FROM moves
+         SELECT 'income', date, to_amount, dest_currency, id FROM moves
          WHERE type='transfer' AND (?{scope} IS NULL OR to_account_id = ?{scope})
            AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.to_account_id AND o.included=0)"
     ))?;
@@ -1224,7 +1308,8 @@ pub fn sum_filter_with_transfers(
     add_rows(
         conn,
         &mut out,
-        stmt.query_map(params_from_iter(args.iter()), sum_row)?,
+        stmt.query_map(params_from_iter(args.iter()), |r| sum_row(r, trace))?,
+        contributions,
     )?;
     Ok(out)
 }

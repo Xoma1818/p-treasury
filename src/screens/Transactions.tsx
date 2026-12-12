@@ -4,6 +4,7 @@ import { SlidersHorizontal, X } from "lucide-react";
 import { Hint } from "../components/Hint";
 import { SelectionBar } from "../components/SelectionBar";
 import { BankSwitch, TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
+import { StatementReview } from "../components/StatementReview";
 import { isTyping } from "../lib/hotkeys";
 import { journalTransactionFilter, readJournalFilter, saveJournalFilter, type JournalFilter } from "../lib/journalFilters";
 import { rowIds } from "../lib/receipt";
@@ -479,6 +480,8 @@ export function Transactions() {
           )}
         </header>
         {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} bankWithoutTransfers={f.bankWithoutTransfers} screen="txn" />}
+        {scopeReady && page.isSuccess && !finding && <StatementReview filter={activeFilter}
+          withoutTransfers={f.bankMode ? !!f.bankWithoutTransfers : !includeOwnTransfers} screen="txn" />}
         {f.counted && (!activeFilter.types || activeFilter.types.includes("expense")) && (
           <p className="hint">
             Возвраты подобраны по дате учёта, распределённые расходы — по датам их частей.{" "}

@@ -1816,6 +1816,7 @@ export interface ScanResult {
 
 /** Итог импорта (вручную или из папки). */
 export interface ImportSaved {
+  statementAccounts?: { accountId: string; date: string }[];
   analyticsRows?: number;
   restoredAccounts?: number;
   importId: string;
@@ -1950,6 +1951,47 @@ export interface Sums {
   /** Доходы − расходы. */
   total: number;
   missingRates: string[];
+}
+
+export interface StatementInput {
+  importId: string | null;
+  rows: {
+    accountId: string; date: string; actualBalance: number | null;
+    revision?: string | null; fullHistory?: boolean; action?: "confirm" | "setOpening";
+  }[];
+}
+
+export interface StatementRow {
+  accountId: string; date: string; actualBalance: number | null;
+  balance: number; openingBalance: number; openingDate: string; difference: number | null;
+  revision: string; suggestedOpening: number | null; reason: string | null;
+  credited: number; debited: number; transfersIn: number; transfersOut: number;
+  refunds: number; roundings: number; adjustments: number; afterDate: number;
+}
+
+export interface ReviewScope {
+  from?: string | null; to?: string | null; accountId?: string | null;
+}
+
+export interface ComparisonInput extends ReviewScope {
+  withoutTransfers: boolean;
+  counted: boolean;
+}
+
+export interface ComparisonRow {
+  ids: string[]; date: string; payee: string | null; reason: string;
+  regularIncome: number; regularExpense: number; bankIncome: number; bankExpense: number;
+}
+
+export interface TotalsComparison {
+  regular: Sums; bank: Sums; rows: ComparisonRow[];
+}
+
+export interface UnclearTransfer {
+  sourceStamp: string | null;
+  id: string; date: string; accountId: string; payee: string; amount: number; currencyCode: string;
+  decision: boolean | null; revision: string;
+  bankIfOwn: boolean; bankIfPerson: boolean; bankIfUnknown: boolean; regularIfPerson: boolean; bankTransfer: boolean;
 }
 
 export interface BankSums extends Sums {
@@ -2154,6 +2196,12 @@ export const api = {
   reorderAccountGroups: (ids: string[]) => invoke<void>("reorder_account_groups", { ids }),
   adjustBalance: (id: string, actualBalance: number, date: string, note: string | null) =>
     invoke<string | null>("adjust_balance", { id, actualBalance, date, note }),
+  statementPreview: (input: StatementInput) => invoke<StatementRow[]>("statement_preview", { input }),
+  completeStatement: (input: StatementInput) => invoke<void>("complete_statement", { input }),
+  compareTotals: (input: ComparisonInput) => invoke<TotalsComparison>("compare_totals", { input }),
+  unclearTransfers: (scope: ReviewScope) => invoke<UnclearTransfer[]>("unclear_transfers", { scope }),
+  clarifyTransfer: (id: string, revision: string, own: boolean | null) =>
+    invoke<void>("clarify_transfer", { id, revision, own }),
   reconciliationPreview: (id: string, date: string) =>
     invoke<{ date: string; balance: number; revision: string; openingDate: string }>("reconciliation_preview", { id, date }),
   listReconciliations: () => invoke<{ accountId: string; date: string; balance: number; stale: boolean }[]>("list_reconciliations"),

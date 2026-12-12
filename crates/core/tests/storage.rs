@@ -1204,5 +1204,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(39), "tbank_roundings");
     assert_eq!(at(40), "bank_transfer_settings");
     assert_eq!(at(41), "statement_repairs");
-    assert_eq!(LATEST_VERSION, 41);
+    assert_eq!(at(42), "statement_review");
+    assert_eq!(LATEST_VERSION, 42);
 }

@@ -8,6 +8,13 @@ use sha2::{Digest, Sha256};
 use crate::error::invalid;
 use crate::{accounts, time, Error, Result};
 
+mod statement;
+pub(crate) use statement::record_import;
+pub use statement::{
+    complete_statement, statement_preview, StatementAction, StatementInput, StatementItem,
+    StatementRow,
+};
+
 const STALE_PREVIEW: &str =
     "Данные счёта изменились после проверки. Проверьте остаток и подтвердите ещё раз.";
 
@@ -34,11 +41,12 @@ struct Opening {
     balance: i64,
     currency: String,
     archived: bool,
+    kind: String,
 }
 
 fn opening(conn: &Connection, id: &str) -> Result<Opening> {
     conn.query_row(
-        "SELECT opening_date, opening_balance, currency_code, archived_at IS NOT NULL
+        "SELECT opening_date, opening_balance, currency_code, archived_at IS NOT NULL, type
          FROM accounts WHERE id = ?1",
         [id],
         |r| {
@@ -47,6 +55,7 @@ fn opening(conn: &Connection, id: &str) -> Result<Opening> {
                 balance: r.get(1)?,
                 currency: r.get(2)?,
                 archived: r.get(3)?,
+                kind: r.get(4)?,
             })
         },
     )
@@ -164,18 +173,28 @@ pub fn complete(
 ) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = checked_quote(&tx, id, date, expected)?;
+    checkpoint(&tx, id, statement_balance, &current)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn checkpoint(
+    conn: &Connection,
+    id: &str,
+    statement_balance: i64,
+    current: &Preview,
+) -> Result<()> {
     if current.balance != statement_balance {
         return invalid("остатки не совпадают. Разберите разницу перед завершением сверки.");
     }
-    tx.execute(
+    conn.execute(
         "INSERT INTO account_reconciliations (account_id, statement_date, balance, revision)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (account_id, statement_date) DO UPDATE
          SET balance = excluded.balance, revision = excluded.revision
          WHERE revision <> excluded.revision OR balance <> excluded.balance",
-        params![id, date, statement_balance, current.revision],
+        params![id, current.date, statement_balance, current.revision],
     )?;
-    tx.commit()?;
     Ok(())
 }
 

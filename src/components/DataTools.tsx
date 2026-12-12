@@ -19,6 +19,7 @@ import { ImportSaveGuard } from "../lib/importSaveGuard";
 import { HIDDEN_AMOUNT } from "../lib/money";
 import { plural } from "../lib/receipt";
 import { StatementRowReview } from "./StatementRowReview";
+import { StatementReconciliation, statementDates } from "./StatementReconciliation";
 import "./importOverview.css";
 
 type Kind = "month" | "quarter" | "year" | "custom";
@@ -222,10 +223,12 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     !!loaded.analyticsRows && `строк с банковской аналитикой: ${loaded.analyticsRows}`,
   ].filter(Boolean).join(", ");
   const [loadedAccount, setLoadedAccount] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const [next, setNext] = useState<"history" | "matches" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
-  const accounts = (useAccounts().data ?? []).filter((a) => !a.archived);
+  const accountQuery = useAccounts();
+  const accounts = (accountQuery.data ?? []).filter((a) => !a.archived);
   const plannedAccounts = preview?.plannedAccounts ?? [];
   const proposedRestore = preview?.accountsToRestore ?? [];
   const restoreAccounts = proposedRestore.filter(a =>
@@ -236,7 +239,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     : saveLabel;
   const choices = [...accounts, ...[...plannedAccounts, ...proposedRestore].map(a => ({ ...a, currencySymbol: a.currencyCode, archived: false }))];
   const roundingCurrencies = [...new Set(preview?.rows.flatMap(row => row.roundingCurrency ? [row.roundingCurrency] : []))];
-  const statementAccounts = new Set(preview?.rows.filter(row => !row.error).map(row => row.accountId));
+  const statementAccounts = useMemo(() => statementDates(preview?.rows ?? []), [preview]);
   const showFallback = preview?.bank !== "Т-Банк" || preview?.needsFallbackAccount !== false;
   const needsAccount = bank && showFallback && (rowsByFilter.error.some(row =>
     row.error === "выберите счёт для этой выписки") || preview?.accountIssues?.some(i => i.reason === "ambiguous"));
@@ -247,7 +250,12 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   // загрузки выключены, а ответ на устаревший запрос не показывается.
   const [pending, setPending] = useState(false);
   const allAccountedFor = !pending && !mapperOpen && !!preview?.rows.length
-    && rowsByFilter.duplicate.length > 0 && rowsByFilter.duplicate.length + preview.errors === preview.rows.length && actionable === 0;
+    && previousRows + paired > 0 && previousRows + paired + preview.errors === preview.rows.length && actionable === 0;
+  const statement = loaded?.statementAccounts ?? (allAccountedFor && bank ? statementAccounts : []);
+  const statementSources = statement.flatMap(({ accountId, date }) => {
+    const account = accounts.find(a => a.id === accountId);
+    return account ? [{ account, date }] : [];
+  });
   const request = useRef(0);
   const reading = useRef(false);
   const [localSaveGuard] = useState(() => new ImportSaveGuard());
@@ -419,7 +427,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         restoreArchived,
       );
       setLoaded({ ...saved, skippedErrors: skipErrors ? preview.errors : 0, duplicates: previousRows, paired });
-      setLoadedAccount(preview.bank && statementAccounts.size === 1 ? [...statementAccounts][0] ?? null : activeMapping ? accountId : null);
+      setLoadedAccount(preview.bank && statementAccounts.length === 1 ? statementAccounts[0].accountId : activeMapping ? accountId : null);
       setPreview(null);
       await qc.invalidateQueries();
     } catch (e) {
@@ -463,6 +471,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   if (next === "history") return <ImportHistoryDialog onClose={dismiss} saveGuard={saveGuard} />;
   if (next === "matches") return <MatchesDialog onClose={onClose} />;
   return (
+    <>
     <Modal title="Импорт выписки или CSV" onClose={dismiss} dismissDisabled={saving} wide>
       <section className="import-overview-source" aria-labelledby="import-source-title">
         <div className="import-overview-intro">
@@ -723,7 +732,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         {loaded && loaded.suggested > 0 && (
           <button className="link" data-testid="open-matches" disabled={saving} onClick={() => setNext("matches")}>Разобрать</button>
         )}
-        {loaded && loadedAccount && accounts.some((account) => account.id === loadedAccount && account.type !== "investment") && (
+        {loaded && !statement.length && loadedAccount && accounts.some((account) => account.id === loadedAccount && account.type !== "investment") && (
           <div><button type="button" className="link" data-testid="import-reconcile" disabled={saving} onClick={() => {
             onClose();
             useUi.getState().openReconciliation(loadedAccount);
@@ -731,7 +740,13 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         )}
       </div>
       <ErrorText error={error} />
+      {statementSources.length < statement.length && !saving && !accountQuery.isFetching &&
+        <p role="alert" className="warn">Не все счета выписки доступны для сверки.{" "}
+          <button type="button" className="link" onClick={() => void accountQuery.refetch()}>Обновить счета</button>
+        </p>}
       <div className="actions import-overview-actions">
+        {statementSources.length > 0 && <button type="button" className="btn" data-testid="import-reconcile"
+          disabled={pending || saving || statementSources.length !== statement.length} onClick={() => setReconciling(true)}>Сверить счета</button>}
         <span className="spacer" />
         <button className={allAccountedFor ? "btn primary" : "btn"} disabled={saving} onClick={dismiss}>
           Закрыть
@@ -759,6 +774,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         )}
       </div>
     </Modal>
+    {reconciling && <StatementReconciliation sources={statementSources} importId={loaded?.importId || null}
+      fromStatement skippedErrors={loaded?.skippedErrors ?? preview?.errors} saveGuard={saveGuard} onClose={() => setReconciling(false)} />}
+    </>
   );
 }
 
