@@ -26,6 +26,7 @@ export function validStatementChoice(choice: BankImportDecision | undefined, mat
 }
 
 function decisionSummary(row: ImportRow, decision: BankImportDecision, balanceChange: string) {
+  if (decision.action === "rememberSkip") return "Повтор не изменит остаток. При следующей загрузке того же файла выбор можно пересмотреть.";
   if (decision.action === "skip") return row.timeConflict
     ? "Сохраним прежнюю покупку без изменений. Эту строку пропустим в текущей загрузке."
     : "Эта строка не изменит учёт.";
@@ -125,6 +126,11 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
             <input type="radio" name="statement-choice" value="skip" checked={decision?.action === "skip"} onChange={() => setDecision({ action: "skip" })} />
             <span>{conflict ? "Пропустить как повтор" : "Пропустить в этой загрузке"}</span>
           </label>
+          {conflict?.canRemember && <label className="statement-review-option">
+            <input type="radio" name="statement-choice" value="rememberSkip" checked={decision?.action === "rememberSkip"}
+              onChange={() => setDecision({ action: "rememberSkip" })} />
+            <span>Пропустить и запомнить для этого файла</span>
+          </label>}
         </fieldset>
         {decision && <p className="hint" role="status">{decisionSummary(row, decision, balanceChange)}</p>}
         <div className="actions">

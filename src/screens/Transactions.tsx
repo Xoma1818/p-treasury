@@ -133,7 +133,10 @@ export function Transactions() {
   const set = (patch: Partial<JournalFilter>) => {
     setLimit(PAGE);
     const next = { ...f, ...patch };
-    if (!next.counted || next.dateFrom !== f.dateFrom || next.dateTo !== f.dateTo) delete next.budgetMonth;
+    if (!next.counted || next.dateFrom !== f.dateFrom || next.dateTo !== f.dateTo) {
+      delete next.budgetMonth;
+      delete next.countedDates;
+    }
     setF(next);
   };
 
@@ -246,7 +249,7 @@ export function Transactions() {
   };
   // Включённые фильтры — плашками с крестиком, видны и при свёрнутой панели.
   const chips: { id: string; label: string; clear: () => void }[] = [];
-  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: "Выборка из отчёта", clear: () => set({ paymentIds: undefined }) });
+  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: f.countedDates ? "Выборка из отчёта без дней паузы" : "Выборка из отчёта", clear: () => set({ paymentIds: undefined, countedDates: undefined }) });
   if (f.subscription) chips.push({ id: "chip-subscription", label: `Подписка · ${series?.payee ?? f.subscription.key} · ${f.subscription.currencyCode}`, clear: () => set({ subscription: undefined }) });
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
@@ -384,7 +387,7 @@ export function Transactions() {
             setSearch(e.target.value);
           }} />
           <BankSwitch screen="txn" checked={!!f.bankMode} onChange={on => setF(current => on
-            ? { ...current, bankMode: true, counted: undefined, budgetMonth: undefined, withoutTransfers: undefined }
+            ? { ...current, bankMode: true, counted: undefined, countedDates: undefined, budgetMonth: undefined, withoutTransfers: undefined }
             : { ...current, bankMode: undefined })} />
           {f.bankMode
             ? <BankSwitch screen="txn" transfers checked={!!f.bankWithoutTransfers} onChange={on => setF(current => ({ ...current, bankWithoutTransfers: on || undefined }))} />

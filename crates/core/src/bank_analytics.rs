@@ -63,7 +63,7 @@ fn source_payee_sql() -> String {
     )
 }
 
-fn is_transfer(category: &str) -> bool {
+pub(crate) fn is_transfer(category: &str) -> bool {
     matches!(
         category.trim().to_lowercase().as_str(),
         "перевод" | "переводы"
@@ -238,7 +238,7 @@ pub struct BankSums {
 
 /// Итог и его объяснение используют одни и те же возвраты, даже когда
 /// зачисление за границами периода или на другой счёт.
-fn included_refunds() -> String {
+pub(crate) fn included_refunds() -> String {
     format!(
         "{}, included_refunds AS (
          SELECT t.id, p.anchor, p.account_id, b.signed_amount
@@ -274,6 +274,31 @@ pub fn journal_sums(
     daily: bool,
 ) -> Result<BankSums> {
     sums_with_trace(conn, filter, include_transfers, None, daily, None)
+}
+
+/// Для закрытого месяца нужны уже округлённые вклады, в том числе нулевые
+/// после полного возврата или исключения перевода.
+pub(crate) fn for_month(
+    conn: &Connection,
+    filter: &Filter,
+    include_transfers: bool,
+    selected: String,
+    capture_rows: bool,
+) -> Result<(BankSums, transactions::Contributions)> {
+    let mut trace = comparison::Trace::new();
+    let bank = sums_with_trace(
+        conn,
+        filter,
+        include_transfers,
+        capture_rows.then_some(&mut trace),
+        false,
+        Some(selected),
+    )?;
+    let parts = trace
+        .into_iter()
+        .map(|(id, part)| (id, part.sums))
+        .collect();
+    Ok((bank, parts))
 }
 
 /// Сопоставляем банковские строки с отчётом по тем же счетам в основной

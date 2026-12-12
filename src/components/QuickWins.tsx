@@ -144,6 +144,9 @@ export function ChecksCard({ inOperations = false, budget, overspendSlot }: {
   const [openError, setOpenError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const shown = checks && !showAll && !inOperations ? checks.slice(0, CHECKS_SHOWN) : checks;
+  const subscriptions = useQuery({ queryKey: ["subscriptions"], queryFn: api.listSubscriptions });
+  const chargeCount = subscriptions.data?.tracked.reduce((sum, w) => sum + w.chargeCount, 0) ?? 0;
+  const reviewSubscriptions = useUi(s => s.openReport);
   const matchQuery = useSuggestions();
   const matches = matchQuery.data?.length ?? 0;
   const [matchesOpen, setMatchesOpen] = useState(false);
@@ -199,6 +202,10 @@ export function ChecksCard({ inOperations = false, budget, overspendSlot }: {
         {inOperations ? "Операции на проверке" : "Проверьте"}
         {!inOperations && <Hint of="home.checks" />}
       </h2>
+      {chargeCount > 0 && <p className="warn" data-testid="checks-subscriptions">
+        После паузы или отмены подписок появились списания у тех же получателей ({chargeCount}).{" "}
+        <button type="button" className="link" onClick={() => reviewSubscriptions("subs")}>Проверить подписки</button>
+      </p>}
       {matches > 0 && (
         <p className="warn" data-testid="checks-matches">
           Выписка: совпадений на подтверждение — {matches}.{" "}
@@ -229,14 +236,14 @@ export function ChecksCard({ inOperations = false, budget, overspendSlot }: {
         </ul>
       )}
       {cover && <BudgetCoverDialog {...cover} onClose={closeCover} />}
-      {!inOperations && checks && checks.length === 0 && warnings.length === 0 && (
+      {!inOperations && checks && chargeCount === 0 && matches === 0 && checks.length === 0 && warnings.length === 0 && (
         <p className="qw-calm" data-testid="checks-calm">
           <CheckIcon className="qw-ok" size={16} aria-hidden />
           Всё спокойно: странных списаний за 30 дней нет.
         </p>
       )}
       {inOperations && checkQuery.isSuccess && matchQuery.isSuccess && uncategorized.isSuccess &&
-        checks?.length === 0 && matches === 0 && uncategorized.data.total === 0 && (
+        checks?.length === 0 && chargeCount === 0 && matches === 0 && uncategorized.data.total === 0 && (
           <p className="qw-calm" data-testid="review-empty">Всё проверено.</p>
         )}
       {checks && checks.length > 0 && (

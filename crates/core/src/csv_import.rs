@@ -16,6 +16,7 @@ use crate::transactions::TxnInput;
 use crate::{bank_import, import_log, money, Error, Result};
 
 pub mod profiles;
+mod repeat_choice;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(
@@ -26,6 +27,7 @@ pub mod profiles;
 pub enum BankImportDecision {
     Add,
     Skip,
+    RememberSkip,
     Link { transaction_id: String },
 }
 
@@ -45,6 +47,10 @@ pub enum OwnerSource {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeConflict {
+    pub remembered: bool,
+    pub can_remember: bool,
+    #[serde(skip)]
+    pub(crate) fingerprint: Option<String>,
     pub existing_stamp: String,
     pub existing_stamps: Vec<String>,
     pub incoming_stamp: String,
@@ -1502,16 +1508,26 @@ fn parse_any(
     overrides: &TransferOverrides,
     restore: bool,
 ) -> Result<Parsed3> {
-    if let Some((bank, ops)) = bank_import::read(path)? {
+    let bytes = if fs::metadata(path)?.len() <= bank_import::MAX_FILE {
+        fs::read(path)?
+    } else {
+        Vec::new()
+    };
+    if let Some((bank, ops)) = if bytes.is_empty() {
+        None
+    } else {
+        bank_import::read_bytes(path, &bytes)?
+    } {
         if restore && bank != bank_import::Bank::Tbank {
             return invalid("восстановление счетов относится к выписке Т-Банка");
         }
         if ops.is_empty() {
             return invalid("в выписке нет проведённых операций");
         }
-        let (parsed, extra) = bank_import::parse_with_transfers(
+        let (mut parsed, extra) = bank_import::parse_with_transfers(
             conn, bank, &ops, account_id, self_id, overrides, restore,
         )?;
+        repeat_choice::identify(conn, &mut parsed, &bytes)?;
         return Ok((parsed, extra, Some((bank, ops))));
     }
     if restore || !overrides.is_empty() {
@@ -1708,7 +1724,10 @@ fn describe_plan(
                 (
                     &p.convert,
                     &p.rounding,
-                    p.row.time_conflict.as_ref().map(|c| &c.sources),
+                    p.row
+                        .time_conflict
+                        .as_ref()
+                        .map(|c| (&c.sources, &c.fingerprint)),
                     p.input.as_ref().map(|t| {
                         (
                             &t.account_id,
@@ -1813,6 +1832,18 @@ pub fn import_reviewed(
     self_id: Option<&str>,
     review: BankReview<'_>,
 ) -> Result<import_log::Saved> {
+    import_confirmed(conn, path, skip_errors, account_id, self_id, review, None)
+}
+
+pub fn import_confirmed(
+    conn: &mut Connection,
+    path: &Path,
+    skip_errors: bool,
+    account_id: Option<&str>,
+    self_id: Option<&str>,
+    review: BankReview<'_>,
+    approval: Option<&str>,
+) -> Result<import_log::Saved> {
     let BankReview {
         restore_archived_accounts,
         expected_plan,
@@ -1843,7 +1874,7 @@ pub fn import_reviewed(
             .into_iter()
             .filter(|a| {
                 a.lines.iter().any(|line| match decisions.get(line) {
-                    Some(BankImportDecision::Skip) => false,
+                    Some(BankImportDecision::Skip | BankImportDecision::RememberSkip) => false,
                     Some(BankImportDecision::Link { .. }) => {
                         rounding_targets.get(line).copied() == Some(a.account.id.as_str())
                     }
@@ -1855,7 +1886,10 @@ pub fn import_reviewed(
     } else if restore_archived_accounts || !decisions.is_empty() || !overrides.is_empty() {
         return invalid("сначала проверьте выписку в предпросмотре");
     }
-    let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, decisions)?;
+    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
+    let choices = repeat_choice::resolve(&tx, &data.0, decisions)?;
+    let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, &choices)?;
+    guard.check(&tx, expected_plan, approval)?;
     tx.commit()?;
     Ok(result)
 }

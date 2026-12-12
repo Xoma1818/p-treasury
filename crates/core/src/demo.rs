@@ -556,6 +556,12 @@ pub fn clear(conn: &mut Connection) -> Result<()> {
         "transactions",
         "debts",
         "recurring_rules",
+        "month_reviews",
+        "subscription_visibility",
+        "statement_skip",
+        "subscription_status",
+        "habit_goal_history",
+        "habit_goal_pause",
         "habit_goal",
         "categories",
         "accounts",
@@ -658,7 +664,16 @@ mod tests {
         let day = "2026-10-20";
         crate::habits::goal::start(db.conn_mut(), &category, day, 0, day).unwrap();
         settings::set(db.conn(), "vault_synced_at", "2026-10-20T01:00:00Z").unwrap();
+        crate::month_review::close(db.conn(), "2026-09", "2026-10-20", Some("Учебный месяц"))
+            .unwrap();
         clear(db.conn_mut()).unwrap();
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM month_reviews", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         let c = db.conn();
         assert_eq!(
             settings::get(c, "vault_synced_at").unwrap().as_deref(),

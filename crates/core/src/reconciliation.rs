@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::error::invalid;
 use crate::{accounts, time, Error, Result};
 
+pub mod edits;
 mod statement;
 pub(crate) use statement::record_import;
 pub use statement::{
@@ -128,8 +129,15 @@ pub fn preview(conn: &mut Connection, id: &str, date: &str) -> Result<Preview> {
 /// По каждой карте показываем отметку с самой поздней датой выписки.
 pub fn list(conn: &mut Connection) -> Result<Vec<Reconciliation>> {
     let tx = conn.transaction()?;
+    let result = latest(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Прогноз читает отметки вместе с остатками, в том же снимке базы.
+pub(crate) fn latest(conn: &Connection) -> Result<Vec<Reconciliation>> {
     let checkpoints: Vec<(String, String, i64, String)> = {
-        let mut stmt = tx.prepare(
+        let mut stmt = conn.prepare(
             "SELECT r.account_id, r.statement_date, r.balance, r.revision
              FROM account_reconciliations r
              JOIN (
@@ -143,8 +151,8 @@ pub fn list(conn: &mut Connection) -> Result<Vec<Reconciliation>> {
     };
     let mut result = Vec::with_capacity(checkpoints.len());
     for (account_id, date, balance, saved_revision) in checkpoints {
-        let opening = opening(&tx, &account_id)?;
-        let stale = revision(&tx, &account_id, &date, &opening)? != saved_revision;
+        let opening = opening(conn, &account_id)?;
+        let stale = revision(conn, &account_id, &date, &opening)? != saved_revision;
         result.push(Reconciliation {
             account_id,
             date,
@@ -152,7 +160,6 @@ pub fn list(conn: &mut Connection) -> Result<Vec<Reconciliation>> {
             stale,
         });
     }
-    tx.commit()?;
     Ok(result)
 }
 
@@ -261,6 +268,58 @@ mod tests {
         assert_eq!(journal.undo(c).unwrap().as_deref(), Some("Корректировка"));
         assert_eq!(preview(c, &card, CUT_OFF).unwrap().balance, 1_200_000);
         assert_eq!(accounts::balance(c, &card, None).unwrap(), 1_500_000);
+    }
+
+    #[test]
+    fn guarded_edit_covers_both_legs_and_rejects_reuse_after_change() {
+        use edits::{confirm, Destination, Selection};
+        let mut db = Storage::open_in_memory().unwrap();
+        let c = db.conn_mut();
+        let from = accounts::create(c, &input("Карта", "debit", "RUB", 4_000)).unwrap();
+        let to = accounts::create(c, &input("Запас", "debit", "RUB", 0)).unwrap();
+        let mut entry = TxnInput {
+            kind: "transfer".into(),
+            date: "2026-10-17".into(),
+            account_id: from,
+            amount: 2000,
+            to_account_id: Some(to.clone()),
+            to_amount: Some(2000),
+            category_id: None,
+            payee: None,
+            note: None,
+        };
+        let id = transactions::create(c, &entry).unwrap();
+        let mark = preview(c, &to, CUT_OFF).unwrap();
+        complete(c, &to, CUT_OFF, mark.balance, &mark.revision).unwrap();
+        let check = |key: Option<&str>| {
+            confirm(
+                c,
+                "edit",
+                Selection::Rows(std::slice::from_ref(&id)),
+                Destination::default(),
+                key,
+            )
+        };
+        let notice = check(None).unwrap_err().to_string();
+        let token = notice.split('|').nth(1).unwrap();
+        check(Some(token)).unwrap();
+        entry.note = Some("Изменено".into());
+        transactions::update(c, &id, &entry).unwrap();
+        assert!(check(Some(token)).is_err());
+        entry.date = "2026-10-21".into();
+        transactions::update(c, &id, &entry).unwrap();
+        check(None).unwrap();
+        assert!(confirm(
+            c,
+            "edit",
+            Selection::Rows(&[id]),
+            Destination {
+                date: Some(CUT_OFF),
+                ..Default::default()
+            },
+            None
+        )
+        .is_err());
     }
 
     #[test]

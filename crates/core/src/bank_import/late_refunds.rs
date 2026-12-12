@@ -72,6 +72,7 @@ pub struct Purchase {
 #[derive(serde::Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
+    pub import_id: String,
     pub credit_id: String,
     pub account: String,
     pub currency_code: String,
@@ -114,6 +115,7 @@ fn credits(conn: &Connection, decision: &str) -> rusqlite::Result<Vec<Credit>> {
     let rows = statement.query_map([decision], |r| {
         Ok(Credit {
             choice: Choice {
+                import_id: r.get(7)?,
                 credit_id: r.get(0)?,
                 account: r.get(8)?,
                 currency_code: r.get(9)?,

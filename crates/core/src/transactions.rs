@@ -570,6 +570,9 @@ pub struct Filter {
     /// распределённый расход попадает в список, если подходит хотя бы одна часть.
     /// В результате остаётся исходная операция с исходной суммой и датой.
     pub counted: bool,
+    /// В режиме отчёта включаем только эти даты учёта внутри интервала.
+    /// Например, цель по привычке может пропускать дни паузы.
+    pub counted_dates: Option<Vec<String>>,
     /// Включить исходные банковские стороны при отборе по датам и счёту.
     pub bank_mode: bool,
     /// Расшифровка факта конкретного бюджета, с его валютой и исключениями.
@@ -586,6 +589,15 @@ pub struct Filter {
     pub sort: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+impl Filter {
+    fn counted_dates_json(&self) -> Option<String> {
+        self.counted_dates
+            .as_ref()
+            .filter(|_| self.counted && !self.bank_mode)
+            .map(|dates| serde_json::json!(dates).to_string())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -707,10 +719,14 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
             "t.date",
         )
     };
-    let date_bounds: Vec<_> = [(">=", &f.date_from), ("<=", &f.date_to)]
+    let mut date_bounds: Vec<_> = [(">=", &f.date_from), ("<=", &f.date_to)]
         .into_iter()
         .filter_map(|(op, date)| date.as_ref().map(|date| (op, arg(date.clone().into()))))
         .collect();
+    if let Some(dates) = f.counted_dates_json() {
+        let param = arg(dates.into());
+        date_bounds.push(("IN", format!("(SELECT value FROM json_each({param}))")));
+    }
     if f.bank_mode && (!date_bounds.is_empty() || f.account_id.is_some()) {
         // Видны и обычные операции, и обе реальные стороны выписки, даже
         // когда даты списания и зачисления одного перевода различаются.
@@ -869,7 +885,10 @@ pub fn list(conn: &Connection, f: &Filter) -> Result<Page> {
     }
     if !f.bank_mode
         && f.counted
-        && (f.budget_month.is_some() || f.date_from.is_some() || f.date_to.is_some())
+        && (f.budget_month.is_some()
+            || f.date_from.is_some()
+            || f.date_to.is_some()
+            || f.counted_dates.is_some())
     {
         attach_period_shares(conn, &mut page.items, f)?;
     }
@@ -898,9 +917,10 @@ fn attach_period_shares(conn: &Connection, items: &mut [Txn], f: &Filter) -> Res
     let mut stmt = conn.prepare(
         "SELECT id, date, amount FROM txn_by_month
          WHERE spread_months IS NOT NULL AND id IN (SELECT value FROM json_each(?1))
-           AND (?2 IS NULL OR date >= ?2) AND (?3 IS NULL OR date <= ?3)",
+           AND (?2 IS NULL OR date >= ?2) AND (?3 IS NULL OR date <= ?3)
+           AND (?4 IS NULL OR date IN (SELECT value FROM json_each(?4)))",
     )?;
-    let mut rows = stmt.query(params![ids, f.date_from, f.date_to])?;
+    let mut rows = stmt.query(params![ids, f.date_from, f.date_to, f.counted_dates_json()])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         let date: String = row.get(1)?;
@@ -1274,6 +1294,7 @@ fn filtered_sums(
         // той же раскладки, что в отчётах, с курсом на дату учёта каждой части.
         let from = args.len() + 1;
         let to = from + 1;
+        let dates = to + 1;
         args.push(
             f.date_from
                 .as_deref()
@@ -1284,6 +1305,7 @@ fn filtered_sums(
                 .as_deref()
                 .map_or(Value::Null, |d| d.to_string().into()),
         );
+        args.push(f.counted_dates_json().map_or(Value::Null, Value::Text));
         let mut stmt = conn.prepare(&format!(
             "WITH matched AS (
                  SELECT t.id FROM transactions t
@@ -1295,6 +1317,7 @@ fn filtered_sums(
              WHERE p.id IN (SELECT id FROM matched)
                AND (?{from} IS NULL OR p.date >= ?{from})
                AND (?{to} IS NULL OR p.date <= ?{to})
+               AND (?{dates} IS NULL OR p.date IN (SELECT value FROM json_each(?{dates})))
              UNION ALL SELECT 'excluded', '', 0, '', NULL, count(*) FROM matched"
         ))?;
         let mut count = 0;

@@ -122,7 +122,7 @@ function TransferRules({ items, busy, account, change }: {
   </>;
 }
 
-function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () => void }) {
+export function ReviewTransfers({ scope, onClose, importId }: { importId?: string; scope: ReviewScope; onClose: () => void }) {
   const [generation] = useState(currentBudgetGeneration);
   const [selected, select] = useState<string>();
   const [tab, show] = useState<"pending" | "reviewed" | "rules">("pending");
@@ -134,7 +134,7 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
     queryFn: () => api.unclearTransfers(scope),
     retry: false, gcTime: 0,
   });
-  const rows = query.data ?? [];
+  const rows = (query.data ?? []).filter(row => !importId || row.importId === importId);
   const unanswered = rows.filter(r => r.decision === null).length;
   const items = rows.filter(r => (r.decision !== null) === reviewed);
   const item = items.find(row => row.id === selected) ?? items[0];
@@ -145,6 +145,7 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
     enabled: tab === "rules", retry: false, gcTime: 0,
   });
   const similar = useQuery({
+    select: (data) => importId ? data.filter(row => row.importId === importId) : data,
     queryKey: ["similarTransfers", generation, item?.id, item?.revision],
     queryFn: () => api.similarTransfers(item.id, item.revision),
     enabled: !!draft?.showSimilar && tab !== "rules", retry: false, gcTime: 0,
@@ -175,7 +176,8 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
   const account = (id: string) => accounts.data?.find(a => a.id === id)?.name ?? "Счёт";
   return <Modal title="Уточнить переводы" onClose={onClose} dismissDisabled={save.busy}>
     <div className="transfer-questions">
-      {tab !== "rules" && <p className="hint">{scope.accountId ? account(scope.accountId) : "Все счета"} · {scope.from ? formatDate(scope.from) : "С начала учёта"} — {scope.to ? formatDate(scope.to) : "без ограничения"}</p>}
+      {importId && <p className="hint">{tab === "rules" ? "Правила действуют во всём бюджете." : "Показаны только переводы выбранной загрузки."}</p>}
+      {!importId && tab !== "rules" && <p className="hint">{scope.accountId ? account(scope.accountId) : "Все счета"} · {scope.from ? formatDate(scope.from) : "С начала учёта"} — {scope.to ? formatDate(scope.to) : "без ограничения"}</p>}
       <div className="tabs">
         {(["pending", "reviewed", "rules"] as const).map(mode => <button key={mode} type="button" aria-pressed={tab === mode}
           className={tab === mode ? "tab active" : "tab"} disabled={busy}

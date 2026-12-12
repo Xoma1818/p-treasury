@@ -23,6 +23,7 @@ pub struct Scope {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
+    pub import_id: Option<String>,
     pub id: String,
     pub date: String,
     pub source_stamp: Option<String>,
@@ -85,7 +86,7 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
                 CASE WHEN decision.transaction_id IS NOT NULL THEN t.unpaired_own_transfer END,
                 b.category, {INCLUDED}, t.id NOT IN (SELECT id FROM analytics_excluded_transactions),
                 t.updated_at, b.revision, b.source_stamp, decision.by_rule,
-                {raw} IS NOT NULL, rule.id, rule.revision, rule.own
+                {raw} IS NOT NULL, rule.id, rule.revision, rule.own, coalesce(l.import_id,t.import_id)
          FROM transactions t JOIN accounts a ON a.id=t.account_id
          JOIN bank_analytics_legs b ON b.transaction_id=t.id AND b.account_id=t.account_id
          {SOURCE_JOINS}
@@ -116,6 +117,7 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
             |own| included && (!bank_transfer || !settings.excludes_as(amount, &payee, Some(own)));
         let can_remember = row.get::<_, bool>(14)?;
         let mut item = Candidate {
+            import_id: row.get(18)?,
             id: row.get(0)?,
             date: row.get(1)?,
             source_stamp: row.get(12)?,

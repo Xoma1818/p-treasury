@@ -56,6 +56,7 @@ export interface TxnJump {
   quick?: QuickFilter[];
   /** Как в отчётах: возвраты — вместе с расходами (переход из сумм на Главной). */
   counted?: boolean;
+  countedDates?: string[];
   budgetMonth?: string;
 }
 

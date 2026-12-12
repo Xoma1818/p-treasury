@@ -1,14 +1,62 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api, type ForecastItem, type FreeMoney } from "./api";
+import type { ForecastRisk, Projection, TransferTrial } from "./accountForecast";
 import { addDays, formatDate } from "./dates";
 import { AGGREGATE_STALE_MS } from "./queryPolicy";
 import { currentBudgetGeneration } from "./uiPrefs";
 
 type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" | "opening" };
 
+export interface PurchaseOptions {
+  accountId: string | null;
+  transfer: TransferTrial | null;
+  includeSeries: string[];
+}
+
+export interface PossiblePayment {
+  id: string;
+  payee: string;
+  date: string;
+  period: "week" | "month" | "quarter" | "year";
+  accountId: string;
+  amount: number;
+  baseAmount: number | null;
+  scheduled: boolean;
+  paidOn?: string | null;
+  paidAccount?: string | null;
+  similar: { title: string; date: string; accountId: string | null; accountName?: string | null; amount: number } | null;
+  repeatSource: string | null;
+}
+
+export interface CardProjection extends Projection {
+  freeMinimum: number;
+  freeMinimumDate: string;
+  freeClosing: number;
+  firstGap: ForecastRisk | null;
+}
+
+export interface CardScenario {
+  before: CardProjection;
+  after: CardProjection;
+  afterPerDay: number;
+  accounts: { id: string; before: CardProjection; after: CardProjection }[];
+  alternatives: string[];
+  sources: string[];
+}
+
+export interface PurchaseChoice {
+  accountId: string | null;
+  transfer: TransferTrial | null;
+  possible: PossiblePayment[];
+  included: string[];
+  planned: CardScenario;
+  withSeries: CardScenario | null;
+}
+
 export interface PurchasePreview {
   before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };
   accountForecast?: import("./accountForecast").AccountForecast;
+  choice?: PurchaseChoice | null;
   salaryTitle: string | null;
   inflows: PurchaseItem[];
   amount: number | null;

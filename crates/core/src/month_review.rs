@@ -11,6 +11,12 @@ use serde::Serialize;
 use crate::error::invalid;
 use crate::{budgets, forecast, reports, time, Result};
 
+mod snapshot;
+pub use snapshot::MonthComparison;
+
+#[cfg(test)]
+mod closing_tests;
+
 /// Сколько дней после конца месяца Главная предлагает подвести итоги.
 pub const SUGGEST_DAYS: i64 = 10;
 
@@ -65,6 +71,9 @@ pub struct MonthReview {
     /// Запланированные операции месяца, которые так и не случились.
     pub planned_left: i64,
     pub missing_rates: Vec<String>,
+    /// Предпросмотр или сравнение по выбранным счетам. У прежних
+    /// завершённых месяцев нет достоверного факта на дату завершения.
+    pub comparison: Option<MonthComparison>,
 }
 
 /// Сохранённая строка: прогноз (доход, расход, когда, частичный), когда
@@ -150,6 +159,19 @@ pub fn remember_forecast(conn: &Connection, today: &str) -> Result<()> {
 }
 
 pub fn get(conn: &Connection, month: &str, today: &str) -> Result<MonthReview> {
+    get_for_accounts(conn, month, today, None)
+}
+
+pub fn get_for_accounts(
+    conn: &Connection,
+    month: &str,
+    today: &str,
+    account_ids: Option<&[String]>,
+) -> Result<MonthReview> {
+    let _read = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     let b = budgets::get(conn, month, today)?;
     let p = &b.period;
     let s = reports::period_summary(conn, &p.start, &p.end)?;
@@ -186,12 +208,14 @@ pub fn get(conn: &Connection, month: &str, today: &str) -> Result<MonthReview> {
         |r| r.get(0),
     )?;
     let (closed_at, note) = saved.map(|(_, _, _, _, c, n)| (c, n)).unwrap_or_default();
+    let ended = today > p.end.as_str();
     Ok(MonthReview {
         month: month.to_string(),
         start: p.start.clone(),
         end: p.end.clone(),
         base_currency: s.base_currency.clone(),
-        ended: today > p.end.as_str(),
+        ended,
+        comparison: snapshot::comparison(conn, p, account_ids, closed_at.is_some(), ended)?,
         closed_at,
         note,
         income: s.income,
@@ -210,22 +234,46 @@ pub fn get(conn: &Connection, month: &str, today: &str) -> Result<MonthReview> {
 
 /// «Месяц завершён»: только после его конца.
 pub fn close(conn: &Connection, month: &str, today: &str, note: Option<&str>) -> Result<()> {
+    close_for_accounts(conn, month, today, note, None)
+}
+
+pub fn close_for_accounts(
+    conn: &Connection,
+    month: &str,
+    today: &str,
+    note: Option<&str>,
+    account_ids: Option<&[String]>,
+) -> Result<()> {
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    // Повторная команда не заменяет исходный факт, включая старое
+    // завершение без снимка. Новый снимок возможен после «Открыть снова».
+    if row(conn, month)?.is_some_and(|r| r.4.is_some()) {
+        return Ok(());
+    }
     let p = budgets::period(month, budgets::start_day(conn)?)?;
     if today <= p.end.as_str() {
         return invalid("месяц ещё идёт: завершить его можно после последнего дня");
     }
     let note = note.map(str::trim).filter(|s| !s.is_empty());
+    let snapshot = snapshot::save(conn, &p, account_ids)?;
     conn.execute(
-        "INSERT INTO month_reviews (month, closed_at, note) VALUES (?1, ?2, ?3)
-         ON CONFLICT(month) DO UPDATE SET closed_at = excluded.closed_at, note = excluded.note",
-        params![month, time::now_utc(), note],
+        "INSERT INTO month_reviews (month, closed_at, note, closing_snapshot) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(month) DO UPDATE SET closed_at = excluded.closed_at, note = excluded.note,
+             closing_snapshot = excluded.closing_snapshot WHERE month_reviews.closed_at IS NULL",
+        params![month, time::now_utc(), note, snapshot],
     )?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(())
 }
 
 pub fn reopen(conn: &Connection, month: &str) -> Result<()> {
     conn.execute(
-        "UPDATE month_reviews SET closed_at = NULL WHERE month = ?1",
+        "UPDATE month_reviews SET closed_at = NULL, closing_snapshot = NULL WHERE month = ?1 AND closed_at IS NOT NULL",
         [month],
     )?;
     Ok(())
@@ -263,7 +311,13 @@ mod tests {
     use crate::storage::Storage;
     use crate::transactions::{self, TxnInput};
 
-    fn txn(c: &Connection, kind: &str, date: &str, account: &str, amount: i64) -> String {
+    pub(super) fn txn(
+        c: &Connection,
+        kind: &str,
+        date: &str,
+        account: &str,
+        amount: i64,
+    ) -> String {
         let cat: String = c
             .query_row(
                 "SELECT id FROM categories WHERE kind = ?1 LIMIT 1",

@@ -11,7 +11,8 @@ import { PendingStatus } from "./PendingStatus";
 import "./importOverview.css";
 
 /** После загрузки и в истории показываем одну и ту же очередь текущего бюджета. */
-export function ImportRefundChoices({ saveGuard, onBusyChange, disabled }: {
+export function ImportRefundChoices({ saveGuard, onBusyChange, disabled, importId }: {
+  importId?: string;
   saveGuard?: ImportSaveGuard;
   onBusyChange: (busy: boolean) => void;
   disabled?: boolean;
@@ -32,7 +33,7 @@ export function ImportRefundChoices({ saveGuard, onBusyChange, disabled }: {
       withBudgetWrite(generation, () => api.importResolveRefund(creditId, purchaseId)),
     undefined, { singleSubmit: true, networkMode: "always" },
   );
-  const list = choices.data ?? [];
+  const list = (choices.data ?? []).filter(c => !importId || c.importId === importId);
   const current = list.find(choice => choice.creditId === activeId) ?? list[0];
   const locked = disabled || save.busy || choices.isFetching;
   const resolve = (purchaseId: string | null) => {
@@ -120,6 +121,7 @@ function RefundQuestion({ credit, disabled, onResolve, next }: {
       <button type="button" className="btn primary" data-testid="refund-confirm" disabled={disabled || !chosen}
         onClick={() => chosen && onResolve(chosen.id)}>Связать с покупкой</button>
     </div>
+    <p className="hint">Если это возврат, зачисление уменьшит расходы по покупке вместо дохода. Остаток счёта сохранится.</p>
     <p className="hint">Можно закрыть окно и выбрать позже в «Истории импорта».</p>
   </section>;
 }

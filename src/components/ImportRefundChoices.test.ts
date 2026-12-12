@@ -7,7 +7,7 @@ import { currentBudgetGeneration } from "../lib/uiPrefs";
 import { ImportRefundChoices } from "./ImportRefundChoices";
 
 const choice: ImportRefundChoice = {
-  creditId: "credit", payee: "Учебный магазин", account: "Основная карта", date: "2026-11-03",
+  importId: "batch", creditId: "credit", payee: "Учебный магазин", account: "Основная карта", date: "2026-11-03",
   amount: 12345, currencyCode: "RUB",
   purchases: [
     { id: "first", date: "2026-11-01", amount: 45678, remaining: 34567, sourceStamp: "2026-11-01T10:21:30" },
@@ -15,14 +15,23 @@ const choice: ImportRefundChoice = {
   ],
 };
 
-function render(choices: ImportRefundChoice[], hide?: boolean) {
+function render(choices: ImportRefundChoice[], hide?: boolean, importId?: string) {
   const client = new QueryClient();
   client.setQueryData(["importRefundChoices", currentBudgetGeneration()], choices);
   client.setQueryData(["currencies"], [{ code: "RUB", symbol: "₽", minorUnits: 2 }]);
   if (hide !== undefined) client.setQueryData(["settings"], { settings: { hide_amounts: hide ? "1" : "0" } });
   return renderToStaticMarkup(createElement(QueryClientProvider, { client },
-    createElement(ImportRefundChoices, { onBusyChange: () => {} })));
+    createElement(ImportRefundChoices, { importId, onBusyChange: () => {} })));
 }
+
+it("в выбранной загрузке видны только её вопросы", () => {
+  const other = { ...choice, importId: "other", creditId: "other", payee: "Другой магазин" };
+  const filtered = render([choice, other], false, "other");
+  expect(filtered).toContain("Другой магазин");
+  expect(filtered).not.toContain("Учебный магазин");
+  expect(filtered).not.toContain("Следующее зачисление");
+  expect(render([choice], false, "other")).not.toContain("refund-choice");
+});
 
 it("показывает зачисление, время и остаток покупки без заранее выбранного ответа", () => {
   const html = render([choice], false);

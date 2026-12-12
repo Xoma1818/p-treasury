@@ -1415,6 +1415,20 @@ pub struct TermsInput {
     pub pay_every: Option<String>,
 }
 
+pub(crate) fn issue_transaction(conn: &Connection, debt_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM transactions
+             WHERE debt_id = ?1 AND type = 'transfer'
+               AND id NOT IN (SELECT principal_transaction_id FROM debt_payments
+                              WHERE debt_id = ?1 AND principal_transaction_id IS NOT NULL)
+             ORDER BY date, created_at, rowid LIMIT 1",
+            [debt_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Изменить условия займа: сумму, дату выдачи, ставку, срок, первый платёж, тип
 /// и метод процентов. Операция выдачи со счёта меняется вместе с ними.
 pub fn update_terms(conn: &mut Connection, debt_id: &str, input: &TermsInput) -> Result<()> {
@@ -1578,17 +1592,7 @@ pub fn update_terms(conn: &mut Connection, debt_id: &str, input: &TermsInput) ->
     )?;
     set_flex(&tx, debt_id, period, every)?;
     // Выдача со счёта — перевод без платежа; без счёта — начальный остаток служебного счёта.
-    let issue_txn: Option<String> = tx
-        .query_row(
-            "SELECT id FROM transactions
-             WHERE debt_id = ?1 AND type = 'transfer'
-               AND id NOT IN (SELECT principal_transaction_id FROM debt_payments
-                              WHERE debt_id = ?1 AND principal_transaction_id IS NOT NULL)
-             ORDER BY date, created_at, rowid LIMIT 1",
-            [debt_id],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let issue_txn = issue_transaction(&tx, debt_id)?;
     match issue_txn {
         Some(txn) => {
             tx.execute(

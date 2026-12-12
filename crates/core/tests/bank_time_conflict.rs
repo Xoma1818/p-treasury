@@ -40,6 +40,66 @@ fn reviewed(db: &mut Storage, file: &Path, choice: Decision) -> import_log::Save
     .unwrap()
 }
 
+#[test]
+fn remember_only_for_the_same_bytes_row_and_unchanged_single_purchase() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("повтор.csv");
+    let mut db = seed(&file, &[BASE]);
+    write(&file, &[NEXT]);
+    let conflict = |db: &Storage| {
+        csv_import::preview(db.conn(), &file, None)
+            .unwrap()
+            .rows
+            .remove(0)
+            .time_conflict
+            .unwrap()
+    };
+    assert!(conflict(&db).can_remember);
+    assert!(!conflict(&db).remembered);
+    assert_eq!(reviewed(&mut db, &file, Decision::RememberSkip).added, 0);
+    assert!(conflict(&db).remembered);
+    let unchanged = db.conn().total_changes();
+    assert_eq!(
+        csv_import::import(db.conn_mut(), &file, false, None)
+            .unwrap()
+            .added,
+        0
+    );
+    assert_eq!(db.conn().total_changes(), unchanged);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(&file, bytes).unwrap();
+    assert!(!conflict(&db).remembered);
+    write(&file, &[NEXT]);
+    db.conn()
+        .execute("UPDATE transactions SET note='Правка'", [])
+        .unwrap();
+    assert!(!conflict(&db).remembered);
+    assert!(csv_import::import(db.conn_mut(), &file, false, None).is_err());
+    assert_eq!(balance(&db), -7360);
+}
+
+#[test]
+fn never_remember_ambiguous_time_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("две.csv");
+    let mut db = seed(&file, &[BASE, THIRD]);
+    write(&file, &[NEXT]);
+    let p = csv_import::preview(db.conn(), &file, None).unwrap();
+    assert!(!p.rows[0].time_conflict.as_ref().unwrap().can_remember);
+    assert!(csv_import::import_with_decisions(
+        db.conn_mut(),
+        &file,
+        false,
+        None,
+        None,
+        p.bank_plan_digest.as_deref(),
+        &[(p.rows[0].line, Decision::RememberSkip)].into()
+    )
+    .is_err());
+    assert_eq!(balance(&db), -14720);
+}
+
 fn balance(db: &Storage) -> i64 {
     let id: String = db
         .conn()

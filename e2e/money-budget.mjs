@@ -4,6 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clickControl, start, stop, waitText } from "./app.mjs";
 
+export async function capture(browser, name) {
+  if (process.env.KAZNA_QA_SCREENSHOTS) {
+    await browser.executeAsync(done => {
+      const entering = document.getAnimations().filter(animation =>
+        animation.playState === "running" && animation.effect?.getComputedTiming().endTime <= 1500);
+      Promise.allSettled(entering.map(animation => animation.finished))
+        .then(() => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+    });
+    await browser.saveScreenshot(join(process.env.KAZNA_QA_SCREENSHOTS, name + ".png"));
+  }
+}
+
 export const byTest = name => `[data-testid="${name}"]`;
 export const localDate = date => date.split("-").reverse().join(".");
 export const press = async (browser, selector) => clickControl(browser, await browser.$(selector), selector);

@@ -587,7 +587,9 @@ fn write_decisions<'a>(
                             })?;
                         WriteDecision::Link(candidate, false)
                     }
-                    None => return invalid(BANK_REVIEW_REQUIRED),
+                    None | Some(BankImportDecision::RememberSkip) => {
+                        return invalid(BANK_REVIEW_REQUIRED)
+                    }
                 }
             } else if input.kind == "transfer" && !candidates.is_empty() {
                 return invalid(BANK_REVIEW_REQUIRED);
@@ -1363,6 +1365,16 @@ fn restore_keys(conn: &Connection, id: &str, source: &str, path: &str) -> Result
         params![id, source, path],
     )?;
     Ok(())
+}
+
+/// Отмена может восстановить исходное зачисление раньше даты объединённого перевода.
+pub fn undo_checked(conn: &mut Connection, id: &str, approval: Option<&str>) -> Result<usize> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
+    let count = undo(&tx, id)?;
+    guard.check_undo(&tx, id, approval)?;
+    tx.commit()?;
+    Ok(count)
 }
 
 /// Запомнить сторону перевода целиком (все колонки и теги) перед удалением.
@@ -2503,6 +2515,23 @@ mod tests {
         assert_eq!(r.suggested, 1);
         let s = suggestions(c).unwrap();
         assert_eq!(s[0].kind, "transfer");
+        // Перевод даст поступление десятого числа, хотя доход пришёл одиннадцатого.
+        c.execute(
+            "INSERT INTO account_reconciliations(account_id,statement_date,balance,revision)
+            VALUES (?1,'2026-10-10',0,'test')",
+            [&tbank],
+        )
+        .unwrap();
+        use crate::reconciliation::edits::{confirm, Selection};
+        let blocked = confirm(
+            c,
+            "import_accept",
+            Selection::Match(&s[0].id),
+            Default::default(),
+            None,
+        )
+        .unwrap_err();
+        assert!(blocked.to_string().starts_with("KAZNA_RECONCILED|"));
         let id = accept(c, &s[0].id).unwrap();
         let (kind, from, to): (String, String, String) = c
             .query_row(
@@ -2638,6 +2667,31 @@ mod tests {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn undo_guards_restored_rows_that_precede_the_transfer() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let c = db.conn_mut();
+        let (_, tbank, first, _, transfer) = merged(c, false);
+        c.execute(
+            "UPDATE import_merges SET row_json=json_set(row_json,'$.date','2026-10-09')
+            WHERE json_extract(row_json,'$.account_id')=?1",
+            [&tbank],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO account_reconciliations(account_id,statement_date,balance,revision)
+            VALUES (?1,'2026-10-09',0,'test')",
+            [&tbank],
+        )
+        .unwrap();
+        let first = first.unwrap();
+        let blocked = undo_checked(c, &first, None).unwrap_err().to_string();
+        assert!(blocked.starts_with("KAZNA_RECONCILED|"), "{blocked}");
+        assert!(crate::transactions::get(c, &transfer).is_ok());
+        undo_checked(c, &first, blocked.split('|').nth(1)).unwrap();
+        assert!(crate::transactions::get(c, &transfer).is_err());
     }
 
     #[test]

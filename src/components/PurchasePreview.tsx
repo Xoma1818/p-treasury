@@ -6,10 +6,11 @@ import { firstRisk, incompleteForecast } from "../lib/accountForecast";
 import { formatDate } from "../lib/dates";
 import { useFine } from "../lib/fine";
 import { formatMoney, parseAmount } from "../lib/money";
-import { freeBalanceQuery, freePeriod, samePurchasePlan, type PurchasePreview } from "../lib/purchase";
+import { freeBalanceQuery, freePeriod, samePurchasePlan, type PurchasePreview, type PurchaseOptions } from "../lib/purchase";
 import { useCurrencies, useSettings } from "../lib/queries";
 import { AmountInput, Field } from "./Fields";
 import { AccountForecastControl } from "./AccountForecast";
+import { CardComparison } from "./CardComparison";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney } from "./Money";
@@ -60,7 +61,7 @@ export function PurchaseDialog({ date, onClose }: { date: string; onClose: () =>
   const currency = currencies.data?.find(c => c.code === plan.data?.before.baseCurrency);
   const error = plan.error ?? currencies.error;
   return (
-    <Modal title="Хватит на покупку?" onClose={onClose}>
+    <Modal wide title="Хватит на покупку?" onClose={onClose}>
       {error ? <ErrorText error={String(error)} />
         : !plan.data || currencies.isPending ? <PendingStatus busy>Загружаем данные…</PendingStatus>
         : !currency ? <ErrorText error="Не удалось определить основную валюту." />
@@ -77,9 +78,13 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
   const [invalid, setInvalid] = useState(false);
   const [changed, setChanged] = useState(false);
   const privacy = useFormAmounts(currency.code);
+  const cards = plan.accountForecast?.accounts.filter(a => a.canPay) ?? [];
+  const [selected, setSelected] = useState<string | null>(null);
+  const accountId = cards.find(a => a.id === selected)?.id ?? cards[0]?.id ?? null;
   // Запрос только по кнопке. После правки поля старый результат уже не подходит.
   const check = useMutation({
-    mutationFn: (price: number) => api.previewPurchase(price, currency.code),
+    mutationFn: ({ price, options }: { price: number; options: PurchaseOptions }) =>
+      api.previewPurchase(price, currency.code, options),
     onSuccess: result => {
       if (!samePurchasePlan(plan, result)) {
         void client.invalidateQueries({ queryKey: ["previewPurchase"] });
@@ -97,45 +102,66 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
     setChanged(true);
   }, [stale, reset]);
   const price = parseAmount(text, currency.minorUnits);
+  const result = !privacy.concealed && !refreshing && !stale && check.data?.amount === price
+    ? check.data : undefined;
+  const compare = (options: PurchaseOptions) => {
+    if (privacy.concealed || check.isPending || refreshing) return;
+    if (price === null || price <= 0) {
+      setInvalid(true);
+      return;
+    }
+    setSelected(options.accountId);
+    setChanged(false);
+    check.mutate({ price, options });
+  };
+  const selectCard = (id: string) => {
+    setSelected(id);
+    if (result) compare({ accountId: id, transfer: null, includeSeries: result.choice?.included ?? [] });
+    else check.reset();
+  };
   return (
-    <form className="form purchase-form" data-testid="purchase-form" onSubmit={event => {
-      event.preventDefault();
-      if (privacy.concealed || check.isPending || refreshing) return;
-      if (price === null || price <= 0) {
-        setInvalid(true);
-        return;
-      }
-      setChanged(false);
-      check.mutate(price);
-    }}>
-      <p className="sub">Проверим, что останется после покупки сегодня. Операция не появится в журнале.</p>
+    <div className="form purchase-form" data-testid="purchase-form">
+      <p className="sub">Проверим покупку сегодня {freePeriod(plan)}. Покупка и пробный перевод не попадут в журнал.</p>
       <FormAmountsToggle privacy={privacy} />
-      <Field label={`Цена покупки, ${currency.code}`}>
-        {id => <AmountInput id={id} name="purchaseAmount" autoFocus value={text} minorUnits={currency.minorUnits}
-          concealed={privacy.concealed} onChange={value => {
-            setText(value);
-            setInvalid(false);
-            setChanged(false);
-            if (parseAmount(value, currency.minorUnits) !== check.variables) check.reset();
-          }} />}
-      </Field>
+      <form className="purchase-inputs" onSubmit={event => {
+        event.preventDefault();
+        compare({ accountId, transfer: null, includeSeries: [] });
+      }}>
+        <Field label={`Цена покупки, ${currency.code}`}>
+          {id => <AmountInput id={id} name="purchaseAmount" autoFocus value={text} minorUnits={currency.minorUnits}
+            concealed={privacy.concealed} onChange={value => {
+              setText(value);
+              setInvalid(false);
+              setChanged(false);
+              if (parseAmount(value, currency.minorUnits) !== check.variables?.price) check.reset();
+            }} />}
+        </Field>
+        {accountId ? <Field label="С какой карты">
+          {id => <select id={id} name="purchaseCard" data-testid="purchase-card" value={accountId}
+            disabled={check.isPending || refreshing} onChange={e => selectCard(e.target.value)}>
+            {cards.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>}
+        </Field> : <p className="hint">В прогнозе нет открытых дебетовых карт в {currency.code}. Проверим только общую сумму.</p>}
+        <button type="submit" className="btn primary" disabled={privacy.concealed || refreshing || check.isPending}
+          aria-busy={check.isPending}>Проверить</button>
+      </form>
       <ErrorText error={invalid ? "Введите цену покупки больше нуля." : check.error ? String(check.error) : null} />
       <PendingStatus busy={check.isPending || refreshing}>Проверяем платежи…</PendingStatus>
       <div role="status" aria-atomic="true">
         {!privacy.concealed && changed && <p className="hint" data-testid="purchase-changed">Данные изменились. Проверьте покупку ещё раз.</p>}
-        {!privacy.concealed && !refreshing && !stale && check.data && check.data.amount === price &&
-          <PurchaseResult preview={check.data} currency={currency} />}
+        {result && <PurchaseResult preview={result} currency={currency} compare={compare} />}
       </div>
       <div className="actions">
         <button type="button" className="btn" onClick={onClose}>Закрыть</button>
-        <button type="submit" className="btn primary" disabled={privacy.concealed || refreshing} aria-busy={check.isPending}>Проверить</button>
       </div>
-    </form>
+    </div>
   );
 }
 
 /** Родитель убирает весь результат, включая текст ответа, при скрытии сумм. */
-export function PurchaseResult({ preview, currency }: { preview: PurchasePreview; currency: Currency }) {
+export function PurchaseResult({ preview, currency, compare }: {
+  preview: PurchasePreview; currency: Currency; compare?: (options: PurchaseOptions) => void;
+}) {
   const { before, afterFree, afterPerDay, beforeShortfall, beforeShortfallDate, shortfall, shortfallDate } = preview;
   const label = useFine().code ? currency.code : currency.symbol;
   const money = (value: number) => formatMoney(value, label, currency.minorUnits, false);
@@ -144,6 +170,10 @@ export function PurchaseResult({ preview, currency }: { preview: PurchasePreview
   }
   const gap = (date: string | null, value: number) => date ? <>{money(value)} <small>{formatDate(date)}</small></> : "Нет";
   const accounts = preview.accountForecast;
+  if (preview.choice && accounts) {
+    return <CardComparison choice={preview.choice} accounts={accounts} money={money} compare={compare}
+      beforePerDay={before.perDay} />;
+  }
   const uncertain = accounts && incompleteForecast(accounts);
   const risk = accounts && firstRisk(accounts.accounts);
   return (

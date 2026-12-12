@@ -1,7 +1,7 @@
 //! На Главной горизонт задаёт только зарплата. Сценарий покупки ничего не
 //! сохраняет и использует один набор остатков и будущих платежей для сравнения.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -9,7 +9,8 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use super::{
-    after_month, by_account, summarize, AccountForecast, FreeMoney, Horizon, Plan, TransferTrial,
+    after_month, by_account, choice, summarize, AccountForecast, FreeMoney, Horizon, Plan,
+    PurchaseOptions, TransferTrial,
 };
 use crate::error::invalid;
 use crate::forecast::{self, Item, ScheduleScope};
@@ -20,6 +21,7 @@ use crate::Result;
 pub struct PurchasePreview {
     pub before: FreeMoney,
     pub account_forecast: AccountForecast,
+    pub choice: Option<choice::PurchaseChoice>,
     /// Название сохраняется даже без курса зарплаты. Сама зарплата не входит в итог.
     pub salary_title: Option<String>,
     pub inflows: Vec<Item>,
@@ -54,38 +56,6 @@ fn salary_categories(conn: &Connection) -> Result<HashSet<String>> {
     Ok(ids)
 }
 
-/// Проверяем и средства прямо сейчас, до сегодняшних ожидаемых поступлений,
-/// и остаток каждого дня. Приход в конце недели не закрывает вчерашний платёж.
-fn minimum<'a>(
-    before: &'a FreeMoney,
-    inflows: &'a [Item],
-    reserve_changes: &'a BTreeMap<String, i128>,
-) -> (i128, &'a str) {
-    let mut days = BTreeMap::<&str, i128>::new();
-    for payment in &before.payments {
-        *days.entry(&payment.date).or_default() -= i128::from(payment.amount);
-    }
-    for inflow in inflows {
-        *days.entry(&inflow.date).or_default() += i128::from(inflow.amount);
-    }
-    let mut balance = i128::from(before.liquid);
-    for (date, change) in reserve_changes {
-        if date == &before.today {
-            balance -= change;
-        } else {
-            *days.entry(date).or_default() -= change;
-        }
-    }
-    let mut lowest = (balance, before.today.as_str());
-    for (date, delta) in days {
-        balance += delta;
-        if balance < lowest.0 {
-            lowest = (balance, date);
-        }
-    }
-    lowest
-}
-
 // Суммы уходят через JSON в Number. Проверяем также разность двух допустимых сумм.
 const MAX_EXACT: i128 = (1 << 53) - 1;
 
@@ -104,7 +74,27 @@ pub fn preview_purchase(
     amount: Option<i64>,
     base_currency: Option<&str>,
 ) -> Result<PurchasePreview> {
-    evaluate(conn, today, amount, base_currency, None)
+    preview_card_purchase(conn, today, amount, base_currency, None)
+}
+
+/// Выбор карты и перевод существуют только в этом расчёте. История и
+/// расписания читаются из одного снимка даже при параллельном импорте.
+pub fn preview_card_purchase(
+    conn: &Connection,
+    today: &str,
+    amount: Option<i64>,
+    base_currency: Option<&str>,
+    options: Option<&PurchaseOptions>,
+) -> Result<PurchasePreview> {
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let result = evaluate(conn, today, amount, base_currency, options, None)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(result)
 }
 
 /// Та же выборка, что на Главной. Перевод только для расчёта, без проводок.
@@ -113,7 +103,7 @@ pub fn account_forecast(
     today: &str,
     trial: Option<&TransferTrial>,
 ) -> Result<AccountForecast> {
-    Ok(evaluate(conn, today, None, None, trial)?.account_forecast)
+    Ok(evaluate(conn, today, None, None, None, trial)?.account_forecast)
 }
 
 fn evaluate(
@@ -121,10 +111,11 @@ fn evaluate(
     today: &str,
     amount: Option<i64>,
     base_currency: Option<&str>,
+    options: Option<&PurchaseOptions>,
     trial: Option<&TransferTrial>,
 ) -> Result<PurchasePreview> {
     let mut plan = Plan::new(conn, today, Horizon::Salary)?;
-    if amount.is_some_and(|value| value <= 0) {
+    if amount.is_some_and(|value| value <= 0) || (amount.is_none() && options.is_some()) {
         return invalid("Введите цену покупки больше нуля");
     }
     if (amount.is_some() || base_currency.is_some()) && base_currency != Some(plan.base.as_str()) {
@@ -187,24 +178,45 @@ fn evaluate(
         exact(i128::from(value))?;
     }
 
-    let (lowest, date) = minimum(&before, &inflows, &summary.reserve_changes);
-    let after_free = exact(i128::from(before.free) - price)?;
+    let total = by_account::Schedule::total(&before, &inflows, &summary.reserve_changes)?;
+    let reserved = summary
+        .reserve_changes
+        .get(today)
+        .copied()
+        .unwrap_or_default();
+    let baseline = total.project(today, i128::from(before.liquid), reserved)?;
+    let after = total.project(today, i128::from(before.liquid) - price, reserved)?;
+    let mut book = by_account::calculate(conn, &before, summary.snapshots, &schedule, trial)?;
+    let choice = options
+        .map(|opts| {
+            choice::compare(
+                conn,
+                opts,
+                &mut book,
+                &schedule,
+                choice::Totals {
+                    total,
+                    reserved,
+                    baseline: baseline.clone(),
+                    after: after.clone(),
+                    price,
+                    days: before.days,
+                },
+            )
+        })
+        .transpose()?;
+    let after_free = after.free_closing;
     Ok(PurchasePreview {
         amount,
         salary_title,
-        account_forecast: by_account::calculate(
-            conn,
-            &before,
-            summary.snapshots,
-            &schedule,
-            trial,
-        )?,
+        account_forecast: book.forecast,
+        choice,
         after_free,
         after_per_day: after_free.max(0) / before.days,
-        shortfall: exact((price - lowest).max(0))?,
-        shortfall_date: (lowest < price).then(|| date.to_owned()),
-        before_shortfall: exact((-lowest).max(0))?,
-        before_shortfall_date: (lowest < 0).then(|| date.to_owned()),
+        shortfall: after.needed,
+        shortfall_date: (after.needed > 0).then_some(after.free_minimum_date),
+        before_shortfall: baseline.needed,
+        before_shortfall_date: (baseline.needed > 0).then_some(baseline.free_minimum_date),
         before,
         inflows,
     })

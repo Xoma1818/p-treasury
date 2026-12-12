@@ -1,5 +1,5 @@
 // Типизированный доступ к командам ядра. UI не пишет SQL и не знает о базе.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./reconciledEdit";
 import { rememberSavedSetting } from "./settingsDirectory";
 import type { UiPalette } from "./look";
 import type { Theme } from "./theme";
@@ -300,6 +300,7 @@ export interface TxnFilter {
   quick?: QuickFilter[];
   /** Как в отчётах: возврат — минус расход на дату учёта. */
   counted?: boolean;
+  countedDates?: string[];
   budgetMonth?: string;
   /** Р3 «Крупные»: от этой суммы в минимальных единицах основной валюты. */
   minAmount?: number;
@@ -1519,6 +1520,8 @@ export interface ImportRow {
   maybe: number;
   /** Одинаковые покупки в пересекающихся выписках, у которых отличается время банка. */
   timeConflict?: {
+    canRemember?: boolean;
+    remembered?: boolean;
     incomingStamp: string;
     existingStamp: string;
     existingStamps?: string[];
@@ -1580,7 +1583,8 @@ export interface CsvSample {
 export type BankImportDecision =
   | { action: "link"; transactionId: string }
   | { action: "add" }
-  | { action: "skip" };
+  | { action: "skip" }
+  | { action: "rememberSkip" };
 
 export interface CsvMapping {
   headers: string[];
@@ -1770,7 +1774,9 @@ export const SUB_PERIODS: Record<SubPeriod, string> = {
   year: "в год",
 };
 
+export type SubscriptionState = "active" | "paused" | "cancelled";
 export interface Subscription {
+  state: SubscriptionState;
   key: string;
   payee: string;
   currencyCode: string;
@@ -1789,6 +1795,7 @@ export interface Subscription {
 }
 
 export interface SubscriptionsReport {
+  tracked: { key: string; currencyCode: string; payee: string; state: SubscriptionState; markedOn: string; charges: string[]; chargeCount: number }[];
   baseCurrency: string;
   items: Subscription[];
   yearlyTotal: number;
@@ -1858,6 +1865,7 @@ export interface ImportSaved {
 
 /** Уже загруженное зачисление, для которого подходят несколько покупок. */
 export interface ImportRefundChoice {
+  importId: string;
   creditId: string;
   date: string;
   amount: number;
@@ -2021,6 +2029,7 @@ export interface TransferRule {
 }
 
 export interface UnclearTransfer {
+  importId: string | null;
   canRemember: boolean;
   category: string; rule: TransferRule | null; decisionSource: "manual" | "rule" | null; askOnly: boolean;
   sourceStamp: string | null;
@@ -2516,8 +2525,8 @@ export const api = {
   setGoalShare: (id: string, shareBp: number | null) => invoke<void>("set_goal_share", { id, shareBp }),
   goalSplit: (total: number | null = null) => invoke<GoalSplit>("goal_split", { total }),
   freeUntilIncome: () => invoke<FreeMoney>("free_until_income"),
-  previewPurchase: (amount: number | null = null, baseCurrency: string | null = null) =>
-    invoke<import("./purchase").PurchasePreview>("preview_purchase", { amount, baseCurrency }),
+  previewPurchase: (amount: number | null = null, baseCurrency: string | null = null, options: import("./purchase").PurchaseOptions | null = null) =>
+    invoke<import("./purchase").PurchasePreview>("preview_purchase", { amount, baseCurrency, options }),
   refundInfo: (of: string, except?: string | null) => invoke<RefundInfo>("refund_info", { of, except: except ?? null }),
   createRefund: (input: RefundInput) => invoke<string>("create_refund", { input }),
   updateRefund: (id: string, input: RefundInput) => invoke<void>("update_refund", { id, input }),
@@ -2530,9 +2539,18 @@ export const api = {
   startHabitGoal: (categoryId: string, start: string, target: number) =>
     invoke<void>("start_habit_goal", { categoryId, start, target }),
   finishHabitGoal: (id: string, cancel: boolean) => invoke<void>("finish_habit_goal", { id, cancel }),
-  monthReview: (month: string) => invoke<MonthReview>("month_review", { month }),
+  previewHabitGoal: (scope: import("./habitGoal").HabitScope, replaceId?: string) =>
+    invoke<import("./habitGoal").HabitGoal>("preview_habit_goal", { scope, replaceId: replaceId ?? null }),
+  createHabitGoal: (scope: import("./habitGoal").HabitScope, start: string, target: number, replaceId?: string) =>
+    invoke<void>("create_habit_goal", { scope, start, target, replaceId: replaceId ?? null }),
+  pauseHabitGoal: (id: string, paused: boolean, reason?: string) =>
+    invoke<void>("pause_habit_goal", { id, paused, reason: reason ?? null }),
+  habitGoalHistory: () => invoke<import("./habitGoal").HabitGoal[]>("habit_goal_history"),
+  monthReview: (month: string, accountIds: string[] | null = null) =>
+    invoke<MonthReview>("month_review", { month, accountIds }),
+  closeMonth: (month: string, note: string | null, accountIds: string[] | null = null) =>
+    invoke<void>("close_month", { month, note, accountIds }),
   suggestedMonthReview: () => invoke<string | null>("suggested_month_review"),
-  closeMonth: (month: string, note: string | null) => invoke<void>("close_month", { month, note }),
   reopenMonth: (month: string) => invoke<void>("reopen_month", { month }),
   accountReserves: () => invoke<Record<string, number>>("account_reserves"),
   /** shareBp: доля свободных денег в сотых процента; задаётся тем же шагом отмены. */
@@ -2544,6 +2562,8 @@ export const api = {
   deleteGoal: (id: string) => invoke<void>("delete_goal", { id }),
   goalDeposit: (id: string, date: string, amount: number) => invoke<void>("goal_deposit", { id, date, amount }),
   listSubscriptions: () => invoke<SubscriptionsReport>("list_subscriptions"),
+  setSubscriptionState: (key: string, currencyCode: string, status: SubscriptionState) =>
+    invoke<void>("set_subscription_state", { key, currencyCode, status }),
   hideSubscription: (key: string, currencyCode: string, hide: boolean) => invoke<void>("hide_subscription", { key, currencyCode, hide }),
   yearReview: (year: number) => invoke<YearReview>("year_review", { year }),
   globalSearch: (query: string) => invoke<SearchHit[]>("global_search", { query }),
@@ -2637,6 +2657,7 @@ export interface MonthForecastCheck {
 }
 
 export interface MonthReview {
+  comparison: import("./monthComparison").MonthComparison | null;
   month: string;
   start: string;
   end: string;

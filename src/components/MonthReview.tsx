@@ -1,35 +1,58 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
-import { formatDate, monthGenitive, monthTitle } from "../lib/dates";
+import { formatDate, monthGenitive, monthTitle, today } from "../lib/dates";
 import { useCurrencies } from "../lib/queries";
 import { useUi } from "../lib/store";
+import { currentBudgetGeneration, watchBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
 import { useAction } from "../lib/useAction";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
 import { BalanceChangeLink, restoredBalance } from "./BalanceChange";
+import { MonthSnapshot } from "./MonthSnapshot";
 
 /** 0.29: «Итоги месяца» — что получилось, прогноз против факта, что осталось
  *  проверить, и отметка «Месяц завершён». */
 export function MonthReviewDialog({ month, onClose }: { month: string; onClose: () => void }) {
-  const q = useQuery({ queryKey: ["monthReview", month], queryFn: () => api.monthReview(month) });
+  const [generation] = useState(currentBudgetGeneration);
+  const active = useSyncExternalStore(watchBudgetGeneration, currentBudgetGeneration);
+  const ready = generation !== null && generation === active;
+  const [ids, setIds] = useState<string[] | null>(null);
+  const q = useQuery({
+    queryKey: ["monthReview", month, generation, today(), ids],
+    queryFn: () => api.monthReview(month, ids),
+    placeholderData: old => old?.month === month ? old : undefined,
+    enabled: ready,
+    retry: false,
+  });
   const currencies = useCurrencies().data ?? [];
   const { showTransactions, go } = useUi();
   const [note, setNote] = useState<string | null>(() => restoredBalance()?.reviewNote ?? null);
-  const close = useAction(() => api.closeMonth(month, (note ?? r?.note ?? "").trim() || null));
-  const reopen = useAction(() => api.reopenMonth(month));
-  const r = q.data;
+  const r = ready && !q.isError ? q.data : undefined;
+  const close = useAction(() => withBudgetWrite(generation, () => {
+    const accounts = r?.comparison?.now.accountIds;
+    return api.closeMonth(month, (note ?? r?.note ?? "").trim() || null, accounts?.length ? accounts : ids);
+  }), undefined, { singleSubmit: true, networkMode: "always" });
+  const reopen = useAction(() => withBudgetWrite(generation, () => api.reopenMonth(month)),
+    () => setIds(null), { singleSubmit: true, networkMode: "always" });
+  const writing = close.busy || reopen.busy;
+  const busy = writing || q.isFetching || q.isPlaceholderData;
   const cur = currencies.find((c) => c.code === r?.baseCurrency);
   const m = (v: number, signed?: boolean) => <Money amount={v} symbol={cur?.symbol ?? "₽"} minorUnits={cur?.minorUnits ?? 2} signed={signed} />;
 
   return (
-    <Modal title={`Итоги: ${monthTitle(`${month}-01`).toLowerCase()}`} onClose={onClose} wide>
+    <Modal title={`Итоги: ${monthTitle(`${month}-01`).toLowerCase()}`} onClose={onClose} wide dismissDisabled={writing}>
       {!r ? (
-        <p className="hint">{q.error ? String(q.error) : "Загрузка…"}</p>
+        <p className="hint">{!ready ? "Бюджет сменился. Откройте итоги заново." : q.error ? <>
+          {String(q.error)}{" "}
+          <button type="button" className="link" onClick={() => ids ? setIds(null) : void q.refetch()}>
+            {ids ? "Вернуться ко всем счетам" : "Повторить"}
+          </button>
+        </> : "Загрузка…"}</p>
       ) : (
         <div className="month-review" data-testid="month-review">
           <p className="sub">
-            {formatDate(r.start)} – {formatDate(r.end)}
+            {formatDate(r.start)} – {formatDate(r.end)} · Kazna · все счета
             {r.closedAt && <> · месяц завершён {formatDate(r.closedAt.slice(0, 10))}</>}
           </p>
           <table className="explain">
@@ -53,6 +76,15 @@ export function MonthReviewDialog({ month, onClose }: { month: string; onClose: 
           </table>
 
           <BalanceChangeLink from={r.start} to={r.end} reviewMonth={month} reviewNote={note} />
+
+          {(r.ended || r.closedAt) && <MonthSnapshot comparison={r.comparison} closed={!!r.closedAt}
+            busy={busy} pending={q.isPlaceholderData} onSelect={setIds}
+            onOpen={paymentIds => {
+              if (!busy && generation === currentBudgetGeneration()) {
+                onClose();
+                showTransactions({ paymentIds });
+              }
+            }} />}
 
           <h3>Прогноз и факт</h3>
           {r.forecast ? (
@@ -128,28 +160,28 @@ export function MonthReviewDialog({ month, onClose }: { month: string; onClose: 
           {r.ended && !r.closedAt && (
             <label className="field">
               Заметка о месяце
-              <input name="reviewNote" value={note ?? r.note ?? ""} onChange={(e) => setNote(e.target.value)} placeholder="Например, отпуск, ремонт" />
+              <input name="reviewNote" disabled={writing} value={note ?? r.note ?? ""} onChange={(e) => setNote(e.target.value)} placeholder="Например, отпуск, ремонт" />
             </label>
           )}
           {r.closedAt && r.note && <p className="sub">Заметка: {r.note}</p>}
           <ErrorText error={close.error ?? reopen.error} />
           <div className="actions">
             {r.closedAt && (
-              <button type="button" className="btn" onClick={() => reopen.run()} disabled={reopen.busy}>
+              <button type="button" className="btn" onClick={() => reopen.run()} disabled={busy}>
                 Открыть снова
               </button>
             )}
             <span className="spacer" />
-            <button type="button" className="btn" onClick={onClose}>
+            <button type="button" className="btn" onClick={onClose} disabled={writing}>
               Закрыть
             </button>
             {r.ended && !r.closedAt && (
-              <button type="button" className="btn primary" data-testid="review-close" onClick={() => close.run()} disabled={close.busy} aria-busy={close.busy}>
+              <button type="button" className="btn primary" data-testid="review-close" onClick={() => close.run()} disabled={busy} aria-busy={close.busy}>
                 Месяц завершён
               </button>
             )}
           </div>
-          {!r.ended && <p className="hint">Месяц ещё идёт: завершить его можно после {formatDate(r.end)}. Итоги {monthGenitive(month)} уже можно смотреть.</p>}
+          {!r.ended && !r.closedAt && <p className="hint">Месяц ещё идёт: завершить его можно после {formatDate(r.end)}. Итоги {monthGenitive(month)} уже можно смотреть.</p>}
         </div>
       )}
     </Modal>
@@ -167,19 +199,18 @@ function verdict(diff: number, planned: number): string {
 /** Карточка на Главной в первые дни нового месяца: «Подвести итоги октября». */
 export function MonthReviewBanner() {
   const q = useQuery({ queryKey: ["suggestedMonthReview"], queryFn: api.suggestedMonthReview });
-  const [returnMonth] = useState(() => restoredBalance()?.reviewMonth);
-  const [open, setOpen] = useState(!!returnMonth);
-  const month = (open && returnMonth) || q.data;
+  const [open, setOpen] = useState(() => restoredBalance()?.reviewMonth ?? null);
+  const month = open ?? q.data;
   if (!month) return null;
   return (
     <>
-      <div className="card banner" data-testid="month-review-banner">
+      {q.data && <div className="card banner" data-testid="month-review-banner">
         <span>Месяц закончился. Посмотрите, как изменился остаток и сбылся ли прогноз.</span>
-        <button className="btn primary" onClick={() => setOpen(true)}>
+        <button className="btn primary" onClick={() => setOpen(month)}>
           Итоги {monthGenitive(month)}
         </button>
-      </div>
-      {open && <MonthReviewDialog month={month} onClose={() => setOpen(false)} />}
+      </div>}
+      {open && <MonthReviewDialog month={open} onClose={() => setOpen(null)} />}
     </>
   );
 }

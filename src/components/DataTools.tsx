@@ -131,6 +131,7 @@ function importActionLabel(add: number, link: number, convert: number) {
 }
 
 function previewRowStatus(row: ImportRow, bank: boolean, mapped: boolean, showAmounts: boolean, accountMessages: ReadonlySet<string>, decision?: BankImportDecision) {
+  if (decision?.action === "rememberSkip") return row.timeConflict?.remembered ? "Повтор. Применён ваш выбор для этого файла." : "Повтор. Запомним для этого файла.";
   if (row.timeConflict && decision?.action === "skip") return "Повтор. Пропустим эту строку.";
   if (row.timeConflict && decision?.action === "add") return "Добавим как новую покупку.";
   if (decision?.action === "link") return "Свяжем с выбранной операцией.";
@@ -198,9 +199,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const remaining = reviewRows.filter((r) => !decisions[r.line]);
   const chosen = Object.values(decisions);
   const unresolved = remaining.length;
-  const skipped = chosen.filter((decision) => decision.action === "skip").length;
+  const skipped = chosen.filter((decision) => decision.action === "skip" || decision.action === "rememberSkip").length;
   const pendingRoundings = (preview?.roundings ?? 0) - reviewRows.filter(row =>
-    row.rounding && (!decisions[row.line] || decisions[row.line].action === "skip")).length;
+    row.rounding && (!decisions[row.line] || decisions[row.line].action === "skip" || decisions[row.line].action === "rememberSkip")).length;
   const toLoad = preview ? preview.valid - reviewRows.length + chosen.filter((decision) => decision.action === "add").length + pendingRoundings : 0;
   const toLink = (preview?.linked ?? 0) + chosen.filter((decision) => decision.action === "link").length;
   const actionable = toLoad + (preview?.toTransfers ?? 0) + toLink;
@@ -317,16 +318,20 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
         throw new Error("Файл изменился. Нажмите «Проверить снова» и заново проверьте строки.");
       }
       setPreview(r);
+      const remembered: Record<number, BankImportDecision> = Object.fromEntries(
+        r.rows.filter(row => row.timeConflict?.remembered && row.maybe > 0).map(row => [row.line, { action: "rememberSkip" }]),
+      );
       setRestoreArchived(planRestore);
       setTransferOverrides(overrides);
       if (keepChoices && preview) {
         const previous = new Map(preview.rows.map(row => [row.line, row]));
-        setDecisions(current => Object.fromEntries(r.rows.filter(row =>
+        setDecisions(current => ({ ...remembered, ...Object.fromEntries(r.rows.filter(row =>
           current[row.line] && row.maybe > 0 && JSON.stringify(previous.get(row.line)) === JSON.stringify(row)
           && JSON.stringify(preview.matches?.[row.line]) === JSON.stringify(r.matches?.[row.line])
-        ).map(row => [row.line, current[row.line]])));
+        ).map(row => [row.line, current[row.line]])) }));
         if (rowFilter !== "all" && !r.rows.some(row => importRowFilter(row) === rowFilter)) setRowFilter("all");
       } else {
+        setDecisions(remembered);
         setTransferLine(null);
         filterRows("all");
       }
@@ -623,6 +628,8 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
               {unresolved > 0 && <p role="status">Требуют решения: {unresolved}
                 {remaining.some(row => row.timeConflict) && " · Есть покупки с разницей в одну секунду."}
               </p>}
+              {reviewRows.some(r => r.timeConflict?.remembered && decisions[r.line]?.action === "rememberSkip") &&
+                <p className="hint">Для повторов применён ваш выбор из прошлой загрузки этого файла. Его можно пересмотреть.</p>}
               {chosen.length > 0 && (
                 <label className="statement-revisit">Пересмотреть выбор
                   <select name="statementReviewLine" value="" disabled={pending || saving} onChange={(e) => setReviewLine(Number(e.target.value))}>
@@ -737,7 +744,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       )}
       <div className={loaded ? "ok" : undefined} data-testid={loaded ? "import-done" : undefined} ref={resultFocus} tabIndex={loaded ? -1 : undefined}>
         <PendingStatus busy={importing} result={result ?? undefined}>Сохраняем операции…</PendingStatus>
-        {loaded && !importing && <ImportRefundChoices saveGuard={saveGuard} onBusyChange={setResolvingRefund} />}
+        {loaded && !importing && <ImportRefundChoices importId={loaded.importId || undefined} saveGuard={saveGuard} onBusyChange={setResolvingRefund} />}
         {loaded && loaded.suggested > 0 && (
           <button className="link" data-testid="open-matches" disabled={saving} onClick={() => setNext("matches")}>Разобрать</button>
         )}

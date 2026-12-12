@@ -5,6 +5,7 @@
 //! правилами автокатегорий, затем по категории банка, иначе — «Прочие».
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -86,7 +87,8 @@ fn ext(path: &Path) -> String {
 }
 
 /// Узнать банк и прочитать операции. `Ok(None)` — файл не похож на выписку.
-pub(crate) fn read(path: &Path) -> Result<Option<(Bank, Vec<Op>)>> {
+#[cfg(test)]
+fn read(path: &Path) -> Result<Option<(Bank, Vec<Op>)>> {
     if fs::metadata(path)?.len() > MAX_FILE {
         return Ok(None);
     }
@@ -2740,6 +2742,9 @@ fn shifted_purchase(
         existing_stamp,
         existing_stamps,
         incoming_stamp: stamp.clone(),
+        remembered: false,
+        can_remember: false,
+        fingerprint: None,
         payee: op.payee.clone(),
         sources,
     }))
@@ -5324,6 +5329,62 @@ mod tests {
     /// Выписка загружена без второго счёта (переводы — расходом и доходом), потом
     /// более свежая выписка за пересекающийся период с выбранным счётом: те же
     /// записи становятся переводами (теги и заметки остаются), новых нет.
+    #[test]
+    fn statement_conversion_of_reconciled_entries_requires_confirmation() {
+        for target in [true, false] {
+            check_conversion(target);
+        }
+    }
+
+    fn check_conversion(target: bool) {
+        use crate::{csv_import, reconciliation};
+        let mut db = Storage::open_in_memory().unwrap();
+        crate::categories::seed_defaults(db.conn()).unwrap();
+        let card = account(db.conn(), "Premium");
+        let savings = account(db.conn(), "Накопительный");
+        let path = testdata("tbank-operations-analytics.csv");
+        let conn = db.conn_mut();
+        csv_import::import_with(conn, &path, false, None, Some("")).unwrap();
+        let date = "2027-01-01";
+        let side = if target { &savings } else { &card };
+        let mark = reconciliation::preview(conn, side, date).unwrap();
+        reconciliation::complete(conn, side, date, mark.balance, &mark.revision).unwrap();
+        let p = csv_import::preview_with(conn, &path, None, Some(&savings)).unwrap();
+        let load = |db: &mut Connection, key: Option<&str>| {
+            csv_import::import_confirmed(
+                db,
+                &path,
+                false,
+                None,
+                Some(&savings),
+                csv_import::BankReview {
+                    expected_plan: p.bank_plan_digest.as_deref(),
+                    decisions: &Default::default(),
+                    overrides: &Default::default(),
+                    restore_archived_accounts: false,
+                },
+                key,
+            )
+        };
+        let error = load(conn, None).unwrap_err().to_string();
+        assert!(error.starts_with("KAZNA_RECONCILED|"), "{error}");
+        assert!(!reconciliation::list(conn).unwrap()[0].stale);
+        assert_eq!(
+            csv_import::preview_with(conn, &path, None, Some(&savings))
+                .unwrap()
+                .to_transfers,
+            3
+        );
+        let result = load(conn, error.split('|').nth(1)).unwrap();
+        assert_eq!(result.converted, 3);
+        assert!(
+            crate::import_log::undo_checked(conn, &result.import_id, None)
+                .unwrap_err()
+                .to_string()
+                .starts_with("KAZNA_RECONCILED|")
+        );
+    }
+
     #[test]
     fn fresher_statement_turns_loaded_rows_into_transfers() {
         let mut db = Storage::open_in_memory().unwrap();

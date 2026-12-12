@@ -8,6 +8,8 @@ import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
+import { currentBudgetGeneration } from "../lib/uiPrefs";
+import { ReviewTransfers } from "./StatementReview";
 import { ImportRefundChoices } from "./ImportRefundChoices";
 
 /** «19.10.2026, 14:05» из времени UTC в записи истории. */
@@ -26,22 +28,46 @@ export function useSuggestions() {
 /** История импорта: что и когда загружено, отмена импорта целиком. */
 export function ImportHistoryDialog({ onClose, saveGuard }: { onClose: () => void; saveGuard?: ImportSaveGuard }) {
   const history = useQuery({ queryKey: ["importHistory"], queryFn: api.importHistory }).data;
-  const pending = useSuggestions().data?.length ?? 0;
+  const [importId, setImportId] = useState("");
+  const [transfers, setTransfers] = useState(false);
+  const generation = currentBudgetGeneration();
+  const suggestions = useSuggestions();
+  const refunds = useQuery({ queryKey: ["importRefundChoices", generation], queryFn: api.importRefundChoices, gcTime: 0 });
+  const questions = useQuery({ queryKey: ["transferQuestions", generation, {}], queryFn: () => api.unclearTransfers({}), gcTime: 0 });
+  const inBatch = (q: { importId: string | null }) => !importId || q.importId === importId;
+  const pending = suggestions.data?.filter(inBatch).length ?? 0;
+  const unanswered = questions.data?.filter(q => inBatch(q) && q.decision === null).length ?? 0;
+  const credits = refunds.data?.filter(inBatch).length ?? 0;
   const [matches, setMatches] = useState(false);
   const [resolvingRefund, setResolvingRefund] = useState(false);
   const [confirm, setConfirm] = useState<ImportBatch | null>(null);
-  const undo = useAction(api.importUndo, () => setConfirm(null));
+  const undo = useAction(api.importUndo, () => { setConfirm(null); setImportId(""); });
   const showTransactions = useUi((s) => s.showTransactions);
 
-  if (matches) return <MatchesDialog onClose={() => setMatches(false)} />;
+  if (transfers) return <ReviewTransfers scope={{}} importId={importId} onClose={() => setTransfers(false)} />;
+  if (matches) return <MatchesDialog importId={importId} onClose={() => setMatches(false)} />;
   return (
     <Modal title="История импорта" onClose={onClose} dismissDisabled={resolvingRefund} wide>
-      <ImportRefundChoices saveGuard={saveGuard} onBusyChange={setResolvingRefund} disabled={!!confirm || undo.busy} />
+      <section className="sub-watch" aria-label="Вопросы по загрузке">
+        <label>Вопросы по загрузке{" "}
+          <select aria-label="Загрузка" disabled={resolvingRefund || undo.busy || !!confirm} value={importId} onChange={e => setImportId(e.target.value)}>
+            <option value="">Все файлы</option>
+            {history?.filter(b => !b.undoneAt).map(b => <option value={b.id} key={b.id}>{b.fileName} · {when(b.createdAt)}</option>)}
+          </select>
+        </label>
+        {questions.isError || suggestions.isError || refunds.isError
+          ? <span role="alert">Часть вопросов недоступна. Откройте историю повторно.</span>
+          : questions.isPending || suggestions.isPending || refunds.isPending ? <span role="status">Ищем вопросы…</span>
+            : <span role="status">Совпадения · {pending} · Возвраты · {credits} · Переводы · {unanswered}</span>}
+        {unanswered > 0 && <button className="link" disabled={resolvingRefund || undo.busy || !!confirm}
+          onClick={() => setTransfers(true)}>Уточнить переводы</button>}
+      </section>
+      <ImportRefundChoices key={importId} importId={importId} saveGuard={saveGuard} onBusyChange={setResolvingRefund} disabled={!!confirm || undo.busy} />
       <p className="muted">Каждая загрузка выписки или CSV — вручную или из папки. Отмена импорта удаляет добавленные им операции; ваши записи, с которыми связались строки выписки, остаются как есть.</p>
       {pending > 0 && (
         <p className="warn" data-testid="history-pending">
           Ждут подтверждения совпадений: {pending}.{" "}
-          <button className="link" disabled={resolvingRefund} onClick={() => setMatches(true)}>
+          <button className="link" disabled={resolvingRefund || !!confirm || undo.busy} onClick={() => setMatches(true)}>
             Разобрать
           </button>
         </p>
@@ -61,7 +87,7 @@ export function ImportHistoryDialog({ onClose, saveGuard }: { onClose: () => voi
               </tr>
             </thead>
             <tbody>
-              {history.map((b) => (
+              {history.filter(inHistory => !importId || inHistory.id === importId).map((b) => (
                 <tr key={b.id} data-testid="history-row" className={b.undoneAt ? "dup" : undefined}>
                   <td>
                     {when(b.createdAt)}
@@ -152,9 +178,9 @@ export function StatementMatchSide({ s, label }: { s: MatchSide; label: string }
 }
 
 /** Сомнительные совпадения: связать с записью, объединить в перевод или оставить отдельно. */
-export function MatchesDialog({ onClose }: { onClose: () => void }) {
+export function MatchesDialog({ onClose, importId }: { onClose: () => void; importId?: string }) {
   const suggestions = useSuggestions();
-  const list = suggestions.data;
+  const list = suggestions.data?.filter(s => !importId || s.importId === importId);
   const accept = useAction(api.importAccept);
   const reject = useAction(api.importReject);
   const busy = accept.busy || reject.busy;
@@ -173,6 +199,9 @@ export function MatchesDialog({ onClose }: { onClose: () => void }) {
               <StatementMatchSide s={m.new} label="Строка выписки" />
               <StatementMatchSide s={m.old} label={m.kind === "same" ? "Ваша запись" : m.old.imported ? "Другая выписка" : "Ваша запись"} />
             </div>
+            <p className="hint">{m.kind === "same"
+              ? "Строку выписки свяжем с вашей записью. В журнале останется ваша запись и одно движение по счёту."
+              : "При объединении деньги переместятся между счетами. В режиме без своих переводов сумма не войдёт в доходы и расходы."}</p>
             <div className="actions">
               <span className="muted">{m.kind === "same" ? "Это одна и та же покупка?" : "Это перевод между своими счетами?"}</span>
               <span className="spacer" />

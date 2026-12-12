@@ -12,9 +12,12 @@ use crate::forecast::{self, Item};
 use crate::{accounts, currencies, goals, time, Error, Result};
 
 mod by_account;
+mod choice;
 mod purchase;
+mod series;
 pub use by_account::{AccountForecast, TransferTrial};
-pub use purchase::{account_forecast, preview_purchase, PurchasePreview};
+pub use choice::PurchaseOptions;
+pub use purchase::{account_forecast, preview_card_purchase, preview_purchase, PurchasePreview};
 
 /// Дальше этого ближайший доход не ищем: без него считаем до конца месяца.
 pub const LOOK_AHEAD_DAYS: i64 = 62;
@@ -263,6 +266,8 @@ mod tests {
     use crate::goals::GoalInput;
     use crate::storage::Storage;
     use crate::transactions::{self, TxnInput};
+
+    mod choice_tests;
 
     fn acc(c: &rusqlite::Connection, name: &str, kind: &str, balance: i64) -> String {
         create(

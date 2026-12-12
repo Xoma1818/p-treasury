@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { click, openSettings, waitText } from "./app.mjs";
-import { byTest, localDate, moneyBudget, press } from "./money-budget.mjs";
+import { capture, byTest, localDate, moneyBudget, press } from "./money-budget.mjs";
 
 test("Сдвиг времени покупки на секунду требует выбора, точные повторы занимают свои строки первыми", async t => {
   const { home, today, ledger } = await moneyBudget(t, { Карта: 100_000 });
@@ -42,6 +42,18 @@ test("Сдвиг времени покупки на секунду требуе�
   await press(browser, 'input[name="statement-choice"][value="skip"]');
   await click(browser, "К итогу", dialog);
   await waitText(browser, byTest("statement-save"), /Завершить разбор/);
+  await save(0);
+  assert.deepEqual(await ledger(), before);
+
+  await open("Запомнить", [shifted], /возможные совпадения 1/);
+  await press(browser, byTest("statement-start-review"));
+  await press(browser, 'input[name="statement-choice"][value="rememberSkip"]');
+  await click(browser, "К итогу", dialog);
+  await save(0);
+  await open("Тот же файл", [shifted], /возможные совпадения 1/);
+  await waitText(browser, byTest("statement-totals"), /применён ваш выбор/);
+  await capture(browser,"repeat");
+  assert.equal(await browser.$(byTest("statement-start-review")).isExisting(), false);
   await save(0);
   assert.deepEqual(await ledger(), before);
 

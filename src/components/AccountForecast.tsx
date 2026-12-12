@@ -20,6 +20,15 @@ function sum(a: AccountLine, amount: number) {
   return <Money amount={amount} symbol={a.symbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} wholeUnits={false} />;
 }
 
+export function AccountHistory({ account: a }: { account: AccountLine }) {
+  const check = a.reconciledOn
+    ? (a.reconciliationStale ? "Повторить сверку на " : "Сверено на ") + formatDate(a.reconciledOn)
+    : "Без сверки";
+  return <p className={a.reconciliationStale ? "hint warn" : "hint"} data-testid="forecast-history">
+    {check} · {a.lastEntryOn ? "Последняя запись " + formatDate(a.lastEntryOn) : "Проведённых операций пока нет"}
+  </p>;
+}
+
 export function AccountForecastControl({ plan, refreshing }: { plan: AccountForecast; refreshing: boolean }) {
   const [open, setOpen] = useState(false);
   const settings = useSettings().data;
@@ -63,7 +72,8 @@ function AccountDetails({ plan, refreshing }: { plan: AccountForecast; refreshin
   const targets = plan.accounts.filter(a => sourcesFor(plan, a).length > 0);
   return <div className="account-forecast" data-testid="account-forecast">
     <p className="sub">С {formatDate(plan.today)} по {formatDate(addDays(plan.until, -1))} · по известным платежам.
-      Учитываем остаток сейчас и на конец каждого дня. Порядок списаний внутри дня может отличаться.</p>
+      Учитываем остаток сейчас и на конец каждого дня. Порядок списаний внутри дня может отличаться.
+      Дата последней записи не подтверждает полноту выписки.</p>
     <PendingStatus busy={refreshing}>Обновляем прогноз…</PendingStatus>
     {!!plan.missingRates.length && <p className="hint warn">Неполный расчёт. Не хватает курсов для {plan.missingRates.join(", ")}.</p>}
     {!!plan.unassigned.length && <section className="forecast-unassigned">
@@ -79,11 +89,15 @@ function AccountDetails({ plan, refreshing }: { plan: AccountForecast; refreshin
     <div className="forecast-accounts">
       {plan.accounts.map(a => <section key={a.id} className="forecast-account" data-testid="forecast-account">
         <h3>{a.name}</h3>
+        <AccountHistory account={a} />
         {!a.open && <p className="hint warn">Начальная сумма появится в день открытия счёта. До этого примерить перевод нельзя.</p>}
         <dl className="forecast-stats">
           <div><dt>Сейчас</dt><dd>{sum(a, a.before.start)}</dd></div>
           {!!a.reserved && <div><dt>Из них в резерве</dt><dd>{sum(a, a.reserved)}</dd></div>}
           <div><dt>Минимум · {formatDate(a.before.minimumDate)}</dt><dd>{sum(a, a.before.minimum)}</dd></div>
+          {a.before.freeMinimum != null && a.before.freeMinimumDate &&
+            (a.before.minimum !== a.before.freeMinimum || a.before.minimumDate !== a.before.freeMinimumDate) &&
+            <div><dt>Свободный минимум · {formatDate(a.before.freeMinimumDate)}</dt><dd>{sum(a, a.before.freeMinimum)}</dd></div>}
           <div><dt>В конце срока</dt><dd>{sum(a, a.before.closing)}</dd></div>
         </dl>
         <Risks account={a} data={a.before} />

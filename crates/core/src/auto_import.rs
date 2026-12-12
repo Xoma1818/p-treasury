@@ -319,6 +319,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                     if let Some((bank, ops)) = &bank {
                         bank_import::remember(&tx, *bank, ops, &parsed, None)?;
                     }
+                    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
                     let complete = extra.all_movements_valid(&parsed);
                     let saved = csv_import::save_rows(
                         &tx,
@@ -329,6 +330,15 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                         &extra.refunds,
                         res.skipped,
                     );
+                    let saved = saved.and_then(|s| {
+                        guard.check(&tx, None, None).map_err(|e| match e {
+                            Error::Validation(msg) if msg.starts_with("KAZNA_RECONCILED|") => {
+                                Error::Validation(import_log::BANK_REVIEW_REQUIRED.into())
+                            }
+                            other => other,
+                        })?;
+                        Ok(s)
+                    });
                     match saved {
                         Ok(s) => {
                             crate::reconciliation::record_import(

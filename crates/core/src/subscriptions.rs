@@ -44,6 +44,7 @@ pub struct Subscription {
     pub next_date: String,
     /// Скрыта пользователем («это не подписка»).
     pub hidden: bool,
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,10 +52,14 @@ pub struct Subscription {
 pub struct SubscriptionsReport {
     pub base_currency: String,
     pub items: Vec<Subscription>,
+    pub tracked: Vec<tracking::Watch>,
     /// Сумма в год по видимым подпискам.
     pub yearly_total: i64,
     pub monthly_total: i64,
 }
+
+mod tracking;
+pub use tracking::set_state;
 
 struct Period {
     name: &'static str,
@@ -149,17 +154,24 @@ pub fn list(conn: &Connection, today: &str) -> Result<SubscriptionsReport> {
     let today_d = time::parse_date(today)?;
     let base = currencies::base_currency(conn)?;
     let visibility = Visibility::load(conn)?;
-    let groups = payments(conn, today)?;
+    let groups = payments_since(conn, today, 800)?;
+    let tracked = tracking::load(conn, today)?;
     let mut items = Vec::new();
     for (group, pays) in groups {
-        if let Some(s) = detect(
-            conn,
-            &group.0,
-            &pays,
-            today_d,
-            &base,
-            visibility.hidden(&group),
-        )? {
+        let start = pays.partition_point(|p| p.date < today_d - Duration::days(LOOKBACK_DAYS));
+        let hidden = visibility.hidden(&group);
+        let mut found = detect(conn, &group.0, &pays[start..], today_d, &base, hidden)?;
+        if found.is_none() && start > 0 && pays.len() - start <= 2 {
+            found = detect(conn, &group.0, &pays, today_d, &base, hidden)?
+                .filter(|s| s.period == "year");
+        }
+        if let Some(mut s) = found {
+            if let Some(w) = tracked
+                .iter()
+                .find(|w| w.key == s.key && w.currency_code == s.currency_code)
+            {
+                s.state.clone_from(&w.state);
+            }
             items.push(s);
         }
     }
@@ -172,12 +184,13 @@ pub fn list(conn: &Connection, today: &str) -> Result<SubscriptionsReport> {
     });
     let yearly_total: i64 = items
         .iter()
-        .filter(|s| !s.hidden)
+        .filter(|s| !s.hidden && s.state == "active")
         .filter_map(|s| s.yearly)
         .sum();
     Ok(SubscriptionsReport {
         base_currency: base,
         items,
+        tracked,
         yearly_total,
         monthly_total: (yearly_total as f64 / 12.0).round() as i64,
     })
@@ -186,8 +199,16 @@ pub fn list(conn: &Connection, today: &str) -> Result<SubscriptionsReport> {
 /// Расходы с получателем за последние `LOOKBACK_DAYS` дней, по получателю
 /// (без учёта регистра) и валюте, по дате.
 fn payments(conn: &Connection, today: &str) -> Result<HashMap<(String, String), Vec<Payment>>> {
+    payments_since(conn, today, LOOKBACK_DAYS)
+}
+
+fn payments_since(
+    conn: &Connection,
+    today: &str,
+    days: i64,
+) -> Result<HashMap<(String, String), Vec<Payment>>> {
     let today_d = time::parse_date(today)?;
-    let since = (today_d - Duration::days(LOOKBACK_DAYS)).to_string();
+    let since = (today_d - Duration::days(days)).to_string();
     let mut stmt = conn.prepare(
         "SELECT t.date, t.amount, trim(t.payee), c.name, a.currency_code, cur.symbol, cur.minor_units, t.id
          FROM counted_transactions t
@@ -274,7 +295,14 @@ pub fn price_rises(
     let base = currencies::base_currency(conn)?;
     let visibility = Visibility::load(conn)?;
     let mut out = Vec::new();
+    let mut stmt = conn.prepare("SELECT payee,currency_code FROM subscription_status")?;
+    let inactive = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
     for (group, pays) in payments(conn, today)? {
+        if inactive.contains(&group) {
+            continue;
+        }
         let Some((last, before)) = pays.split_last() else {
             continue;
         };
@@ -396,6 +424,7 @@ fn detect(
         last_date: last.date.to_string(),
         next_date: next.to_string(),
         hidden,
+        state: "active".into(),
     }))
 }
 
@@ -452,6 +481,7 @@ pub fn due_unnotified(conn: &Connection, today: &str) -> Result<Vec<Subscription
         .into_iter()
         .filter(|s| {
             !s.hidden
+                && s.state == "active"
                 && (today..=tomorrow.as_str()).contains(&s.next_date.as_str())
                 && legacy.get(&s.key) != Some(&s.next_date)
                 && notified.get(&series_key(s)) != Some(&s.next_date)
@@ -554,6 +584,50 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn cancelled_series_tracks_charges_even_after_losing_its_rhythm() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        seed_category(c);
+        let acc = card(c, "RUB");
+        for date in ["2026-01-03", "2026-02-03", "2026-03-03"] {
+            spend(c, &acc, date, 12000, "Кино");
+        }
+        let day = "2026-03-03";
+        let change = |state| set_state(c, "кино", "RUB", state, day).unwrap();
+        assert_eq!(list(c, day).unwrap().yearly_total, 144000);
+        change("paused");
+        assert_eq!(list(c, day).unwrap().yearly_total, 0);
+        change("active");
+        assert_eq!(list(c, day).unwrap().yearly_total, 144000);
+        change("cancelled");
+        spend(c, &acc, "2026-03-02", 400, "Кино");
+        assert!(list(c, day).unwrap().tracked[0].charges.is_empty());
+        let again = spend(c, &acc, day, 15000, "КИНО");
+        assert_eq!(
+            list(c, "2027-06-01").unwrap().tracked[0].charges,
+            vec![again]
+        );
+        set_state(c, "кино", "RUB", "cancelled", "2026-03-15").unwrap();
+        let late = spend(c, &acc, "2026-03-08", 10000, "Кино");
+        let report = list(c, "2026-03-16").unwrap();
+        assert_eq!(report.tracked[0].marked_on, day);
+        assert_eq!(report.tracked[0].charges, vec![late.clone()]);
+        let extra = spend(c, &acc, "2026-03-08", 5000, "Кино");
+        c.execute(
+            "UPDATE transactions SET split_id='receipt' WHERE id IN (?1,?2)",
+            [&late, &extra],
+        )
+        .unwrap();
+        let grouped = list(c, "2026-03-16").unwrap();
+        assert_eq!(grouped.tracked[0].charges.len(), 2);
+        assert_eq!(grouped.tracked[0].charge_count, 1);
+        set_state(c, "кино", "RUB", "cancelled", "2026-03-16").unwrap();
+        assert!(list(c, "2026-03-16").unwrap().tracked[0].charges.is_empty());
+        change("active");
+        assert!(list(c, day).unwrap().tracked.is_empty());
     }
 
     #[test]
