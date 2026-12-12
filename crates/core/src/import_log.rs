@@ -1482,14 +1482,15 @@ fn restore_linked_owner(
     attached: &str,
 ) -> Result<()> {
     // Если после привязки изменили сам ответ, тип или счёт, этот выбор
-    // важнее прежнего снимка. У старых привязок нет поля linkedOwner.
+    // важнее прежнего снимка. До схемы 43 при привязке запись сохраняли
+    // только перед установкой «Свой», поэтому для таких снимков ожидаем 1.
     let restored = conn.execute(
         "UPDATE transactions AS t SET unpaired_own_transfer=json_extract(c.row_json,'$.unpaired_own_transfer')
          FROM import_converts AS c
          WHERE c.import_id=?1 AND c.transaction_id=?2 AND t.id=c.transaction_id
            AND t.account_id=json_extract(c.row_json,'$.account_id') AND t.type=json_extract(c.row_json,'$.type')
            AND t.debt_id IS NULL AND NOT t.refund AND t.split_id IS NULL AND t.spread_months IS NULL
-           AND t.unpaired_own_transfer=coalesce(json_extract(c.attached_json,'$.linkedOwner'),t.unpaired_own_transfer)",
+           AND t.unpaired_own_transfer=coalesce(json_extract(c.attached_json,'$.linkedOwner'),1)",
         params![import_id, id],
     )?;
     if restored == 1 {

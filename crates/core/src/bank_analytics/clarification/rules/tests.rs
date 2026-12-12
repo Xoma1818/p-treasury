@@ -186,6 +186,32 @@ fn owner_conflict_includes_manual_own_and_never_automatically_links_or_adds() {
 }
 
 #[test]
+fn undo_legacy_own_link_keeps_a_subsequent_manual_income() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.csv");
+    let mut db = with_rule(&file);
+    let id = manual_credit(&mut db, "Ручной платёж", true);
+    let overrides = [(2, csv_import::UNPAIRED_OWN.to_string())].into();
+    let preview =
+        csv_import::preview_with_transfers(db.conn(), &file, None, None, &overrides).unwrap();
+    let batch = reviewed(&mut db, &file, &preview, &overrides, Some(&id)).unwrap();
+    // В схеме 42 привязка снимала состояние только для отметки «Свой».
+    // В снимке ещё не было нового ответа и источника решения.
+    let c = db.conn();
+    assert_eq!(
+        c.execute(
+            "UPDATE import_converts SET attached_json=json_remove(attached_json,'$.linkedOwner','$.ownerSource')
+             WHERE transaction_id=?1 AND import_id=?2",
+            rusqlite::params![id, batch.import_id],
+        ).unwrap(), 1
+    );
+    transactions::set_unpaired_own_transfer(c, &id, false).unwrap();
+    assert_eq!(import_log::undo(c, &batch.import_id).unwrap(), 0);
+    assert!(!transactions::get(c, &id).unwrap().unpaired_own_transfer);
+    assert_eq!(amounts(&db), (100_000, 70_000));
+}
+
+#[test]
 fn undo_owner_link_keeps_later_amount_note_and_tag() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("card.csv");
