@@ -19,14 +19,21 @@ interface Props {
   onAccept: (decision: BankImportDecision) => void;
 }
 
+export function validStatementChoice(choice: BankImportDecision | undefined, matches: MatchSide[], used: Set<string>, canLink: boolean) {
+  if (choice?.action !== "link") return choice;
+  const side = matches.find((s) => s.id === choice.transactionId);
+  return canLink && side && !side.linkBlockedReason && !used.has(side.id) ? choice : undefined;
+}
+
 export function StatementRowReview({ row, currencySymbol, matches, bank, showAmounts, used, initial, hasNext, onBack, onAccept }: Props) {
-  const [decision, setDecision] = useState(initial);
+  const [choice, setDecision] = useState(initial);
   const currencies = useCurrencies().data;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const sign = row.type === "Расход" ? "−" : row.type === "Доход" ? "+" : "";
   const fullTransfer = bank && row.type === "Перевод";
   const canLink = bank && !fullTransfer;
+  const decision = validStatementChoice(choice, matches, used, canLink);
   const hiddenMoney = <><span aria-hidden="true">{HIDDEN_AMOUNT}</span><span className="sr-only">Сумма скрыта</span></>;
   const amount = sign ? sign + row.amount.replace(/^[+−-]/, "") : row.amount;
   const balanceChange = sign && currencySymbol && !row.toTransfer
@@ -56,15 +63,18 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
             const shown = (credit ? s.toAmount : null) ?? (s.type === "income" ? s.amount : -s.amount);
             const currency = currencies?.find((c) => c.code === code);
             const taken = canLink && used.has(s.id);
-            const Option = canLink ? "label" : "div";
+            const linkable = canLink && !s.linkBlockedReason;
+            const Option = linkable ? "label" : "div";
             return (
               <Option className="statement-review-option" key={s.id}>
-                {canLink && <input type="radio" name="statement-choice" value={`link:${s.id}`}
+                {linkable && <input type="radio" name="statement-choice" value={`link:${s.id}`}
                   checked={decision?.action === "link" && decision.transactionId === s.id} disabled={taken}
                   onChange={() => setDecision({ action: "link", transactionId: s.id })} />}
                 <span className="statement-review-description">
-                  <strong>{canLink ? `Связать с записью ${index + 1}` : `Запись ${index + 1}`} · {s.payee || s.category || s.account}</strong>
+                  <strong>{linkable ? `Связать с записью ${index + 1}` : `Запись ${index + 1}`} · {s.payee || s.category || s.account}</strong>
                   <span>{formatDate(s.date)} · {s.account}{s.toAccount && ` → ${s.toAccount}`}</span>
+                  {s.unpairedOwnTransfer && <span className="hint">Свой перевод без второго счёта</span>}
+                  {s.linkBlockedReason && <span className="hint">{s.linkBlockedReason}</span>}
                   {s.category && <span className="hint">{s.category}</span>}
                   {showAmounts && s.note && <span className="hint">{s.note}</span>}
                   {s.parts > 0 && <span className="hint">Частей чека: {s.parts}</span>}

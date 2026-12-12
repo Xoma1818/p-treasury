@@ -400,7 +400,8 @@ pub(crate) fn marks(
 ) -> Result<Vec<Mark>> {
     plan(conn, bank, inputs, reserved, unpaired_own)?
         .into_iter()
-        .map(|(list, sure)| {
+        .enumerate()
+        .map(|(i, (list, sure))| {
             Ok(match (list.first(), sure) {
                 (Some(c), true) => {
                     let s = side(conn, &c.id)?;
@@ -421,7 +422,14 @@ pub(crate) fn marks(
                     let examples = list
                         .iter()
                         .take(MAX_CANDIDATES)
-                        .map(|c| side(conn, &c.id))
+                        .map(|c| {
+                            let mut matched = side(conn, &c.id)?;
+                            if reserved.manual_owners.contains(&i) {
+                                matched.link_blocked_reason =
+                                    owner_link_problem(conn, c, unpaired_own[i])?;
+                            }
+                            Ok(matched)
+                        })
                         .collect::<Result<Vec<_>>>()?;
                     Mark::Doubt(list.len(), examples)
                 }
@@ -632,10 +640,18 @@ pub(crate) fn save_entries(
         let raw = source_payee.or(t.payee.as_deref());
         match decision {
             WriteDecision::Link(candidate, automatic) => {
-                if reserved.manual_owners.contains(&i) {
-                    set_linked_owner(conn, &import_id, candidate, unpaired_own[i])?;
+                let confirm_own = !automatic
+                    && reserved.review_owners.contains(&i)
+                    && !candidate.transfer
+                    && conn.query_row(
+                        "SELECT unpaired_own_transfer FROM transactions WHERE id=?1",
+                        [&candidate.id],
+                        |r| r.get::<_, bool>(0),
+                    )?;
+                if reserved.manual_owners.contains(&i) || confirm_own {
+                    set_linked_owner(conn, &import_id, candidate, confirm_own || unpaired_own[i])?;
                 } else if unpaired_own.get(i) == Some(&true) && !candidate.transfer {
-                    remember_convert(conn, &import_id, &candidate.id, "update", None)?;
+                    remember_linked_owner(conn, &import_id, &candidate.id, true)?;
                     transactions::set_own_flag(conn, &candidate.id, true)?;
                 }
                 link(conn, candidate, t, source_payee, &import_id, automatic)?;
@@ -717,30 +733,49 @@ pub(crate) fn save_entries(
     Ok(out)
 }
 
-/// Меняем владельца только при двух явных решениях: кто перевёл и с какой
-/// записью связать. Противоречащую отметку в журнале не переписываем.
+/// Неподходящее совпадение остаётся в списке для разбора: иначе строка
+/// загрузилась бы второй раз. Проверка общая для предпросмотра и записи.
+fn owner_link_problem(
+    conn: &Connection,
+    candidate: &Candidate,
+    own: bool,
+) -> Result<Option<&'static str>> {
+    const CONFLICT: &str =
+        "В журнале уже указан другой владелец. Проверьте перевод или выберите другую запись.";
+    if candidate.transfer {
+        return Ok((!own).then_some(CONFLICT));
+    }
+    let (ineligible, conflict): (bool, bool) = conn.query_row(
+        "SELECT t.split_id IS NOT NULL OR t.debt_id IS NOT NULL OR t.refund OR t.spread_months IS NOT NULL
+            OR EXISTS(SELECT 1 FROM transactions r WHERE r.refund_of=t.id),
+            t.unpaired_own_transfer<>?2 AND (t.unpaired_own_transfer OR
+            EXISTS(SELECT 1 FROM transfer_decisions WHERE transaction_id=t.id))
+         FROM transactions t WHERE t.id=?1",
+        params![candidate.id, own],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(if ineligible {
+        Some("У чека, долга, распределённой операции или покупки с возвратом нельзя изменить владельца перевода.")
+    } else {
+        conflict.then_some(CONFLICT)
+    })
+}
+
+/// При явном выборе владельца или подтверждении ручного своего перевода
+/// банковская аналитика получает тот же ответ, что и журнал.
 fn set_linked_owner(
     conn: &Connection,
     import_id: &str,
     candidate: &Candidate,
     own: bool,
 ) -> Result<()> {
-    if candidate.transfer && own {
+    if let Some(reason) = owner_link_problem(conn, candidate, own)? {
+        return invalid(reason);
+    }
+    if candidate.transfer {
         return Ok(());
     }
-    let conflict: bool = conn.query_row(
-        "SELECT t.unpaired_own_transfer<>?2 AND (t.unpaired_own_transfer OR
-            EXISTS(SELECT 1 FROM transfer_decisions WHERE transaction_id=t.id))
-         FROM transactions t WHERE t.id=?1",
-        params![candidate.id, own],
-        |r| r.get(0),
-    )?;
-    if candidate.transfer || conflict {
-        return invalid(
-            "В журнале уже указан другой владелец. Проверьте перевод или выберите другую запись.",
-        );
-    }
-    remember_convert(conn, import_id, &candidate.id, "update", None)?;
+    remember_linked_owner(conn, import_id, &candidate.id, own)?;
     transactions::set_own_flag(conn, &candidate.id, own)?;
     conn.execute(
         "INSERT INTO transfer_decisions(transaction_id,account_id,by_rule)
@@ -969,6 +1004,8 @@ pub fn undo(conn: &Connection, import_id: &str) -> Result<usize> {
 pub struct Side {
     pub id: String,
     pub unpaired_own_transfer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_blocked_reason: Option<&'static str>,
     #[serde(rename = "type")]
     pub kind: String,
     pub date: String,
@@ -1023,6 +1060,7 @@ pub(crate) fn side(conn: &Connection, id: &str) -> Result<Side> {
         |r| {
             Ok(Side {
                 id: r.get(0)?,
+                link_blocked_reason: None,
                 kind: r.get(1)?,
                 date: r.get(2)?,
                 amount: r.get(3)?,
@@ -1421,6 +1459,46 @@ fn restore_exprs(conn: &Connection) -> Result<(Vec<String>, Vec<String>)> {
     Ok((names, values))
 }
 
+/// Привязка меняет только решение. Сумма, заметка и теги ручной записи
+/// могут измениться после загрузки и не должны участвовать в её отмене.
+fn remember_linked_owner(conn: &Connection, import_id: &str, id: &str, own: bool) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO import_converts(import_id,transaction_id,kind,from_import,row_json,attached_json)
+             SELECT ?1,t.id,'update',t.import_id,
+                    json_object('account_id',t.account_id,'type',t.type,'unpaired_own_transfer',t.unpaired_own_transfer),
+                    json_object('ownerSource',{OWNER_SOURCE},'linkedOwner',?3)
+             FROM transactions t WHERE t.id=?2"
+        ),
+        params![import_id, id, own],
+    )?;
+    Ok(())
+}
+
+fn restore_linked_owner(
+    conn: &Connection,
+    import_id: &str,
+    id: &str,
+    attached: &str,
+) -> Result<()> {
+    // Если после привязки изменили сам ответ, тип или счёт, этот выбор
+    // важнее прежнего снимка. У старых привязок нет поля linkedOwner.
+    let restored = conn.execute(
+        "UPDATE transactions AS t SET unpaired_own_transfer=json_extract(c.row_json,'$.unpaired_own_transfer')
+         FROM import_converts AS c
+         WHERE c.import_id=?1 AND c.transaction_id=?2 AND t.id=c.transaction_id
+           AND t.account_id=json_extract(c.row_json,'$.account_id') AND t.type=json_extract(c.row_json,'$.type')
+           AND t.debt_id IS NULL AND NOT t.refund AND t.split_id IS NULL AND t.spread_months IS NULL
+           AND t.unpaired_own_transfer=coalesce(json_extract(c.attached_json,'$.linkedOwner'),t.unpaired_own_transfer)",
+        params![import_id, id],
+    )?;
+    if restored == 1 {
+        restore_owner(conn, id, attached)?;
+    }
+    // unconvert и undo удалят снимок и связь вместе с остальными строками загрузки.
+    Ok(())
+}
+
 /// Снимок операции перед тем, как свежая выписка её изменит (см. [`convert_to_transfer`]).
 fn remember_convert(
     conn: &Connection,
@@ -1512,18 +1590,25 @@ fn restore_set(conn: &Connection) -> Result<Vec<(String, String)>> {
 /// Запись `id`, которую выписка `import_id` сделала переводом, — снова как была.
 /// Связи строк банка, добавленные вместе со второй стороной, уходят.
 fn restore_update(conn: &Connection, import_id: &str, id: &str) -> Result<()> {
-    let set = restore_set(conn)?;
-    let snapshot: Option<(String, String)> = conn
+    let snapshot: Option<(String, String, bool)> = conn
         .query_row(
-            "SELECT tags_json, attached_json FROM import_converts
+            "SELECT tags_json, attached_json, json_type(attached_json,'$.linkedOwner') IS NOT NULL
+                OR (from_import IS NULL AND EXISTS (
+                    SELECT 1 FROM import_links l WHERE l.import_id=?1 AND l.transaction_id=?2
+                    AND l.account_id=json_extract(row_json,'$.account_id') AND l.kind=json_extract(row_json,'$.type')))
+             FROM import_converts
              WHERE import_id = ?1 AND transaction_id = ?2 AND kind = 'update'",
             params![import_id, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((tags, attached)) = snapshot else {
+    let Some((tags, attached, linked_owner)) = snapshot else {
         return Ok(());
     };
+    if linked_owner {
+        return restore_linked_owner(conn, import_id, id, &attached);
+    }
+    let set = restore_set(conn)?;
     let cols = set
         .iter()
         .map(|(n, _)| n.as_str())

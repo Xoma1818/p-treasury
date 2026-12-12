@@ -1881,6 +1881,7 @@ export interface ImportBatch {
 
 export interface MatchSide {
   unpairedOwnTransfer?: boolean;
+  linkBlockedReason?: string | null;
   id: string;
   type: string;
   date: string;

@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
-import type { UnclearTransfer } from "../lib/api";
+import type { MatchSide, UnclearTransfer } from "../lib/api";
+import { validStatementChoice } from "./StatementRowReview";
 import { nextTransfer, simpleScope, transferDraft } from "./StatementReview";
 
 describe("Разбор выписки", () => {
+  it("снимает недоступную привязку без автоматического выбора добавления", () => {
+    const side = { id: "receipt" } as MatchSide;
+    const link = { action: "link", transactionId: side.id } as const;
+    expect(validStatementChoice(link, [side], new Set(), true)).toEqual(link);
+    expect(validStatementChoice(link, [{ ...side, linkBlockedReason: "Чек из нескольких частей" }], new Set(), true)).toBeUndefined();
+    expect(validStatementChoice(link, [], new Set(), true)).toBeUndefined();
+    expect(validStatementChoice(link, [side], new Set([side.id]), true)).toBeUndefined();
+    expect(validStatementChoice(link, [side], new Set(), false)).toBeUndefined();
+    expect(validStatementChoice({ action: "skip" }, [], new Set(), false)).toEqual({ action: "skip" });
+  });
+
   it("оставляет подсказку без ответа и сбрасывает выбор при изменении строки", () => {
     const row = { revision: "a", decision: null, rule: { own: true, askOnly: true } } as UnclearTransfer;
     const initial = transferDraft(row);
