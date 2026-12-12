@@ -126,7 +126,8 @@ export function ImportHistoryDialog({ onClose, saveGuard }: { onClose: () => voi
 
 export function StatementMatchSide({ s, label }: { s: MatchSide; label: string }) {
   const currency = useCurrencies().data?.find((c) => c.code === s.currency);
-  const what = s.type === "transfer" ? `Перевод → ${s.toAccount ?? ""}` : s.parts > 0 ? `Чек из ${s.parts} частей` : (s.category ?? "");
+  const what = s.unpairedOwnTransfer ? "Свой перевод без второго счёта"
+    : s.type === "transfer" ? `Перевод → ${s.toAccount ?? ""}` : s.parts > 0 ? `Чек из ${s.parts} частей` : (s.category ?? "");
   return (
     <div className="match-side">
       <div className="hint">{label}</div>

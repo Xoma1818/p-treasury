@@ -8,9 +8,9 @@ use regex::Regex;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{after_month, summarize, FreeMoney, Plan};
+use super::{after_month, summarize, FreeMoney, Horizon, Plan};
 use crate::error::invalid;
-use crate::forecast::{self, Item};
+use crate::forecast::{self, Item, ScheduleScope};
 use crate::Result;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,7 +90,7 @@ pub fn preview_purchase(
     amount: Option<i64>,
     base_currency: Option<&str>,
 ) -> Result<PurchasePreview> {
-    let mut plan = Plan::new(conn, today)?;
+    let mut plan = Plan::new(conn, today, Horizon::Salary)?;
     if amount.is_some_and(|value| value <= 0) {
         return invalid("Введите цену покупки больше нуля");
     }
@@ -100,7 +100,9 @@ pub fn preview_purchase(
     let price = i128::from(amount.unwrap_or_default());
     exact(price)?;
     let categories = salary_categories(conn)?;
-    let mut schedule = forecast::scheduled_items(conn, today, &plan.last, &plan.skip)?;
+    let available = plan.accounts.iter().map(|a| a.id.as_str()).collect();
+    let mut schedule =
+        forecast::scheduled_items(conn, today, &plan.last, ScheduleScope::Purchase(&available))?;
     schedule.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
     let salary = schedule.iter().position(|i| {
         i.ordinary_income

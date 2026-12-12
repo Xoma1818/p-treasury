@@ -170,13 +170,15 @@ fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::Reserve
             Some((row.raw_payee.as_ref()?, row.bank_legs.first()?))
         })
         .collect();
-    if credits.is_empty() {
-        return reserved;
-    }
     let plain = parsed.iter().enumerate().filter(|(i, p)| {
         p.input.is_some() && p.convert.is_none() && !refunds.iter().any(|r| r.index == *i)
     });
     for (index, (_, row)) in plain.enumerate() {
+        if row.row.owner_source == Some(OwnerSource::Ask) {
+            reserved.review_owners.insert(index);
+        } else if row.row.owner_source == Some(OwnerSource::Manual) {
+            reserved.manual_owners.insert(index);
+        }
         let Some(p) = row.bank_legs.first().filter(|p| p.signed_amount < 0) else {
             continue;
         };

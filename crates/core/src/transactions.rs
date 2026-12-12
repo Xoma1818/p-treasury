@@ -2792,14 +2792,40 @@ mod tests {
     fn daily_net_follows_filters_ledger_and_bank_without_paging() {
         let f = fx();
         let c = f.db.conn();
-        for (day, amount) in [("2026-10-02", 123), ("2026-10-02", 277), ("2026-10-03", 55)] {
-            create(c, &txn("expense", day, &f.card, amount, Some(&f.food))).unwrap();
-        }
-        create(
-            c,
-            &txn("income", "2026-10-03", &f.card, 500, Some(&f.salary)),
+        use crate::bank_analytics::{save_leg, BankLeg};
+        c.execute(
+            "INSERT INTO import_batches(id, created_at, origin, file_name)
+             VALUES ('statement', '2026-10-04', 'manual', 'учебная.csv')",
+            [],
         )
         .unwrap();
+        for (day, signed) in [
+            ("2026-10-02", -123i64),
+            ("2026-10-02", -277),
+            ("2026-10-03", -55),
+            ("2026-10-03", 500),
+        ] {
+            let (kind, category) = if signed < 0 {
+                ("expense", &f.food)
+            } else {
+                ("income", &f.salary)
+            };
+            let id = create(c, &txn(kind, day, &f.card, signed.abs(), Some(category))).unwrap();
+            save_leg(
+                c,
+                &id,
+                &BankLeg {
+                    account_id: f.card.clone(),
+                    date: day.into(),
+                    signed_amount: signed,
+                    category: "Обычная".into(),
+                    in_analytics: Some(true),
+                    source_stamp: None,
+                },
+                "statement",
+            )
+            .unwrap();
+        }
         let scope = Filter {
             limit: Some(1),
             ..Default::default()

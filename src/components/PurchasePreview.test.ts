@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { freeBalanceQuery, type PurchasePreview } from "../lib/purchase";
+import { freeBalanceQuery, samePurchasePlan, type PurchasePreview } from "../lib/purchase";
 import { FreeBalance, PurchaseResult } from "./PurchasePreview";
 
 const currency = { code: "JPY", name: "Иена", symbol: "¥", minorUnits: 0 };
@@ -64,4 +64,16 @@ it("не обещает покупку при пропущенном курсе"
   const html = result({ ...preview, before: { ...preview.before, missingRates: ["EUR"] } });
   expect(html).toContain("Добавьте курс для EUR");
   expect(html).not.toMatch(/хватит|¥/);
+});
+
+it("повторная проверка нужна после изменения баланса или даты платежа, но не после перечитывания того же плана", () => {
+  const payment = { kind: "cleared" as const, title: "Аренда", date: "2026-10-12", amount: 7000 };
+  const plan = { ...preview, before: { ...preview.before, payments: [payment] } };
+  const initial = { ...structuredClone(plan), amount: null, afterFree: 1345, afterPerDay: 269 };
+  expect(samePurchasePlan(initial, plan)).toBe(true);
+  expect(samePurchasePlan(initial, { ...plan, before: { ...plan.before, liquid: 456 } })).toBe(false);
+  expect(samePurchasePlan(initial, {
+    ...plan, before: { ...plan.before, payments: [{ ...payment, date: "2026-10-11" }] },
+  })).toBe(false);
+  expect(samePurchasePlan(initial, { ...plan, before: { ...plan.before, missingRates: ["USD"] } })).toBe(false);
 });

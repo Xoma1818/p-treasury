@@ -1,11 +1,11 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Calculator } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Currency } from "../lib/api";
 import { formatDate } from "../lib/dates";
 import { useFine } from "../lib/fine";
 import { formatMoney, parseAmount } from "../lib/money";
-import { freeBalanceQuery, freePeriod, type PurchasePreview } from "../lib/purchase";
+import { freeBalanceQuery, freePeriod, samePurchasePlan, type PurchasePreview } from "../lib/purchase";
 import { useCurrencies, useSettings } from "../lib/queries";
 import { AmountInput, Field } from "./Fields";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
@@ -59,31 +59,48 @@ export function PurchaseDialog({ date, onClose }: { date: string; onClose: () =>
       {error ? <ErrorText error={String(error)} />
         : !plan.data || currencies.isPending ? <PendingStatus busy>Загружаем данные…</PendingStatus>
         : !currency ? <ErrorText error="Не удалось определить основную валюту." />
-        : <PurchaseForm key={date + currency.code} currency={currency} onClose={onClose} />}
+        : <PurchaseForm key={currency.code} currency={currency} plan={plan.data} refreshing={plan.isFetching} onClose={onClose} />}
     </Modal>
   );
 }
 
-function PurchaseForm({ currency, onClose }: { currency: Currency; onClose: () => void }) {
+function PurchaseForm({ currency, plan, refreshing, onClose }: {
+  currency: Currency; plan: PurchasePreview; refreshing: boolean; onClose: () => void;
+}) {
+  const client = useQueryClient();
   const [text, setText] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const [changed, setChanged] = useState(false);
   const privacy = useFormAmounts(currency.code);
   // Запрос только по кнопке. После правки поля старый результат уже не подходит.
   const check = useMutation({
     mutationFn: (price: number) => api.previewPurchase(price, currency.code),
+    onSuccess: result => {
+      if (!samePurchasePlan(plan, result)) {
+        void client.invalidateQueries({ queryKey: ["previewPurchase"] });
+      }
+    },
     networkMode: "always",
     gcTime: 0,
     retry: false,
   });
+  const stale = check.data !== undefined && !samePurchasePlan(plan, check.data);
+  const reset = check.reset;
+  useEffect(() => {
+    if (!stale) return;
+    reset();
+    setChanged(true);
+  }, [stale, reset]);
   const price = parseAmount(text, currency.minorUnits);
   return (
     <form className="form purchase-form" data-testid="purchase-form" onSubmit={event => {
       event.preventDefault();
-      if (privacy.concealed || check.isPending) return;
+      if (privacy.concealed || check.isPending || refreshing) return;
       if (price === null || price <= 0) {
         setInvalid(true);
         return;
       }
+      setChanged(false);
       check.mutate(price);
     }}>
       <p className="sub">Проверим, что останется после покупки сегодня. Операция не появится в журнале.</p>
@@ -93,18 +110,20 @@ function PurchaseForm({ currency, onClose }: { currency: Currency; onClose: () =
           concealed={privacy.concealed} onChange={value => {
             setText(value);
             setInvalid(false);
+            setChanged(false);
             if (parseAmount(value, currency.minorUnits) !== check.variables) check.reset();
           }} />}
       </Field>
       <ErrorText error={invalid ? "Введите цену покупки больше нуля." : check.error ? String(check.error) : null} />
-      <PendingStatus busy={check.isPending}>Проверяем платежи…</PendingStatus>
+      <PendingStatus busy={check.isPending || refreshing}>Проверяем платежи…</PendingStatus>
       <div role="status" aria-atomic="true">
-        {!privacy.concealed && check.data && check.data.amount === price &&
+        {!privacy.concealed && changed && <p className="hint" data-testid="purchase-changed">Данные изменились. Проверьте покупку ещё раз.</p>}
+        {!privacy.concealed && !refreshing && !stale && check.data && check.data.amount === price &&
           <PurchaseResult preview={check.data} currency={currency} />}
       </div>
       <div className="actions">
         <button type="button" className="btn" onClick={onClose}>Закрыть</button>
-        <button type="submit" className="btn primary" disabled={privacy.concealed} aria-busy={check.isPending}>Проверить</button>
+        <button type="submit" className="btn primary" disabled={privacy.concealed || refreshing} aria-busy={check.isPending}>Проверить</button>
       </div>
     </form>
   );

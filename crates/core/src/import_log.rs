@@ -100,14 +100,19 @@ pub(crate) struct ReservedSources {
     pub occupied: HashMap<String, HashSet<String>>,
     /// По индексу обычной строки в inputs: дата первого возврата и необходимая сумма.
     pub refunds: HashMap<usize, (String, i64)>,
+    /// Совпадения с правилом, где решение остаётся за человеком.
+    pub review_owners: HashSet<usize>,
+    /// Явный выбор владельца требует отдельного согласия на привязку.
+    pub manual_owners: HashSet<usize>,
 }
 
-/// Подходящие ручные записи для строки выписки.
+/// Подходящие ручные записи для строки выписки. Если владелец требует
+/// уточнения (None), предлагаем и обычные записи, и переводы без пары.
 fn candidates(
     conn: &Connection,
     t: &TxnInput,
     reserved: Option<&HashSet<String>>,
-    unpaired_own: bool,
+    unpaired_own: Option<bool>,
     refund: Option<&(String, i64)>,
 ) -> Result<Vec<Candidate>> {
     // Точная дата полного перевода уже проверена в transfer_repeat. Близкая
@@ -148,8 +153,8 @@ fn candidates(
         "SELECT t.id FROM transactions t
          WHERE t.account_id = ?1 AND t.type = ?2 AND t.amount = ?5 AND t.split_id IS NULL
            AND {near} AND {free}
-           AND (?6 OR NOT t.unpaired_own_transfer)
-           AND (NOT ?6 OR (NOT t.refund AND t.debt_id IS NULL AND t.spread_months IS NULL
+           AND (?6 IS NOT 0 OR NOT t.unpaired_own_transfer)
+           AND (?6 IS NOT 1 OR (NOT t.refund AND t.debt_id IS NULL AND t.spread_months IS NULL
                 AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.refund_of=t.id)))
          ORDER BY abs(julianday(t.date) - julianday(?3)), t.created_at, t.id"
     ))?;
@@ -191,7 +196,7 @@ fn candidates(
         return Ok(purchases);
     }
     // Разбитый чек: сумма частей равна сумме строки.
-    if t.kind == "expense" && !unpaired_own {
+    if t.kind == "expense" && unpaired_own != Some(true) {
         let mut stmt = conn.prepare(&format!(
             "SELECT min(t.id), t.split_id FROM transactions t
              WHERE t.account_id = ?1 AND t.type = ?2 AND t.split_id IS NOT NULL
@@ -239,6 +244,10 @@ fn candidates(
         });
     }
     Ok(out)
+}
+
+pub(crate) fn has_owner_match(conn: &Connection, input: &TxnInput) -> Result<bool> {
+    Ok(!candidates(conn, input, None, None, None)?.is_empty())
 }
 
 fn candidate_key<'a>(input: &'a TxnInput, candidate: &'a Candidate) -> (&'a str, &'a str) {
@@ -335,7 +344,11 @@ fn plan(
                 conn,
                 t,
                 reserved.occupied.get(&t.account_id),
-                unpaired_own.get(i) == Some(&true),
+                if reserved.review_owners.contains(&i) || reserved.manual_owners.contains(&i) {
+                    None
+                } else {
+                    Some(unpaired_own.get(i) == Some(&true))
+                },
                 reserved.refunds.get(&i),
             )
         })
@@ -357,6 +370,8 @@ fn plan(
         .enumerate()
         .map(|(i, (list, input))| {
             input.kind != "transfer"
+                && !reserved.review_owners.contains(&i)
+                && !reserved.manual_owners.contains(&i)
                 && unpaired_own.get(i) != Some(&true)
                 && list.len() == 1
                 && !list[0].transfer
@@ -617,7 +632,9 @@ pub(crate) fn save_entries(
         let raw = source_payee.or(t.payee.as_deref());
         match decision {
             WriteDecision::Link(candidate, automatic) => {
-                if unpaired_own.get(i) == Some(&true) && !candidate.transfer {
+                if reserved.manual_owners.contains(&i) {
+                    set_linked_owner(conn, &import_id, candidate, unpaired_own[i])?;
+                } else if unpaired_own.get(i) == Some(&true) && !candidate.transfer {
                     remember_convert(conn, &import_id, &candidate.id, "update", None)?;
                     transactions::set_own_flag(conn, &candidate.id, true)?;
                 }
@@ -698,6 +715,40 @@ pub(crate) fn save_entries(
         params![import_id, out.added as i64, out.linked as i64],
     )?;
     Ok(out)
+}
+
+/// Меняем владельца только при двух явных решениях: кто перевёл и с какой
+/// записью связать. Противоречащую отметку в журнале не переписываем.
+fn set_linked_owner(
+    conn: &Connection,
+    import_id: &str,
+    candidate: &Candidate,
+    own: bool,
+) -> Result<()> {
+    if candidate.transfer && own {
+        return Ok(());
+    }
+    let conflict: bool = conn.query_row(
+        "SELECT t.unpaired_own_transfer<>?2 AND (t.unpaired_own_transfer OR
+            EXISTS(SELECT 1 FROM transfer_decisions WHERE transaction_id=t.id))
+         FROM transactions t WHERE t.id=?1",
+        params![candidate.id, own],
+        |r| r.get(0),
+    )?;
+    if candidate.transfer || conflict {
+        return invalid(
+            "В журнале уже указан другой владелец. Проверьте перевод или выберите другую запись.",
+        );
+    }
+    remember_convert(conn, import_id, &candidate.id, "update", None)?;
+    transactions::set_own_flag(conn, &candidate.id, own)?;
+    conn.execute(
+        "INSERT INTO transfer_decisions(transaction_id,account_id,by_rule)
+         SELECT id,account_id,0 FROM transactions WHERE id=?1
+         ON CONFLICT(transaction_id) DO UPDATE SET by_rule=0",
+        [&candidate.id],
+    )?;
+    Ok(())
 }
 
 /// Записать возможное совпадение; пара, уже предложенная в любом порядке, не
@@ -917,6 +968,7 @@ pub fn undo(conn: &Connection, import_id: &str) -> Result<usize> {
 #[serde(rename_all = "camelCase")]
 pub struct Side {
     pub id: String,
+    pub unpaired_own_transfer: bool,
     #[serde(rename = "type")]
     pub kind: String,
     pub date: String,
@@ -961,7 +1013,7 @@ pub(crate) fn side(conn: &Connection, id: &str) -> Result<Side> {
                 CASE WHEN t.split_id IS NULL THEN 0
                      ELSE (SELECT count(*) FROM transactions p WHERE p.split_id = t.split_id) END,
                 (SELECT count(*) FROM transaction_tags g WHERE g.transaction_id = t.id),
-                t.import_id IS NOT NULL, t.to_account_id, t.to_amount, ta.currency_code
+                t.import_id IS NOT NULL, t.to_account_id, t.to_amount, ta.currency_code, t.unpaired_own_transfer
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN accounts ta ON ta.id = t.to_account_id
@@ -987,6 +1039,7 @@ pub(crate) fn side(conn: &Connection, id: &str) -> Result<Side> {
                 to_account_id: r.get(14)?,
                 to_amount: r.get(15)?,
                 to_currency: r.get(16)?,
+                unpaired_own_transfer: r.get(17)?,
             })
         },
     )
@@ -1210,6 +1263,45 @@ fn txn_columns(conn: &Connection) -> Result<Vec<String>> {
         .collect::<std::result::Result<_, _>>()?)
 }
 
+// Нужны и реквизиты до автокатегории, и факт уточнения владельца (включая
+// отрицательный ответ). Смена типа или удаление строки очищают эти связи.
+const SOURCE_KEYS: &str = "(SELECT json_group_array(json_object(
+    'account_id', account_id, 'kind', kind, 'bank_date', bank_date, 'bank_amount', bank_amount,
+    'bank_payee', bank_payee, 'source_purchase_key', source_purchase_key))
+    FROM import_keys WHERE transaction_id = t.id)";
+const OWNER_SOURCE: &str = "(SELECT by_rule FROM transfer_decisions
+    WHERE transaction_id=t.id AND account_id=t.account_id)";
+
+/// В старом снимке свойства нет. В новом null означает отсутствие ответа,
+/// 0 — ручное решение, 1 — решение по правилу на дату импорта.
+fn restore_owner(conn: &Connection, id: &str, attached: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM transfer_decisions WHERE transaction_id=?1
+         AND json_type(?2,'$.ownerSource') IS NOT NULL",
+        params![id, attached],
+    )?;
+    conn.execute(
+        "INSERT INTO transfer_decisions(transaction_id,account_id,by_rule)
+         SELECT id,account_id,json_extract(?2,'$.ownerSource') FROM transactions
+         WHERE id=?1 AND json_extract(?2,'$.ownerSource') IS NOT NULL",
+        params![id, attached],
+    )?;
+    Ok(())
+}
+
+fn restore_keys(conn: &Connection, id: &str, source: &str, path: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO import_keys
+           (transaction_id, account_id, kind, bank_date, bank_amount, bank_payee, source_purchase_key)
+         SELECT ?1, json_extract(value, '$.account_id'), json_extract(value, '$.kind'),
+                json_extract(value, '$.bank_date'), json_extract(value, '$.bank_amount'),
+                json_extract(value, '$.bank_payee'), json_extract(value, '$.source_purchase_key')
+         FROM json_each(?2, ?3)",
+        params![id, source, path],
+    )?;
+    Ok(())
+}
+
 /// Запомнить сторону перевода целиком (все колонки и теги) перед удалением.
 fn remember_side(conn: &Connection, transfer: &str, side_id: &str) -> Result<()> {
     let fields = txn_columns(conn)?
@@ -1225,6 +1317,8 @@ fn remember_side(conn: &Connection, transfer: &str, side_id: &str) -> Result<()>
                     (SELECT json_group_array(tag_id) FROM transaction_tags
                      WHERE transaction_id = t.id),
                     json_object(
+                      'ownerSource', {OWNER_SOURCE},
+                      'keys', json({SOURCE_KEYS}),
                       'notes', (SELECT json_group_array(id) FROM notes
                                 WHERE transaction_id = t.id),
                       'occurrences', (SELECT json_group_array(id) FROM reminder_occurrences
@@ -1348,14 +1442,12 @@ fn remember_convert(
                     (SELECT json_group_array(tag_id) FROM transaction_tags
                      WHERE transaction_id = t.id),
                     json_object(
+                      'ownerSource', {OWNER_SOURCE},
                       'notes', (SELECT json_group_array(id) FROM notes
                                 WHERE transaction_id = t.id),
                       'occurrences', (SELECT json_group_array(id) FROM reminder_occurrences
                                       WHERE transaction_id = t.id)),
-                    (SELECT json_group_array(json_object('account_id', account_id, 'kind', kind,
-                              'bank_date', bank_date, 'bank_amount', bank_amount,
-                              'bank_payee', bank_payee, 'source_purchase_key', source_purchase_key))
-                     FROM import_keys WHERE transaction_id = t.id)
+                    {SOURCE_KEYS}
              FROM transactions t WHERE id = ?2"
         ),
         params![import_id, id, kind, into],
@@ -1421,15 +1513,17 @@ fn restore_set(conn: &Connection) -> Result<Vec<(String, String)>> {
 /// Связи строк банка, добавленные вместе со второй стороной, уходят.
 fn restore_update(conn: &Connection, import_id: &str, id: &str) -> Result<()> {
     let set = restore_set(conn)?;
-    let tags: Option<String> = conn
+    let snapshot: Option<(String, String)> = conn
         .query_row(
-            "SELECT tags_json FROM import_converts
+            "SELECT tags_json, attached_json FROM import_converts
              WHERE import_id = ?1 AND transaction_id = ?2 AND kind = 'update'",
             params![import_id, id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(tags) = tags else { return Ok(()) };
+    let Some((tags, attached)) = snapshot else {
+        return Ok(());
+    };
     let cols = set
         .iter()
         .map(|(n, _)| n.as_str())
@@ -1447,6 +1541,7 @@ fn restore_update(conn: &Connection, import_id: &str, id: &str) -> Result<()> {
         ),
         params![import_id, id],
     )?;
+    restore_owner(conn, id, &attached)?;
     // Теги, пришедшие со второй стороной, уходят вместе с ней.
     // После возврата исходной записи у неё может остаться только своя
     // сторона банка. Вторая уже возвращена своей операции либо отменена.
@@ -1511,15 +1606,8 @@ fn restore_absorb(conn: &Connection, import_id: &str, side: &str) -> Result<()> 
          SELECT ?1, value FROM json_each(?2) WHERE value IN (SELECT id FROM tags)",
         params![side, tags],
     )?;
-    conn.execute(
-        "INSERT OR IGNORE INTO import_keys
-           (transaction_id, account_id, kind, bank_date, bank_amount, bank_payee, source_purchase_key)
-         SELECT ?1, json_extract(value, '$.account_id'), json_extract(value, '$.kind'),
-                json_extract(value, '$.bank_date'), json_extract(value, '$.bank_amount'),
-                json_extract(value, '$.bank_payee'), json_extract(value, '$.source_purchase_key')
-         FROM json_each(?2)",
-        params![side, keys],
-    )?;
+    restore_keys(conn, side, &keys, "$")?;
+    restore_owner(conn, side, &attached)?;
     // Заметки и отметки «оплачено» возвращаются, только если их не перевесили
     // с перевода на другую операцию.
     for (table, key) in [("notes", "notes"), ("reminder_occurrences", "occurrences")] {
@@ -1649,6 +1737,8 @@ fn unmerge(conn: &Connection, import_id: &str) -> Result<()> {
                 params![transfer, side],
             )?;
             crate::bank_analytics::restore_account_side(conn, &transfer, side)?;
+            restore_keys(conn, side, attached, "$.keys")?;
+            restore_owner(conn, side, attached)?;
             conn.execute(
                 "INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id)
                  SELECT ?1, value FROM json_each(?2) WHERE value IN (SELECT id FROM tags)",

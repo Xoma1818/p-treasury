@@ -28,18 +28,37 @@ pub struct TransferRule {
     pub ask_only: bool,
 }
 
-// Канал или название банка могут быть общими для разных людей. Требуем
-// явный реквизит второй стороны в самом описании, а не номер карты выписки.
-static COUNTERPART: LazyLock<Regex> = LazyLock::new(|| {
+// Описание целиком должно указывать на вторую сторону. Например,
+// «с карты» у списания указывает лишь на собственную карту владельца.
+static SENDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)(?:\b(?:с карты|на карту|через карту|карта)\s+[*•xх]{1,6}\s*[0-9]{4}",
-        r"|\b(?:сбп|по номеру телефона)\s+\+7(?:[ ()-]*[0-9]){10})$"
+        r"(?i)^(?:(?:перевод с карты|пополнение через карту)\s+[*•xх]{1,6}\s*[0-9]{4}",
+        r"|(?:перевод|пополнение) по сбп от\s+\+7(?:[ ()-]*[0-9]){10})$"
     ))
     .unwrap()
 });
 
-pub(super) fn ask_only(payee: &str, category: &str) -> bool {
-    category.trim().is_empty() || !COUNTERPART.is_match(payee)
+static RECIPIENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:перевод на карту\s+[*•xх]{1,6}\s*[0-9]{4}",
+        r"|перевод по сбп на номер\s+\+7(?:[ ()-]*[0-9]){10})$"
+    ))
+    .unwrap()
+});
+
+pub(super) fn ask_only(payee: &str, category: &str, income: bool) -> bool {
+    // У зачисления другой категории возможен возврат покупки. Не обещаем
+    // автоматический ответ для строк, которые импорт не считает переводами.
+    let top_up = income
+        && matches!(
+            category.trim().to_lowercase().as_str(),
+            "пополнение" | "пополнения"
+        );
+    if !is_transfer(category) && !top_up {
+        return true;
+    }
+    let counterpart = if income { &SENDER } else { &RECIPIENT };
+    !counterpart.is_match(payee)
 }
 
 pub fn list_rules(conn: &Connection) -> Result<Vec<TransferRule>> {
@@ -56,7 +75,7 @@ pub fn list_rules(conn: &Connection) -> Result<Vec<TransferRule>> {
             account_id: row.get(2)?,
             currency_code: row.get(3)?,
             income: row.get(4)?,
-            ask_only: ask_only(&payee, &category),
+            ask_only: ask_only(&payee, &category, row.get(4)?),
             category,
             payee,
             own: row.get(7)?,
@@ -222,7 +241,9 @@ pub(crate) fn plan_import(
         else {
             continue;
         };
-        if ask_only(payee, &leg.category) || has_existing_match(conn, t)? {
+        if ask_only(payee, &leg.category, leg.signed_amount > 0)
+            || import_log::has_owner_match(conn, t)?
+        {
             row.owner_source = Some(OwnerSource::Ask);
             continue;
         }
@@ -230,22 +251,4 @@ pub(crate) fn plan_import(
         row.unpaired_own_transfer = own;
     }
     Ok(())
-}
-
-fn has_existing_match(conn: &Connection, t: &crate::transactions::TxnInput) -> Result<bool> {
-    // У обычной строки и своего перевода разные допустимые привязки
-    // (например, у обычного расхода это может быть чек).
-    for flag in [false, true] {
-        let marks = import_log::marks(
-            conn,
-            true,
-            std::slice::from_ref(t),
-            &Default::default(),
-            &[flag],
-        )?;
-        if !matches!(marks.as_slice(), [import_log::Mark::New]) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

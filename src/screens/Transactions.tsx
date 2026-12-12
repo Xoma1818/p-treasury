@@ -243,6 +243,7 @@ export function Transactions() {
   };
   // Включённые фильтры — плашками с крестиком, видны и при свёрнутой панели.
   const chips: { id: string; label: string; clear: () => void }[] = [];
+  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: "Выборка из отчёта", clear: () => set({ paymentIds: undefined }) });
   if (f.subscription) chips.push({ id: "chip-subscription", label: `Подписка · ${series?.payee ?? f.subscription.key} · ${f.subscription.currencyCode}`, clear: () => set({ subscription: undefined }) });
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
@@ -494,6 +495,8 @@ export function Transactions() {
         {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} bankWithoutTransfers={f.bankWithoutTransfers} screen="txn" daily={daily} />}
         {daily && <p className="hint">Итог дня учитывает все подходящие операции, даже если загружена только часть списка.
           {f.bankMode ? " Возврат уменьшает итог на дату покупки." : f.counted ? " Доли и возвраты входят в итог на дату учёта." : ""}
+          {page.data && page.data.items.length < page.data.total && (f.bankMode || f.counted) &&
+            " Даты учёта без строк в журнале появятся после загрузки всего списка."}
         </p>}
         {scopeReady && page.isSuccess && !finding && <StatementReview filter={activeFilter}
           withoutTransfers={f.bankMode ? !!f.bankWithoutTransfers : !includeOwnTransfers} screen="txn" />}

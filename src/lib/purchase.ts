@@ -4,10 +4,12 @@ import { addDays, formatDate } from "./dates";
 import { AGGREGATE_STALE_MS } from "./queryPolicy";
 import { currentBudgetGeneration } from "./uiPrefs";
 
+type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" };
+
 export interface PurchasePreview {
-  before: FreeMoney;
+  before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };
   salaryTitle: string | null;
-  inflows: ForecastItem[];
+  inflows: PurchaseItem[];
   amount: number | null;
   afterFree: number;
   afterPerDay: number;
@@ -15,6 +17,16 @@ export interface PurchasePreview {
   shortfallDate: string | null;
   beforeShortfall: number;
   beforeShortfallDate: string | null;
+}
+
+/** Учитываем и даты отдельных платежей. Перенос может изменить дефицит
+ * при той же итоговой сумме. Настройки отображения в сравнение не входят. */
+export function samePurchasePlan(a: PurchasePreview, b: PurchasePreview) {
+  return a.salaryTitle === b.salaryTitle
+    && a.beforeShortfall === b.beforeShortfall
+    && a.beforeShortfallDate === b.beforeShortfallDate
+    && JSON.stringify(a.before) === JSON.stringify(b.before)
+    && JSON.stringify(a.inflows) === JSON.stringify(b.inflows);
 }
 
 /** Главная и расшифровка используют один снимок. Введённую цену здесь не храним. */

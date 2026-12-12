@@ -1880,6 +1880,7 @@ export interface ImportBatch {
 }
 
 export interface MatchSide {
+  unpairedOwnTransfer?: boolean;
   id: string;
   type: string;
   date: string;

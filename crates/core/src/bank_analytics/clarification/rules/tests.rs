@@ -63,6 +63,354 @@ fn rows(db: &mut Storage) -> Vec<Candidate> {
     list(db.conn_mut(), Scope::default()).unwrap()
 }
 
+fn with_rule(file: &Path) -> Storage {
+    let mut db = fixture(file, CARD);
+    let first = &rows(&mut db)[0];
+    save_choice(db.conn_mut(), choice(first, &[])).unwrap();
+    statement(
+        file,
+        &format!("Карта;04.10.2026;400;RUB;Переводы;{CARD};Да\n"),
+    );
+    db
+}
+
+fn manual_credit(db: &mut Storage, payee: &str, own: bool) -> String {
+    let first_id = rows(db)[0].id.clone();
+    let first = transactions::get(db.conn(), &first_id).unwrap();
+    let id = transactions::create(
+        db.conn(),
+        &transactions::TxnInput {
+            kind: "income".into(),
+            date: "2026-10-04".into(),
+            account_id: first.account_id,
+            amount: 40_000,
+            category_id: first.category_id,
+            to_account_id: None,
+            to_amount: None,
+            payee: Some(payee.into()),
+            note: None,
+        },
+    )
+    .unwrap();
+    if own {
+        transactions::set_unpaired_own_transfer(db.conn(), &id, true).unwrap();
+    }
+    id
+}
+
+fn reviewed(
+    db: &mut Storage,
+    file: &Path,
+    preview: &csv_import::Preview,
+    overrides: &csv_import::TransferOverrides,
+    link: Option<&str>,
+) -> crate::Result<import_log::Saved> {
+    let decisions = link
+        .map(|id| {
+            (
+                2,
+                csv_import::BankImportDecision::Link {
+                    transaction_id: id.to_owned(),
+                },
+            )
+        })
+        .into_iter()
+        .collect();
+    csv_import::import_reviewed(
+        db.conn_mut(),
+        file,
+        false,
+        None,
+        None,
+        csv_import::BankReview {
+            expected_plan: preview.bank_plan_digest.as_deref(),
+            restore_archived_accounts: false,
+            decisions: &decisions,
+            overrides,
+        },
+    )
+}
+
+#[test]
+fn owner_conflict_includes_manual_own_and_never_automatically_links_or_adds() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.csv");
+    let mut db = with_rule(&file);
+    let id = manual_credit(&mut db, CARD, true);
+    let preview = csv_import::preview(db.conn(), &file, None).unwrap();
+    assert_eq!((preview.linked, preview.doubtful), (0, 1));
+    assert_eq!(preview.rows[0].owner_source, Some(OwnerSource::Ask));
+    assert_eq!(preview.matches[&2][0].id, id);
+    assert!(preview.matches[&2][0].unpaired_own_transfer);
+    let before = import_log::history(db.conn(), 10).unwrap();
+    assert!(reviewed(&mut db, &file, &preview, &BTreeMap::new(), None).is_err());
+    assert_eq!(before, import_log::history(db.conn(), 10).unwrap());
+    assert_eq!(amounts(&db), (100_000, 30_000));
+    let batch = reviewed(&mut db, &file, &preview, &BTreeMap::new(), Some(&id)).unwrap();
+    assert_eq!((batch.added, batch.linked), (0, 1));
+    assert!(
+        transactions::get(db.conn(), &id)
+            .unwrap()
+            .unpaired_own_transfer
+    );
+    assert_eq!(amounts(&db), (100_000, 30_000));
+}
+
+#[test]
+fn manual_link_records_the_answer_and_undo_restores_the_original_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.csv");
+    let mut db = with_rule(&file);
+    let id = manual_credit(&mut db, "Ручной платёж", false);
+    settings::set(db.conn(),"bank_transfer_settings",r#"{"toOwnBank":true,"toMarketplace":true,"toPeople":true,"fromOwnBank":false,"fromPeople":true}"#).unwrap();
+    assert_eq!(amounts(&db), (100_000, 70_000));
+    let ordinary = csv_import::preview(db.conn(), &file, None).unwrap();
+    assert_eq!((ordinary.linked, ordinary.doubtful), (0, 1));
+    let overrides = [(2, csv_import::UNPAIRED_OWN.to_string())].into();
+    let preview =
+        csv_import::preview_with_transfers(db.conn(), &file, None, None, &overrides).unwrap();
+    let batch = reviewed(&mut db, &file, &preview, &overrides, Some(&id)).unwrap();
+    assert_eq!((batch.added, batch.linked), (0, 1));
+    let linked = &rows(&mut db)[0];
+    assert_eq!(linked.id, id);
+    assert_eq!(linked.decision, Some(true));
+    assert_eq!(linked.decision_source, Some("manual"));
+    assert_eq!(amounts(&db), (100_000, 30_000));
+    assert_eq!(
+        bank_analytics::sums(db.conn(), &Default::default(), true)
+            .unwrap()
+            .sums
+            .income,
+        30_000
+    );
+    import_log::undo(db.conn(), &batch.import_id).unwrap();
+    assert_eq!(amounts(&db), (100_000, 70_000));
+    let marked = |db: &Storage| {
+        db.conn()
+            .query_row(
+                "SELECT count(*) FROM transfer_decisions WHERE transaction_id=?1",
+                [&id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(marked(&db), 0);
+    db.conn()
+        .execute(
+            "INSERT INTO transfer_decisions(transaction_id,account_id)
+        SELECT id,account_id FROM transactions WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    let preview =
+        csv_import::preview_with_transfers(db.conn(), &file, None, None, &overrides).unwrap();
+    assert!(reviewed(&mut db, &file, &preview, &overrides, Some(&id)).is_err());
+    assert_eq!(marked(&db), 1);
+    assert_eq!(amounts(&db), (100_000, 70_000));
+}
+
+#[test]
+fn undo_conversion_restores_automatic_owner_and_bank_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.csv");
+    let mut db = with_rule(&file);
+    csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let original = &rows(&mut db)[0];
+    assert_eq!(original.decision_source, Some("rule"));
+    let other = accounts::create(
+        db.conn(),
+        &accounts::tests::input("Резерв", "debit", "RUB", 0),
+    )
+    .unwrap();
+    let overrides = [(2, other.clone())].into();
+    let preview =
+        csv_import::preview_with_transfers(db.conn(), &file, None, None, &overrides).unwrap();
+    assert_eq!(preview.to_transfers, 1);
+    let conversion = reviewed(&mut db, &file, &preview, &overrides, None).unwrap();
+    assert_eq!(accounts::balance(db.conn(), &other, None).unwrap(), -40_000);
+    assert!(rows(&mut db).iter().all(|row| row.id != original.id));
+    import_log::undo(db.conn(), &conversion.import_id).unwrap();
+    assert_eq!(accounts::balance(db.conn(), &other, None).unwrap(), 0);
+    assert_eq!(
+        accounts::balance(db.conn(), &original.account_id, None).unwrap(),
+        100_000
+    );
+    let restored = &rows(&mut db)[0];
+    assert_eq!(restored.id, original.id);
+    assert_eq!(restored.decision, Some(true));
+    assert_eq!(restored.decision_source, Some("rule"));
+    assert_eq!(
+        transactions::sum_filter(db.conn(), &Default::default())
+            .unwrap()
+            .income,
+        30_000
+    );
+}
+
+#[test]
+fn undo_merge_restores_original_payee_and_owner_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.csv");
+    let mut db = with_rule(&file);
+    csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let original = &rows(&mut db)[0];
+    db.conn()
+        .execute(
+            "UPDATE transactions SET payee='Название в журнале' WHERE id=?1",
+            [&original.id],
+        )
+        .unwrap();
+    statement(
+        &file,
+        "Резерв;04.10.2026;-400;RUB;Переводы;Перевод на карту *1234;Да\n",
+    );
+    let other = csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let suggestion = &import_log::suggestions(db.conn()).unwrap()[0];
+    assert_eq!(suggestion.old.id, original.id);
+    import_log::accept(db.conn(), &suggestion.id).unwrap();
+    assert!(rows(&mut db).iter().all(|row| row.id != original.id));
+    import_log::undo(db.conn(), &other.import_id).unwrap();
+    let restored = &rows(&mut db)[0];
+    assert_eq!(restored.id, original.id);
+    assert_eq!(restored.payee, CARD);
+    assert_eq!(restored.decision, Some(true));
+    assert_eq!(restored.decision_source, Some("rule"));
+    assert!(restored.can_remember);
+    assert_eq!(
+        accounts::balance(db.conn(), &original.account_id, None).unwrap(),
+        100_000
+    );
+}
+
+#[test]
+fn only_unambiguous_counterparty_details_match_the_direction() {
+    for (payee, income) in [
+        ("Перевод с карты *1234", true),
+        ("Перевод на карту *1234", false),
+        ("Перевод по СБП от +7 (000) 000-00-00", true),
+        ("Перевод по СБП на номер +7 (000) 000-00-00", false),
+    ] {
+        assert!(!ask_only(payee, "Переводы", income));
+        assert!(ask_only(payee, "Переводы", !income));
+    }
+    for payee in [
+        "Перевод по СБП карта *1234",
+        "Перевод с карты *9999 на карту *1234",
+        "Перевод по номеру телефона +7 (000) 000-00-00",
+    ] {
+        assert!(ask_only(payee, "Переводы", true));
+        assert!(ask_only(payee, "Переводы", false));
+    }
+}
+
+#[test]
+fn own_card_and_unrelated_category_save_only_hints() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ask.csv");
+    for (category, payee, sign) in [
+        ("Переводы", "Перевод с карты *1234", "-"),
+        ("Переводы", "Перевод на карту *1234", ""),
+        ("Прочее", CARD, ""),
+    ] {
+        let mut db = Storage::open_in_memory().unwrap();
+        categories::seed_defaults(db.conn()).unwrap();
+        let import = |db: &mut Storage, day, amount| {
+            statement(
+                &file,
+                &format!("Карта;0{day}.10.2026;{sign}{amount};RUB;{category};{payee};Да\n"),
+            );
+            csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+        };
+        import(&mut db, 1, 100);
+        let item = &rows(&mut db)[0];
+        assert!(item.ask_only);
+        save_choice(db.conn_mut(), choice(item, &[])).unwrap();
+        assert!(list_rules(db.conn()).unwrap()[0].ask_only);
+        import(&mut db, 2, 400);
+        let next = &rows(&mut db)[0];
+        assert!(next
+            .rule
+            .as_ref()
+            .is_some_and(|rule| rule.ask_only && rule.own));
+        assert_eq!(next.decision, None);
+        let sums = transactions::sum_filter(db.conn(), &Default::default()).unwrap();
+        assert_eq!(
+            (sums.income, sums.expense),
+            if sign.is_empty() {
+                (40_000, 0)
+            } else {
+                (0, 40_000)
+            }
+        );
+    }
+}
+
+#[test]
+fn undo_conversion_restores_both_sources_after_absorbing_another_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("card.csv");
+    let mut db = with_rule(&file);
+    csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let credit = &rows(&mut db)[0];
+    statement(
+        &file,
+        "Резерв;04.10.2026;-400;RUB;Переводы;Перевод на карту *1234;Да\n",
+    );
+    csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+    let debit = rows(&mut db)
+        .into_iter()
+        .find(|row| row.amount < 0)
+        .unwrap();
+    apply(db.conn_mut(), &debit.id, &debit.revision, Some(false)).unwrap();
+    db.conn().execute(
+        "INSERT INTO import_batches(id,created_at,origin,file_name) VALUES('combine','','manual','pair.csv')",
+        [],
+    ).unwrap();
+    import_log::convert_to_transfer(
+        db.conn(),
+        "combine",
+        &debit.id,
+        transactions::TxnInput {
+            kind: "transfer".into(),
+            date: debit.date.clone(),
+            account_id: debit.account_id.clone(),
+            amount: 40_000,
+            category_id: None,
+            to_account_id: Some(credit.account_id.clone()),
+            to_amount: Some(40_000),
+            payee: None,
+            note: None,
+        },
+        Some(&credit.id),
+    )
+    .unwrap();
+    assert!(rows(&mut db)
+        .iter()
+        .all(|row| row.id != debit.id && row.id != credit.id));
+    import_log::undo(db.conn(), "combine").unwrap();
+    let restored = rows(&mut db);
+    let incoming = restored.iter().find(|row| row.id == credit.id).unwrap();
+    let outgoing = restored.iter().find(|row| row.id == debit.id).unwrap();
+    assert_eq!(
+        (incoming.decision, incoming.decision_source),
+        (Some(true), Some("rule"))
+    );
+    assert_eq!(
+        (outgoing.decision, outgoing.decision_source),
+        (Some(false), Some("manual"))
+    );
+    let sums = transactions::sum_filter(db.conn(), &Default::default()).unwrap();
+    assert_eq!((sums.income, sums.expense), (30_000, 40_000));
+    assert_eq!(
+        accounts::balance(db.conn(), &credit.account_id, None).unwrap(),
+        100_000
+    );
+    assert_eq!(
+        accounts::balance(db.conn(), &debit.account_id, None).unwrap(),
+        -40_000
+    );
+}
+
 #[test]
 fn selected_history_and_rule_are_one_undoable_action() {
     let dir = tempfile::tempdir().unwrap();

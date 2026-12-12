@@ -385,11 +385,6 @@ fn merchant_rises(
         }
         map
     }
-    fn average(items: &[&Receipt]) -> Result<i64> {
-        let sum: i128 = items.iter().map(|r| i128::from(r.original)).sum();
-        let count = items.len() as i128;
-        money((sum + count / 2) / count)
-    }
     let past = groups(previous);
     let mut out = Vec::new();
     for (key, now) in groups(current) {
@@ -405,13 +400,16 @@ fn merchant_rises(
         {
             continue;
         }
-        let previous = average(before)?;
-        let current = average(&now)?;
-        if i128::from(current) * 100
-            <= i128::from(previous) * i128::from(100 + checks::PRICE_MIN_PERCENT)
-        {
+        // Порог проверяем до округления, особенно для валют без дробной части.
+        let past_sum: i128 = before.iter().map(|r| i128::from(r.original)).sum();
+        let sum: i128 = now.iter().map(|r| i128::from(r.original)).sum();
+        let old_count = before.len() as i128;
+        let count = now.len() as i128;
+        if sum * old_count * 100 <= past_sum * count * i128::from(100 + checks::PRICE_MIN_PERCENT) {
             continue;
         }
+        let previous = money((past_sum + old_count / 2) / old_count)?;
+        let current = money((sum + count / 2) / count)?;
         out.push(MerchantRise {
             payee: now[0].payee.clone(),
             currency_code: key.1.to_string(),

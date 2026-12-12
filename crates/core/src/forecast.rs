@@ -351,6 +351,9 @@ pub(crate) struct ScheduledItem {
     kind: &'static str,
     currency: String,
     amount: i64,
+    /// Второй счёт внутреннего перевода. Доступные деньги меняет только
+    /// разница между зачислением и списанием в основной валюте.
+    credit: Option<(String, i64)>,
 }
 
 impl ScheduledItem {
@@ -361,11 +364,22 @@ impl ScheduledItem {
         today: &str,
         missing: &mut Vec<String>,
     ) -> Result<Option<Item>> {
-        let Some(amount) = currencies::convert(conn, self.amount, &self.currency, base, today)?
+        let Some(mut amount) = currencies::convert(conn, self.amount, &self.currency, base, today)?
         else {
             add_missing(missing, self.currency);
             return Ok(None);
         };
+        if let Some((currency, value)) = self.credit {
+            let Some(incoming) = currencies::convert(conn, value, &currency, base, today)? else {
+                add_missing(missing, currency);
+                return Ok(None);
+            };
+            // Списание отрицательно, зачисление положительно.
+            amount += incoming;
+            if amount == 0 {
+                return Ok(None);
+            }
+        }
         Ok(Some(Item {
             date: self.date,
             title: self.title,
@@ -385,7 +399,7 @@ pub(crate) fn known_items(
     missing: &mut Vec<String>,
 ) -> Result<Vec<Item>> {
     let mut items = Vec::new();
-    for payment in scheduled_items(conn, today, last, skip)? {
+    for payment in scheduled_items(conn, today, last, ScheduleScope::Forecast(skip))? {
         if let Some(item) = payment.convert(conn, base, today, missing)? {
             items.push(item);
         }
@@ -394,11 +408,25 @@ pub(crate) fn known_items(
     Ok(items)
 }
 
+pub(crate) enum ScheduleScope<'a> {
+    Forecast(&'a HashSet<String>),
+    Purchase(&'a HashSet<&'a str>),
+}
+
+impl ScheduleScope<'_> {
+    fn includes(&self, account: &str) -> bool {
+        match self {
+            Self::Forecast(skip) => !skip.contains(account),
+            Self::Purchase(available) => available.contains(account),
+        }
+    }
+}
+
 pub(crate) fn scheduled_items(
     conn: &Connection,
     today: &str,
     last: &str,
-    skip: &HashSet<String>,
+    scope: ScheduleScope<'_>,
 ) -> Result<Vec<ScheduledItem>> {
     let mut items = Vec::new();
 
@@ -425,7 +453,7 @@ pub(crate) fn scheduled_items(
             continue;
         }
         // Напоминание по счёту, выключенному из прогноза, — не наши деньги.
-        if o.account_id.as_ref().is_some_and(|a| skip.contains(a)) {
+        if o.account_id.as_deref().is_some_and(|a| !scope.includes(a)) {
             continue;
         }
         let date = match o.status.as_str() {
@@ -447,6 +475,7 @@ pub(crate) fn scheduled_items(
             amount: if income { a } else { -a },
             category_id: o.category_id,
             ordinary_income: income && a > 0,
+            credit: None,
         });
     }
 
@@ -475,35 +504,63 @@ pub(crate) fn scheduled_items(
             amount: sign * payment,
             category_id: None,
             ordinary_income: false,
+            credit: None,
         });
     }
 
-    // Запланированные операции (ещё не проведены, в баланс не входят).
+    // В текущем остатке нет и проведённых будущим числом операций. Для
+    // примерки берем их по дате списания, целиком, без бюджетных долей.
+    // Закрытое такой операцией напоминание уже исключено выше по статусу.
     let mut stmt = conn.prepare(
         "SELECT t.type, t.date, t.amount, a.currency_code,
-                COALESCE(NULLIF(trim(t.payee), ''), c.name, 'Запланировано'), t.account_id,
-                t.category_id, t.refund = 0 AND t.debt_id IS NULL
+                COALESCE(NULLIF(trim(t.payee), ''), c.name, CASE t.type
+                    WHEN 'transfer' THEN 'Перевод' WHEN 'adjustment' THEN 'Корректировка'
+                    ELSE 'Запланировано' END), t.account_id,
+                t.category_id, t.refund = 0 AND t.debt_id IS NULL AND t.unpaired_own_transfer = 0,
+                t.status = 'cleared',
+                t.to_account_id, t.to_amount, dest.currency_code
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id
-         WHERE t.status = 'planned' AND t.type IN ('income', 'expense') AND t.date BETWEEN ?1 AND ?2
-           AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1",
+         LEFT JOIN accounts dest ON dest.id = t.to_account_id
+         WHERE t.date BETWEEN ?1 AND ?2 AND (
+           (t.status = 'planned' AND t.type IN ('income', 'expense')
+             AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1)
+           OR (?3 AND t.status = 'cleared' AND t.date > ?1)
+         )",
     )?;
-    let mut rows = stmt.query(params![today, last])?;
+    let include_cleared = matches!(scope, ScheduleScope::Purchase(_));
+    let mut rows = stmt.query(params![today, last, include_cleared])?;
     while let Some(row) = rows.next()? {
         let account: String = row.get(5)?;
-        if skip.contains(&account) {
+        let source = scope.includes(&account);
+        let destination = row
+            .get::<_, Option<String>>(9)?
+            .is_some_and(|id| scope.includes(&id));
+        if !source && !destination {
             continue;
         }
-        let income = row.get::<_, String>(0)? == "income";
-        let amount: i64 = row.get(2)?;
+        let kind: String = row.get(0)?;
+        let value: i64 = row.get(2)?;
+        let (currency, amount, credit) = match (source, destination) {
+            (true, true) => (row.get(3)?, -value, Some((row.get(11)?, row.get(10)?))),
+            (false, true) => (row.get(11)?, row.get(10)?, None),
+            _ => {
+                let signed = match kind.as_str() {
+                    "income" | "adjustment" => value,
+                    _ => -value,
+                };
+                (row.get(3)?, signed, None)
+            }
+        };
         items.push(ScheduledItem {
             date: row.get(1)?,
             title: row.get(4)?,
-            kind: "planned",
-            currency: row.get(3)?,
-            amount: if income { amount } else { -amount },
+            kind: if row.get(8)? { "cleared" } else { "planned" },
+            currency,
+            amount,
+            credit,
             category_id: row.get(6)?,
-            ordinary_income: income && amount > 0 && row.get::<_, bool>(7)?,
+            ordinary_income: kind == "income" && amount > 0 && row.get::<_, bool>(7)?,
         });
     }
     Ok(items)

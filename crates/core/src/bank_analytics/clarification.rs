@@ -127,7 +127,7 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
             regular_if_person: row.get(9)?,
             bank_transfer,
             can_remember,
-            ask_only: !can_remember || rules::ask_only(&payee, &category),
+            ask_only: !can_remember || rules::ask_only(&payee, &category, amount > 0),
             category,
             payee,
             amount,

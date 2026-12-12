@@ -7,7 +7,7 @@ import { operationInclusion } from "../lib/operationInclusion";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
 import { formatDate } from "../lib/dates";
 import { receiptTitle, rowIds, type TxnRow } from "../lib/receipt";
-import { COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
+import { COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, withAccountingDays, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
 import { isRowSelected, type SelState } from "../lib/selection";
 import { useUi } from "../lib/store";
 import { BaseMoney, Money } from "./Money";
@@ -166,7 +166,10 @@ export function TxnTable({
   // По дням дата уже в заголовке группы — в строках она не повторяется.
   const compactCols = compact === "overview" ? OVERVIEW_COLS : COMPACT_COLS;
   const cols: Col[] = compact ? compactCols : view.group === "day" ? view.cols.filter((c) => c !== "date") : view.cols;
-  const groups = groupRows(items, compact ? "none" : view.group);
+  const loaded = groupRows(items, compact ? "none" : view.group);
+  const showDays = !compact && view.group === "day" && daySums?.daily;
+  // Пока идёт подгрузка, не рисуем тысячи пустых строк вместо следующей страницы.
+  const groups = showDays && !partial ? withAccountingDays(loaded, Object.keys(showDays), view.sort) : loaded;
   const toggleOpen = (key: string) =>
     setExpanded((cur) => {
       const n = new Set(cur);
@@ -435,7 +438,7 @@ export function TxnTable({
                     {view.group === "category" && <LookMark look={lookOf(g.key, catMap)} size={20} />}
                     {g.label}
                   </span>
-                  <span className="muted group-count">{g.rows.length}</span>
+                  <span className="muted group-count">{g.rows.length || "Дата учёта · операция в журнале за другой день"}</span>
                   {view.group === "day" && daySums?.daily && (
                     <span className="group-total" data-testid="txn-day-net" title="Разница доходов и расходов за день по выбранным условиям">
                       {daySums.daily[g.key]?.missingRate && <span className="warn">Нет курса · </span>}

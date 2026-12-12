@@ -149,6 +149,17 @@ export function groupRows(items: Txn[], g: Group): RowGroup[] {
   return [...out.values()].map(({ symbols, ...grp }) => ({ ...grp, total: symbols.size === 1 ? grp.total : null }));
 }
 
+/** У доли покупки или банковской стороны дата учёта может не иметь своей строки в журнале. */
+export function withAccountingDays(groups: RowGroup[], dates: string[], sort: TxnTableLayout["sort"]): RowGroup[] {
+  const present = new Set(groups.map(g => g.key));
+  const extra: RowGroup[] = dates.filter(day => !present.has(day))
+    .map(day => ({ key: day, label: formatDate(day), rows: [], total: null }));
+  if (!extra.length) return groups;
+  const result = [...groups, ...extra];
+  if (sort.by === "date") result.sort((a, b) => (sort.desc ? -1 : 1) * a.key.localeCompare(b.key));
+  return result;
+}
+
 /** Строки в том порядке, в котором они на экране (для выделения с Shift). */
 export const orderedRows = (items: Txn[], g: Group) => groupRows(items, g).flatMap((x) => x.rows);
 

@@ -126,10 +126,24 @@ test("покупка меняет только прогноз, без запис
 test("после привязки уже оплаченного интернета Главная учитывает расход один раз", async () => {
   const title = "Интернет";
   const category = (await invoke("list_categories", { includeArchived: false })).find((c) => c.name === "Коммунальные платежи").id;
+  await click(browser, "Хватит на покупку?");
+  await fill(browser, "purchaseAmount", "30000");
+  await click(browser, "Проверить", '//*[@data-testid="purchase-form"]');
+  await waitText(browser, '[data-testid="purchase-verdict"]', /платежи хватит/);
   const paid = await invoke("create_transaction", { eventId: null, input: {
     type: "expense", date: day(0), accountId: card, categoryId: category, payee: title, amount: 79_000,
     toAccountId: null, toAmount: null, note: null,
   } });
+  // Событие после записи в другом окне быстрого ввода. Проверка покупки
+  // остаётся открытой, прежний результат неприменим, введённая цена сохранена.
+  await invoke("plugin:event|emit", { event: "data-changed", payload: null });
+  await waitText(browser, '[data-testid="purchase-changed"]', /Проверьте покупку ещё раз/);
+  await waitCount(browser, '[data-testid="purchase-result"]', 0);
+  assert.equal(await browser.$('[name="purchaseAmount"]').getValue(), "30000");
+  await click(browser, "Проверить", '//*[@data-testid="purchase-form"]');
+  await waitText(browser, '[data-testid="purchase-verdict"]', money("не хватит 790 ₽"));
+  await browser.keys("Escape");
+  await waitCount(browser, '[data-testid="purchase-form"]', 0);
   const reminder = await invoke("create_reminder", { input: {
     title, startAt: `${day(1)}T10:00`, repeat: "once", amount: 79_000, txnType: "expense", accountId: card,
     categoryId: category, endDate: null, dayOfMonth: null, note: null,

@@ -105,7 +105,7 @@ function TransferRules({ items, busy, account, change }: {
       <div className="hint">{account(item.accountId)} · {item.currencyCode} · {item.income ? "Поступление" : "Списание"} · {item.category || "Без категории"}</div>
       <h3>{item.payee}</h3>
       <p>{ownerName(item.income, item.own)}</p>
-      <p className="hint">{item.askOnly ? "Каждый раз спрашивать" : "Применять при точном совпадении"}</p>
+      <p className="hint">{item.askOnly ? "Каждый раз спрашивать" : "Применять при точном совпадении реквизитов второй стороны"}</p>
       {edit?.revision === item.revision ? <>
         <p>{edit.own === null ? "Отменить это правило?" : "Сохранить ответ «" + ownerName(item.income, edit.own) + "»?"}</p>
         <div className="transfer-rule-options">
@@ -200,7 +200,7 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
             <BaseMoney amount={item.amount} currencyCode={item.currencyCode} wholeUnits={false} signed />
             {item.decisionSource === "rule" && <p className="hint">Ответ при загрузке дан по правилу.</p>}
             {item.rule && <p className="hint">Сохранённый ответ для этой подписи — «{ownerName(item.amount > 0, item.rule.own)}».
-              {item.askOnly && " По такой подписи нельзя уверенно определить владельца. Подтвердите ответ для этой операции."}</p>}
+              {item.askOnly && " Подписи и категории недостаточно для автоответа. Подтвердите выбор для этой операции."}</p>}
             {rows.some(r => r.id !== item.id && r.accountId === item.accountId && r.date === item.date &&
               r.amount === item.amount && r.payee === item.payee && r.sourceStamp === item.sourceStamp) &&
               <p className="warn">В выписке есть ещё одна такая же строка. Если сомневаетесь, отложите ответ.</p>}
@@ -228,8 +228,8 @@ function ReviewTransfers({ scope, onClose }: { scope: ReviewScope; onClose: () =
                 </label>)}
               </div>
               <p className="hint">{draft.remember
-                ? item.askOnly ? "В новых выписках предложим этот ответ и каждый раз спросим вас."
-                  : "В новых выписках ответим автоматически при точном совпадении счёта, валюты, направления, категории и описания."
+                ? item.askOnly ? "Сохраним подсказку. Владелец второй стороны требует подтверждения для каждой операции."
+                  : "Применим к новым операциям, когда точно совпадут счёт, валюта, направление, категория и описание с реквизитами второй стороны. Если в журнале уже есть похожая запись, спросим вас."
                 : "Сохранённые правила останутся прежними."}</p>
               {draft.remember && item.rule && draft.own !== item.rule.own &&
                 <p className="warn">Новый ответ заменит прежнее правило. Уже уточнённые переводы сохранят свои ответы.</p>}

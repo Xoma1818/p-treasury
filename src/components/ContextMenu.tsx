@@ -39,13 +39,25 @@ export function ContextMenuHost() {
   // Меню не выходит за край окна: у правого и нижнего края открывается влево и вверх.
   useLayoutEffect(() => {
     if (!menu || !box.current) return setPos(null);
-    const r = box.current.getBoundingClientRect();
-    setPos({ left: Math.min(menu.x, innerWidth - r.width - 8), top: Math.min(menu.y, innerHeight - r.height - 8) });
+    const node = box.current;
+    const place = () => {
+      const { clientWidth, clientHeight } = document.documentElement;
+      const left = Math.max(8, Math.min(menu.x, clientWidth - node.offsetWidth - 8));
+      const top = Math.max(8, Math.min(menu.y, clientHeight - node.offsetHeight - 8));
+      setPos(last => last?.left === left && last.top === top ? last : { left, top });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(node);
+    window.addEventListener("resize", place);
+    return () => { observer.disconnect(); window.removeEventListener("resize", place); };
   }, [menu]);
   useEffect(() => {
     if (!menu) return;
     box.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    const onDown = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && hide();
+    const dismissOutside = (e: Event) => {
+      if (!(e.target instanceof Node && box.current?.contains(e.target))) hide();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") return hide();
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -54,14 +66,14 @@ export function ContextMenuHost() {
       const i = btns.indexOf(document.activeElement as HTMLButtonElement);
       btns[(i + (e.key === "ArrowDown" ? 1 : btns.length - 1)) % btns.length]?.focus();
     };
-    window.addEventListener("mousedown", onDown);
+    window.addEventListener("mousedown", dismissOutside);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", dismissOutside, true);
     window.addEventListener("blur", hide);
     return () => {
-      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("mousedown", dismissOutside);
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", dismissOutside, true);
       window.removeEventListener("blur", hide);
     };
   }, [menu, hide]);

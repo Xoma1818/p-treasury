@@ -53,6 +53,26 @@ fn november(c: &Connection) -> HabitsReport {
 }
 
 #[test]
+fn growth_threshold_is_applied_before_rounding_the_two_averages() {
+    let (db, card) = setup();
+    let c = db.conn();
+    for (name, old, new) in [
+        ("Ниже порога", vec![199, 199, 200], [209, 209]),
+        ("Выше порога", vec![100, 101], [106, 106]),
+    ] {
+        for value in old {
+            record(c, &card, "2026-10-10", "Обеды", value, name);
+        }
+        for value in new {
+            record(c, &card, "2026-11-10", "Обеды", value, name);
+        }
+    }
+    let result = november(c);
+    assert_eq!(result.merchants.len(), 1);
+    assert_eq!(result.merchants[0].payee, "Выше порога");
+}
+
+#[test]
 fn cafe_frequency_and_monthly_scenario_do_not_change_the_journal() {
     let (db, card) = setup();
     let c = db.conn();
