@@ -57,6 +57,61 @@ fn reopening_is_idempotent() {
 }
 
 #[test]
+fn transfer_rules_upgrade_keeps_existing_answers_manual() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.db");
+    let options = opts(dir.path());
+    let account = {
+        let old = Storage::open_with(&path, &options, &MIGRATIONS[..42]).unwrap();
+        let account = insert_account(&old);
+        old.conn()
+            .execute_batch(
+                "INSERT INTO categories(id,name,kind,created_at,updated_at)
+             VALUES ('gift','Подарок','expense','','')",
+            )
+            .unwrap();
+        for (id, own) in [("one", true), ("two", false)] {
+            old.conn().execute(
+                "INSERT INTO transactions(id,type,date,account_id,amount,category_id,unpaired_own_transfer,created_at,updated_at)
+                 VALUES (?1,'expense','2026-10-20',?2,375,'gift',?3,'','')",
+                params![id, account, own],
+            ).unwrap();
+            old.conn()
+                .execute(
+                    "INSERT INTO transfer_decisions(transaction_id,account_id) VALUES (?1,?2)",
+                    params![id, account],
+                )
+                .unwrap();
+        }
+        account
+    };
+    let mut db = Storage::open(&path, &options).unwrap();
+    let backup = db.pre_migration_backup().unwrap().to_path_buf();
+    let verify = |storage: &Storage| {
+        let c = storage.conn();
+        assert_eq!(
+            budget_core::accounts::balance(c, &account, None).unwrap(),
+            1_233_817
+        );
+        let answers: (i64, i64, i64) = c
+            .query_row(
+                "SELECT count(*),sum(by_rule),sum(unpaired_own_transfer)
+             FROM transfer_decisions d JOIN transactions t ON t.id=d.transaction_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(answers, (2, 0, 1));
+        assert!(budget_core::bank_analytics::clarification::list_rules(c)
+            .unwrap()
+            .is_empty());
+    };
+    verify(&db);
+    db.restore_from(&backup, &options).unwrap();
+    verify(&db);
+}
+
+#[test]
 fn series_upgrade_preserves_legacy_preferences_and_restores_old_backup() {
     use budget_core::settings;
 
@@ -1205,5 +1260,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(40), "bank_transfer_settings");
     assert_eq!(at(41), "statement_repairs");
     assert_eq!(at(42), "statement_review");
-    assert_eq!(LATEST_VERSION, 42);
+    assert_eq!(at(43), "transfer_rules");
+    assert_eq!(LATEST_VERSION, 43);
 }

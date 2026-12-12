@@ -26,7 +26,10 @@ export function openContextMenu(e: React.MouseEvent, items: CtxItem[]) {
   if (items.length === 0) return;
   e.preventDefault();
   e.stopPropagation();
-  useCtx.getState().show(e.clientX, e.clientY, items);
+  if (e.type === "click" && e.detail === 0) {
+    const r = e.currentTarget.getBoundingClientRect();
+    useCtx.getState().show(r.left, r.bottom, items);
+  } else useCtx.getState().show(e.clientX, e.clientY, items);
 }
 
 export function ContextMenuHost() {

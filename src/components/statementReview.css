@@ -24,3 +24,11 @@
 .transfer-questions legend { font-weight: 600; margin-bottom: 6px; }
 .transfer-questions label { display: flex; gap: 8px; align-items: center; min-height: 36px; cursor: pointer; }
 .transfer-questions input[type="radio"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.transfer-rule-options { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; }
+.transfer-rule-options .link { min-height: 36px; }
+.transfer-rule-list { max-height: 32vh; overflow-y: auto; overscroll-behavior: contain; }
+.transfer-rule-match { padding: 8px 4px; flex-wrap: wrap; }
+.transfer-rule-match > span:first-of-type { flex: 1 1 155px; min-width: 0; overflow-wrap: anywhere; }
+.transfer-rule-match .hint { display: block; }
+.transfer-rule-match input { width: 18px; height: 18px; accent-color: var(--accent); }
+.transfer-questions .transfer-rule-match .money { font-size: 1rem; margin-inline-start: auto; }

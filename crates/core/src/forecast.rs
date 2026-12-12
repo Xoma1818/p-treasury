@@ -341,6 +341,40 @@ fn first_activity(conn: &Connection) -> Result<Option<String>> {
     )?)
 }
 
+/// До пересчёта по курсу. Дата и категория зарплаты известны и без курса,
+/// а пропущенный курс за границей выбранного периода не влияет на его итог.
+pub(crate) struct ScheduledItem {
+    pub date: String,
+    pub title: String,
+    pub category_id: Option<String>,
+    pub ordinary_income: bool,
+    kind: &'static str,
+    currency: String,
+    amount: i64,
+}
+
+impl ScheduledItem {
+    pub(crate) fn convert(
+        self,
+        conn: &Connection,
+        base: &str,
+        today: &str,
+        missing: &mut Vec<String>,
+    ) -> Result<Option<Item>> {
+        let Some(amount) = currencies::convert(conn, self.amount, &self.currency, base, today)?
+        else {
+            add_missing(missing, self.currency);
+            return Ok(None);
+        };
+        Ok(Some(Item {
+            date: self.date,
+            title: self.title,
+            kind: self.kind.into(),
+            amount,
+        }))
+    }
+}
+
 /// Известные по датам суммы с `today` по `last` включительно.
 pub(crate) fn known_items(
     conn: &Connection,
@@ -350,6 +384,22 @@ pub(crate) fn known_items(
     skip: &HashSet<String>,
     missing: &mut Vec<String>,
 ) -> Result<Vec<Item>> {
+    let mut items = Vec::new();
+    for payment in scheduled_items(conn, today, last, skip)? {
+        if let Some(item) = payment.convert(conn, base, today, missing)? {
+            items.push(item);
+        }
+    }
+    items.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
+    Ok(items)
+}
+
+pub(crate) fn scheduled_items(
+    conn: &Connection,
+    today: &str,
+    last: &str,
+    skip: &HashSet<String>,
+) -> Result<Vec<ScheduledItem>> {
     let mut items = Vec::new();
 
     // Ещё не выполненные напоминания. Будущие суммы оцениваем по курсу на сегодня.
@@ -388,20 +438,15 @@ pub(crate) fn known_items(
             continue;
         }
         let Some(a) = o.amount else { continue };
-        let Some(a) = currencies::convert(conn, a, &o.amount_currency, base, today)? else {
-            add_missing(missing, o.amount_currency);
-            continue;
-        };
-        let sign = if o.txn_type.as_deref() == Some("income") {
-            1
-        } else {
-            -1
-        };
-        items.push(Item {
+        let income = o.txn_type.as_deref() == Some("income");
+        items.push(ScheduledItem {
             date,
             title: o.title,
-            kind: "reminder".into(),
-            amount: sign * a,
+            kind: "reminder",
+            currency: o.amount_currency,
+            amount: if income { a } else { -a },
+            category_id: o.category_id,
+            ordinary_income: income && a > 0,
         });
     }
 
@@ -417,62 +462,50 @@ pub(crate) fn known_items(
         })?
         .collect::<rusqlite::Result<_>>()?;
     for (due, payment, direction, who, cur) in rows {
-        let Some(v) = currencies::convert(conn, payment, &cur, base, today)? else {
-            add_missing(missing, cur);
-            continue;
-        };
         let (sign, title) = if direction == "borrowed" {
             (-1, format!("Платёж: {who}"))
         } else {
             (1, format!("Возврат: {who}"))
         };
-        items.push(Item {
+        items.push(ScheduledItem {
             date: due,
             title,
-            kind: "debt".into(),
-            amount: sign * v,
+            kind: "debt",
+            currency: cur,
+            amount: sign * payment,
+            category_id: None,
+            ordinary_income: false,
         });
     }
 
     // Запланированные операции (ещё не проведены, в баланс не входят).
     let mut stmt = conn.prepare(
         "SELECT t.type, t.date, t.amount, a.currency_code,
-                COALESCE(NULLIF(trim(t.payee), ''), c.name, 'Запланировано'), t.account_id
+                COALESCE(NULLIF(trim(t.payee), ''), c.name, 'Запланировано'), t.account_id,
+                t.category_id, t.refund = 0 AND t.debt_id IS NULL
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id
          WHERE t.status = 'planned' AND t.type IN ('income', 'expense') AND t.date BETWEEN ?1 AND ?2
            AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1",
     )?;
-    type Row = (String, String, i64, String, String, String);
-    let rows: Vec<Row> = stmt
-        .query_map(params![today, last], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for (kind, date, amount, cur, title, account) in rows {
+    let mut rows = stmt.query(params![today, last])?;
+    while let Some(row) = rows.next()? {
+        let account: String = row.get(5)?;
         if skip.contains(&account) {
             continue;
         }
-        let Some(v) = currencies::convert(conn, amount, &cur, base, today)? else {
-            add_missing(missing, cur);
-            continue;
-        };
-        items.push(Item {
-            date,
-            title,
-            kind: "planned".into(),
-            amount: if kind == "income" { v } else { -v },
+        let income = row.get::<_, String>(0)? == "income";
+        let amount: i64 = row.get(2)?;
+        items.push(ScheduledItem {
+            date: row.get(1)?,
+            title: row.get(4)?,
+            kind: "planned",
+            currency: row.get(3)?,
+            amount: if income { amount } else { -amount },
+            category_id: row.get(6)?,
+            ordinary_income: income && amount > 0 && row.get::<_, bool>(7)?,
         });
     }
-
-    items.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
     Ok(items)
 }
 

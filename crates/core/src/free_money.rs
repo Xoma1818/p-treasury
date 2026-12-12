@@ -3,10 +3,16 @@
 //! известные платежи до прихода (напоминания, займы, запланированные) и минус
 //! резервы, отложенные внутри этих счетов. Делится на дни до прихода.
 
+use std::collections::HashSet;
+
+use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::forecast::{self, Item};
-use crate::{accounts, currencies, goals, time, Result};
+use crate::{accounts, currencies, goals, time, Error, Result};
+
+mod purchase;
+pub use purchase::{preview_purchase, PurchasePreview};
 
 /// Дальше этого ближайший доход не ищем: без него считаем до конца месяца.
 pub const LOOK_AHEAD_DAYS: i64 = 62;
@@ -57,12 +63,15 @@ fn after_month(conn: &rusqlite::Connection, today: &str) -> Result<String> {
 }
 
 pub fn until_income(conn: &rusqlite::Connection, today: &str) -> Result<FreeMoney> {
-    let base = currencies::base_currency(conn)?;
-    let skip = forecast::excluded_accounts(conn)?;
-    let mut missing = Vec::new();
-    let today_d = time::parse_date(today)?;
-    let last = (today_d + chrono::Duration::days(LOOK_AHEAD_DAYS)).to_string();
-    let items = forecast::known_items(conn, &base, today, &last, &skip, &mut missing)?;
+    let mut plan = Plan::new(conn, today)?;
+    let items = forecast::known_items(
+        conn,
+        &plan.base,
+        today,
+        &plan.last,
+        &plan.skip,
+        &mut plan.missing,
+    )?;
     // Доход сегодня уже не ждём: его либо получили, либо он в балансе завтра.
     let income = items
         .iter()
@@ -72,23 +81,69 @@ pub fn until_income(conn: &rusqlite::Connection, today: &str) -> Result<FreeMone
         Some(i) => i.date.clone(),
         None => after_month(conn, today)?,
     };
+    Ok(summarize(conn, plan, until, income, items)?.0)
+}
+
+struct Plan<'a> {
+    today: &'a str,
+    last: String,
+    base: String,
+    skip: HashSet<String>,
+    missing: Vec<String>,
+}
+
+impl<'a> Plan<'a> {
+    fn new(conn: &Connection, today: &'a str) -> Result<Self> {
+        let last = time::parse_date(today)? + chrono::Duration::days(LOOK_AHEAD_DAYS);
+        Ok(Self {
+            today,
+            last: last.to_string(),
+            base: currencies::base_currency(conn)?,
+            skip: forecast::excluded_accounts(conn)?,
+            missing: Vec::new(),
+        })
+    }
+}
+
+fn amount(value: i128) -> Result<i64> {
+    i64::try_from(value).map_err(|_| Error::Validation("Сумма вне допустимого диапазона".into()))
+}
+
+/// Одинаковые счета, резервы и правила для обоих горизонтов. Крупные суммы
+/// складываем с запасом, чтобы переполнение не изменило знак остатка.
+fn summarize(
+    conn: &Connection,
+    plan: Plan<'_>,
+    until: String,
+    income: Option<Item>,
+    items: Vec<Item>,
+) -> Result<(FreeMoney, Vec<Item>)> {
+    let Plan {
+        today,
+        base,
+        skip,
+        mut missing,
+        ..
+    } = plan;
     let mut payments = Vec::new();
-    let mut inflow_total = 0;
+    let mut inflows = Vec::new();
     for i in items.into_iter().filter(|i| i.date < until) {
         if i.amount < 0 {
             payments.push(Item {
-                amount: -i.amount,
+                amount: amount(-i128::from(i.amount))?,
                 ..i
             });
         } else {
-            inflow_total += i.amount;
+            inflows.push(i);
         }
     }
-    let payments_total = payments.iter().map(|p| p.amount).sum();
+    let total = |items: &[Item]| amount(items.iter().map(|i| i128::from(i.amount)).sum());
+    let payments_total = total(&payments)?;
+    let inflow_total = total(&inflows)?;
 
-    let mut liquid = 0;
+    let mut liquid = 0i128;
     let mut reserves = Vec::new();
-    let mut reserved_total = 0;
+    let mut reserved_total = 0i128;
     let goals = goals::list(conn, today)?;
     for a in forecast::liquid_accounts(conn)?
         .into_iter()
@@ -101,13 +156,13 @@ pub fn until_income(conn: &rusqlite::Connection, today: &str) -> Result<FreeMone
             }
             continue;
         };
-        liquid += bal;
+        liquid += i128::from(bal);
         for g in goals
             .iter()
             .filter(|g| g.reserve && g.account_id.as_deref() == Some(&a.id) && g.saved > 0)
         {
             let Some(v) = conv(g.saved)? else { continue };
-            reserved_total += v;
+            reserved_total += i128::from(v);
             reserves.push(ReservePart {
                 goal_id: g.id.clone(),
                 name: g.name.clone(),
@@ -116,24 +171,28 @@ pub fn until_income(conn: &rusqlite::Connection, today: &str) -> Result<FreeMone
             });
         }
     }
-    let free = liquid - payments_total + inflow_total - reserved_total;
-    let days = (time::parse_date(&until)? - today_d).num_days().max(1);
-    Ok(FreeMoney {
+    let free =
+        amount(liquid - i128::from(payments_total) + i128::from(inflow_total) - reserved_total)?;
+    let days = (time::parse_date(&until)? - time::parse_date(today)?)
+        .num_days()
+        .max(1);
+    let summary = FreeMoney {
         base_currency: base,
         today: today.to_string(),
         until,
         income,
         days,
-        liquid,
+        liquid: amount(liquid)?,
         payments,
         payments_total,
         inflow_total,
         reserves,
-        reserved_total,
+        reserved_total: amount(reserved_total)?,
         free,
         per_day: if free > 0 { free / days } else { 0 },
         missing_rates: missing,
-    })
+    };
+    Ok((summary, inflows))
 }
 
 #[cfg(test)]
@@ -235,11 +294,138 @@ mod tests {
         assert_eq!(f.per_day, 400_000);
         assert_eq!(f.reserves[0].name, "Отпуск");
 
+        let changes = c.total_changes();
+        let preview = |price| preview_purchase(c, "2026-10-31", Some(price), Some("RUB"));
+        let initial = preview_purchase(c, "2026-10-31", None, None).unwrap();
+        assert_eq!(initial.before, f);
+        assert_eq!(initial.after_free, f.free);
+        let check = preview(1_000_001).unwrap();
+        assert_eq!(check.before, f);
+        assert_eq!(
+            (check.after_free, check.after_per_day),
+            (2_999_999, 299_999)
+        );
+        assert_eq!(check.shortfall, 0);
+        assert_eq!(preview(1_000_001).unwrap(), check);
+        let exact = preview(4_000_000).unwrap();
+        assert_eq!((exact.after_free, exact.shortfall_date), (0, None));
+        let over = preview(4_000_001).unwrap();
+        assert_eq!(
+            (over.after_free, over.after_per_day, over.shortfall),
+            (-1, 0, 1)
+        );
+        assert_eq!(over.shortfall_date.as_deref(), Some("2026-11-03"));
+        for price in [0, -1, i64::MAX] {
+            assert!(preview(price).is_err());
+        }
+        for code in [None, Some("USD")] {
+            assert!(preview_purchase(c, "2026-10-31", Some(100), code).is_err());
+        }
+        assert_eq!(c.total_changes(), changes);
+        assert_eq!(accounts::balance(c, &card, None).unwrap(), 8_000_000);
+        assert_eq!(goals::reserved_on(c, &card).unwrap(), 2_000_000);
+        assert_eq!(
+            preview_purchase(c, "2026-10-31", None, None).unwrap(),
+            initial
+        );
+
         // Резерв не больше свободного на счёте и не уходит в минус.
         assert!(goals::deposit(c, &vacation, "2026-10-31", 7_000_000).is_err());
         assert!(goals::deposit(c, &vacation, "2026-10-31", -2_500_000).is_err());
         let g = goals::list(c, "2026-10-31").unwrap();
         assert_eq!((g[0].saved, g[0].percent), (2_000_000, 40));
+    }
+
+    #[test]
+    fn purchase_finds_salary_by_category_and_checks_each_day() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let card = acc(c, "Карта", "debit", 100_000);
+        planned(c, "income", "2026-11-10", &card, 400_000);
+        c.execute(
+            "UPDATE transactions SET payee = 'Работодатель',
+                category_id = (SELECT id FROM categories WHERE name = 'Заработная плата')",
+            [],
+        )
+        .unwrap();
+        planned(c, "expense", "2026-11-03", &card, 80_000);
+        planned(c, "expense", "2026-11-10", &card, 130_000);
+        crate::reminders::create(
+            c,
+            &crate::reminders::ReminderInput {
+                title: "Подарок".into(),
+                start_at: "2026-11-07T10:00".into(),
+                repeat: "once".into(),
+                amount: Some(50_000),
+                txn_type: Some("income".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let changes = c.total_changes();
+        assert_eq!(until_income(c, "2026-11-01").unwrap().until, "2026-11-07");
+        let p = preview_purchase(c, "2026-11-01", Some(30_000), Some("RUB")).unwrap();
+        assert_eq!(p.salary_title.as_deref(), Some("Работодатель"));
+        assert_eq!(p.before.until, "2026-11-10");
+        assert_eq!(p.before.payments_total, 80_000);
+        assert_eq!(p.inflows[0].title, "Подарок");
+        assert_eq!((p.before.free, p.after_free), (70_000, 40_000));
+        assert_eq!(p.before_shortfall, 0);
+        // Подарок получим только 7-го, а платёж уже 3-го.
+        assert_eq!(p.shortfall, 10_000);
+        assert_eq!(p.shortfall_date.as_deref(), Some("2026-11-03"));
+        assert_eq!(c.total_changes(), changes);
+    }
+
+    #[test]
+    fn other_income_does_not_replace_salary_or_change_the_budget_month() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        crate::settings::set(c, "month_start_day", "15").unwrap();
+        let card = acc(c, "Карта", "debit", 10_000);
+        planned(c, "income", "2026-11-13", &card, 2_000);
+        c.execute(
+            "UPDATE transactions SET payee = 'Проценты',
+                category_id = (SELECT id FROM categories WHERE name = 'Полученные подарки')",
+            [],
+        )
+        .unwrap();
+        planned(c, "expense", "2026-11-14", &card, 13_000);
+        planned(c, "expense", "2026-11-15", &card, 65_000);
+        let p = preview_purchase(c, "2026-11-12", Some(5_000), Some("RUB")).unwrap();
+        assert!(p.salary_title.is_none());
+        assert_eq!(p.before.until, "2026-11-15");
+        assert_eq!(p.before.days, 3);
+        assert_eq!((p.before.free, p.after_free), (-1_000, -6_000));
+        assert_eq!((p.before.per_day, p.after_per_day), (0, 0));
+        assert_eq!((p.before_shortfall, p.shortfall), (1_000, 6_000));
+        assert_eq!(p.shortfall_date.as_deref(), Some("2026-11-14"));
+    }
+
+    #[test]
+    fn purchase_warns_on_missing_rate_and_uses_todays_rate() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let card = acc(c, "Карта", "debit", 1_000);
+        c.execute("UPDATE accounts SET currency_code = 'USD'", [])
+            .unwrap();
+        planned(c, "expense", "2026-11-02", &card, 300);
+        planned(c, "income", "2026-11-05", &card, 4_000);
+        currencies::set_rate(c, "2026-11-02", "USD", "RUB", "95").unwrap();
+        let check = || preview_purchase(c, "2026-11-01", Some(3_000), Some("RUB")).unwrap();
+        let partial = check();
+        assert_eq!(partial.before.until, "2026-11-05");
+        assert_eq!(partial.before.missing_rates, ["USD"]);
+        assert_eq!(partial.salary_title.as_deref(), Some("Заработная плата"));
+        currencies::set_rate(c, "2026-11-01", "USD", "RUB", "90").unwrap();
+        let full = check();
+        assert!(full.before.missing_rates.is_empty());
+        assert_eq!(full.before.liquid, 90_000);
+        assert_eq!(full.before.payments_total, 27_000);
+        assert_eq!((full.after_free, full.after_per_day), (60_000, 15_000));
     }
 
     #[test]

@@ -1806,6 +1806,7 @@ pub(crate) fn parse_with_transfers(
             maybe: 0,
             to_transfer: false,
             unpaired_own_transfer: false,
+            owner_source: None,
             transfer_group: groups[i],
             rounding: None,
             rounding_currency: None,
@@ -2384,6 +2385,9 @@ pub(crate) fn parse_with_transfers(
                 out[target].bank_legs.push(leg);
             }
         }
+    }
+    if bank == Bank::Tbank {
+        crate::bank_analytics::clarification::plan_import(conn, &mut out, overrides)?;
     }
     // Счёт без единственной сохраняемой операции в этой загрузке не нужен.
     let used_accounts: HashSet<&str> = out

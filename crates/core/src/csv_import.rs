@@ -34,6 +34,14 @@ pub type BankImportDecisions = BTreeMap<usize, BankImportDecision>;
 pub type TransferOverrides = BTreeMap<usize, String>;
 pub(crate) const UNPAIRED_OWN: &str = "@own";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OwnerSource {
+    Manual,
+    Rule,
+    Ask,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -62,6 +70,8 @@ pub struct Row {
     /// загрузка сделает ту запись переводом (заметки и теги остаются).
     pub to_transfer: bool,
     pub unpaired_own_transfer: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_source: Option<OwnerSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_group: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -658,6 +668,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             duplicate: false,
             to_transfer: false,
             unpaired_own_transfer: false,
+            owner_source: None,
             transfer_group: None,
             rounding: None,
             rounding_currency: None,
@@ -1251,10 +1262,14 @@ fn save_reviewed_rows(
     let mut converts = Vec::new();
     let mut matched_transfer_sides = Vec::new();
     let mut legs_by_line = BTreeMap::new();
+    let mut owners_by_line = BTreeMap::new();
     let mut statement_ids = Vec::new();
     let mut roundings = BTreeMap::new();
     let mut possible_refunds = HashSet::new();
     for (i, mut p) in parsed.into_iter().enumerate() {
+        if let Some(owner @ (OwnerSource::Manual | OwnerSource::Rule)) = p.row.owner_source {
+            owners_by_line.insert(p.row.line, owner);
+        }
         if p.row.transfer_group.is_none()
             && p.input.as_ref().is_some_and(|t| t.kind == "income")
             && p.bank_legs
@@ -1338,6 +1353,15 @@ fn save_reviewed_rows(
         for leg in legs_by_line.remove(line).into_iter().flatten() {
             crate::bank_analytics::save_leg(conn, id, &leg, &saved.import_id)?;
             saved.analytics_rows += usize::from(leg.in_analytics.is_some());
+        }
+        if let Some(source) = owners_by_line.get(line) {
+            // Сторона, привязанная к ранее введённой операции, не новая.
+            // Даже «Другой человек» требует отдельной отметки об ответе.
+            conn.execute(
+                "INSERT INTO transfer_decisions(transaction_id,account_id,by_rule)
+                 SELECT id,account_id,?3 FROM transactions WHERE id=?1 AND import_id=?2",
+                params![id, saved.import_id, *source == OwnerSource::Rule],
+            )?;
         }
     }
     let refund_count = back.len();

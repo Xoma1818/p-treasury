@@ -2,6 +2,7 @@
 // а их копия — в базе (настройка `ui_prefs`). Так они попадают в резервную копию и
 // возвращаются после восстановления на другом компьютере.
 import { api } from "./api";
+import { rememberViewChange } from "./settingsDirectory";
 
 /** Ключи хранилища окна, которые копируются в базу. */
 export const MIRRORED_PREFS = ["p-treasury-theme", "p-treasury-scale", "kazna.txnOpen", "kazna.navLayout", "kazna.addMain", "kazna.txnForm", "kazna.txnHead", "kazna.look", "kazna.keys", "kazna.txnTable", "kazna.fine"] as const;
@@ -93,6 +94,7 @@ export function pushPref(key: string, value: string) {
 export function pushPrefs(values: Record<string, string>) {
   const current = db;
   if (replacing || !current || Object.entries(values).every(([key, value]) => current[key] === value)) return;
+  for (const [key, value] of Object.entries(values)) rememberViewChange(key, current[key], value);
   db = { ...current, ...values };
   write();
 }

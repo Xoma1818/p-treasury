@@ -510,7 +510,8 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
           </p>
           {preview?.rows.some(row => row.transferGroup) && <p className="hint" data-testid="import-transfer-policy">
             Перевод человеку входит в расходы, от человека — в доходы. Переводы между своими счетами видны в журнале и меняют остатки.
-            В режиме «Без переводов» они исключены из итогов Kazna. Если банк не указал владельца, учтём сумму как доход или расход.
+            В режиме «Без переводов» они исключены из итогов Kazna. Если владелец неизвестен, учтём сумму как доход или расход.
+            При точном совпадении реквизитов применим ваше правило. Его можно изменить в разделе «Уточнить переводы».
             Это можно уточнить в строке ниже.
           </p>}
         </details>
@@ -671,7 +672,10 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                     <td>{r.unpairedOwnTransfer ? "Свой перевод" : r.type}
                       {r.transferGroup && r.accountId && <>
                         {!r.error && <div className="hint" data-testid="import-transfer-source" aria-live={transferLine === r.line ? "polite" : undefined}>
-                          {r.categorySource === "Из сохранённой операции" ? r.categorySource : transferOverrides[r.line] !== undefined ? "Ваш выбор" : "По выписке"}
+                          {r.categorySource === "Из сохранённой операции" ? r.categorySource
+                            : transferOverrides[r.line] !== undefined ? "Ваш выбор"
+                            : r.ownerSource === "rule" ? "По вашему правилу"
+                            : r.ownerSource === "ask" ? "Уточните владельца. Правило не применено" : "По выписке"}
                           {r.unpairedOwnTransfer && (r.type === "Доход" ? " · поступление" : " · списание")}
                         </div>}
                         {r.duplicate && r.type === "Перевод" ? null : transferLine === r.line

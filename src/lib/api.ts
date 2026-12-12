@@ -1,8 +1,20 @@
 // Типизированный доступ к командам ядра. UI не пишет SQL и не знает о базе.
 import { invoke } from "@tauri-apps/api/core";
+import { rememberSavedSetting } from "./settingsDirectory";
 import type { UiPalette } from "./look";
 import type { Theme } from "./theme";
 declare global { interface Window { __ptBeforeImport?: () => Promise<void>; } }
+
+export interface StorageFootprint {
+  budgetBytes: number | null;
+  backupBytes: number;
+  backupCount: number;
+  temporaryBytes: number;
+  temporaryCount: number;
+  totalBytes: number;
+  partial: boolean;
+  issues: string[];
+}
 
 export interface AppInfo {
   version: string;
@@ -1508,6 +1520,7 @@ export interface ImportRow {
   /** Уже загружена расходом или доходом, а это перевод своих денег: станет переводом. */
   toTransfer: boolean;
   transferGroup?: "own" | "externalOwn" | "savings" | "broker" | "other";
+  ownerSource?: "rule" | "ask" | "manual";
   unpairedOwnTransfer?: boolean;
 }
 
@@ -1944,6 +1957,7 @@ export interface TxnExtra {
 
 /** Итог выделенных или найденных операций в основной валюте (Г1). */
 export interface Sums {
+  daily?: Record<string, { total: number; missingRate: boolean }>;
   baseCurrency: string;
   count: number;
   expense: number;
@@ -1987,7 +2001,14 @@ export interface TotalsComparison {
   regular: Sums; bank: Sums; rows: ComparisonRow[];
 }
 
+export interface TransferRule {
+  id: string; revision: string; accountId: string; currencyCode: string;
+  income: boolean; payee: string; category: string; own: boolean; askOnly: boolean;
+}
+
 export interface UnclearTransfer {
+  canRemember: boolean;
+  category: string; rule: TransferRule | null; decisionSource: "manual" | "rule" | null; askOnly: boolean;
   sourceStamp: string | null;
   id: string; date: string; accountId: string; payee: string; amount: number; currencyCode: string;
   decision: boolean | null; revision: string;
@@ -2160,11 +2181,15 @@ export const isTauri = () => "__TAURI_INTERNALS__" in window;
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  storageFootprint: () => invoke<StorageFootprint>("storage_footprint"),
   syncAppearanceIcon: (palette: UiPalette, theme: Exclude<Theme, "system">) =>
     invoke<void>("sync_appearance_icon", { palette, theme }),
   dragThreshold: () => invoke<[number, number] | null>("drag_threshold"),
   getSettings: () => invoke<Settings>("get_settings"),
-  setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),
+  setSetting: async (key: string, value: string) => {
+    await invoke<void>("set_setting", { key, value });
+    rememberSavedSetting(key);
+  },
   listCurrencies: () => invoke<Currency[]>("list_currencies"),
   listAllCurrencies: () => invoke<Currency[]>("list_currencies", { all: true }),
   listRates: () => invoke<ExchangeRate[]>("list_rates"),
@@ -2200,6 +2225,14 @@ export const api = {
   completeStatement: (input: StatementInput) => invoke<void>("complete_statement", { input }),
   compareTotals: (input: ComparisonInput) => invoke<TotalsComparison>("compare_totals", { input }),
   unclearTransfers: (scope: ReviewScope) => invoke<UnclearTransfer[]>("unclear_transfers", { scope }),
+  similarTransfers: (id: string, revision: string) => invoke<UnclearTransfer[]>("similar_transfers", { id, revision }),
+  saveTransferChoice: (input: {
+    id: string; revision: string; own: boolean; remember: boolean;
+    selection: { id: string; revision: string }[];
+  }) => invoke<void>("save_transfer_choice", { input }),
+  listTransferRules: () => invoke<TransferRule[]>("list_transfer_rules"),
+  changeTransferRule: (id: string, revision: string, own: boolean | null) =>
+    invoke<void>("change_transfer_rule", { id, revision, own }),
   clarifyTransfer: (id: string, revision: string, own: boolean | null) =>
     invoke<void>("clarify_transfer", { id, revision, own }),
   reconciliationPreview: (id: string, date: string) =>
@@ -2239,6 +2272,8 @@ export const api = {
   transactionDefaults: (kind: TxnType) => invoke<Defaults>("transaction_defaults", { kind }),
   periodSummary: (from: string, to: string) => invoke<PeriodSummary>("period_summary", { from, to }),
   reportPeriod: (kind: ReportPeriodKind, month: string) => invoke<Period>("report_period", { kind, month }),
+  reportHabits: (kind: ReportPeriodKind | "custom", from: string, to: string, fewerVisits: number, smallLimit?: number) =>
+    invoke<import("./habits").HabitsReport>("report_habits", { kind, from, to, fewerVisits, smallLimit: smallLimit ?? null }),
   /** Р12: filter — отбор по счёту и тегу. */
   reportByCategory: (kind: CategoryKind, from: string, to: string, filter?: ReportFilter) => invoke<CategoryReport>("report_by_category", { kind, from, to, filter: filter ?? null }),
   comparePeriods: (kind: CategoryKind, by: CompareBy, periods: ComparePeriods) => invoke<Comparison>("compare_periods", { kind, by, periods }),
@@ -2335,7 +2370,10 @@ export const api = {
     invoke<number>("apply_rule_history", { id, selection }),
   openQuick: () => invoke<void>("open_quick"),
   hideQuick: (saved: boolean) => invoke<void>("hide_quick", { saved }),
-  setQuickHotkey: (hotkey: string) => invoke<void>("set_quick_hotkey", { hotkey }),
+  setQuickHotkey: async (hotkey: string) => {
+    await invoke<void>("set_quick_hotkey", { hotkey });
+    rememberSavedSetting("quick_hotkey");
+  },
   listAssets: () => invoke<Asset[]>("list_assets"),
   createAsset: (input: AssetInput) => invoke<string>("create_asset", { input }),
   updateAsset: (id: string, input: AssetInput) => invoke<void>("update_asset", { id, input }),
@@ -2464,6 +2502,8 @@ export const api = {
   setGoalShare: (id: string, shareBp: number | null) => invoke<void>("set_goal_share", { id, shareBp }),
   goalSplit: (total: number | null = null) => invoke<GoalSplit>("goal_split", { total }),
   freeUntilIncome: () => invoke<FreeMoney>("free_until_income"),
+  previewPurchase: (amount: number | null = null, baseCurrency: string | null = null) =>
+    invoke<import("./purchase").PurchasePreview>("preview_purchase", { amount, baseCurrency }),
   refundInfo: (of: string, except?: string | null) => invoke<RefundInfo>("refund_info", { of, except: except ?? null }),
   createRefund: (input: RefundInput) => invoke<string>("create_refund", { input }),
   updateRefund: (id: string, input: RefundInput) => invoke<void>("update_refund", { id, input }),
@@ -2494,8 +2534,8 @@ export const api = {
     invoke<void>("update_transaction_full", { id, input, extra, eventChange }),
   setTransactionSpread: (id: string, months: number | null) => invoke<void>("set_transaction_spread", { id, months }),
   sumSelected: (ids: string[]) => invoke<Sums>("sum_selected", { ids }),
-  sumFiltered: (filter: TxnFilter, includeOwnTransfers = false) => invoke<Sums>("sum_filtered", { filter, includeOwnTransfers }),
-  bankSums: (filter: TxnFilter, includeTransfers: boolean) => invoke<BankSums>("bank_sums", { filter, includeTransfers }),
+  sumFiltered: (filter: TxnFilter, includeOwnTransfers = false, daily = false) => invoke<Sums>("sum_filtered", { filter, includeOwnTransfers, daily }),
+  bankSums: (filter: TxnFilter, includeTransfers: boolean, daily = false) => invoke<BankSums>("bank_sums", { filter, includeTransfers, daily }),
   bulkSetCategory: (ids: string[], categoryId: string) => invoke<BulkResult>("bulk_set_category", { ids, categoryId }),
   bulkSetPayee: (ids: string[], payee: string | null) => invoke<BulkResult>("bulk_set_payee", { ids, payee }),
   bulkSetAccount: (ids: string[], accountId: string) => invoke<BulkResult>("bulk_set_account", { ids, accountId }),

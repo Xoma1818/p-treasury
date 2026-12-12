@@ -1,0 +1,81 @@
+.purchase-overview {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: 10px;
+}
+
+.purchase-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: 8px 12px;
+  width: 100%;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.purchase-facts dt,
+.purchase-result thead {
+  font-size: .8rem;
+  color: var(--muted);
+}
+
+.purchase-facts dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+
+.purchase-overview .money,
+.purchase-overview .purchase-open,
+.purchase-result {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.purchase-overview .purchase-open {
+  max-width: 100%;
+  height: auto;
+  background: var(--card);
+  color: var(--text);
+}
+
+.purchase-overview .purchase-open:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.purchase-overview .purchase-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.purchase-form .actions { flex-wrap: wrap; }
+.purchase-form [role="status"]:empty { display: none; }
+.purchase-result {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--fill);
+  font-variant-numeric: tabular-nums;
+}
+
+.purchase-result table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: end;
+}
+
+.purchase-result th,
+.purchase-result td {
+  padding: 7px 3px;
+  font-weight: normal;
+  vertical-align: top;
+  text-align: end;
+  white-space: normal;
+}
+
+.purchase-result th:first-child { text-align: start; }
+.purchase-result tbody tr { border-block-start: 1px solid var(--border); }
+.purchase-result td:last-child { font-weight: 600; }
+.purchase-result small { display: block; color: var(--muted); }

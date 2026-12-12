@@ -6,6 +6,12 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod rules;
+pub(crate) use rules::plan_import;
+pub use rules::{
+    change_rule, list_rules, save_choice, similar, ChoiceInput, Selection, TransferRule,
+};
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scope {
@@ -22,9 +28,14 @@ pub struct Candidate {
     pub source_stamp: Option<String>,
     pub account_id: String,
     pub payee: String,
+    pub category: String,
     pub amount: i64,
     pub currency_code: String,
     pub decision: Option<bool>,
+    pub decision_source: Option<&'static str>,
+    pub rule: Option<TransferRule>,
+    pub can_remember: bool,
+    pub ask_only: bool,
     pub revision: String,
     pub bank_if_own: bool,
     pub bank_if_unknown: bool,
@@ -39,16 +50,20 @@ fn ambiguous(payee: &str, income: bool, transfer: bool) -> bool {
     let text = payee.trim().to_lowercase().replace('ё', "е");
     (income && (text.starts_with("пополнение через ") || text.starts_with("пополнение по сбп")))
         || (transfer
-            && matches!(
-                text.as_str(),
-                "сбп"
-                    | "перевод"
-                    | "перевод по сбп"
-                    | "перевод через сбп"
-                    | "перевод с карты"
-                    | "перевод на карту"
-                    | "перевод по номеру телефона"
-            ))
+            && (text == "перевод"
+                || [
+                    "сбп",
+                    "перевод по сбп",
+                    "перевод через сбп",
+                    "перевод с карты",
+                    "перевод на карту",
+                    "перевод по номеру телефона",
+                ]
+                .into_iter()
+                .any(|prefix| {
+                    text.strip_prefix(prefix)
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+                })))
 }
 
 fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<Candidate>> {
@@ -60,14 +75,22 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
     }
     let settings = TransferSettings::load(conn)?;
     let payee = source_payee_sql();
+    let raw = format!(
+        "COALESCE({}, {})",
+        crate::bank_import::original_payee_sql("l.bank_payee"),
+        crate::bank_import::original_payee_sql("k.bank_payee")
+    );
     let mut statement = conn.prepare_cached(&format!(
         "SELECT t.id, t.date, t.account_id, {payee}, b.signed_amount, a.currency_code,
                 CASE WHEN decision.transaction_id IS NOT NULL THEN t.unpaired_own_transfer END,
                 b.category, {INCLUDED}, t.id NOT IN (SELECT id FROM analytics_excluded_transactions),
-                t.updated_at, b.revision, b.source_stamp
+                t.updated_at, b.revision, b.source_stamp, decision.by_rule,
+                {raw} IS NOT NULL, rule.id, rule.revision, rule.own
          FROM transactions t JOIN accounts a ON a.id=t.account_id
          JOIN bank_analytics_legs b ON b.transaction_id=t.id AND b.account_id=t.account_id
          {SOURCE_JOINS}
+         LEFT JOIN transfer_rules rule ON rule.account_id=t.account_id AND rule.currency_code=a.currency_code
+            AND rule.income=(b.signed_amount > 0) AND rule.category=b.category AND rule.payee={raw}
          WHERE (?1 IS NULL OR t.date>=?1) AND (?2 IS NULL OR t.date<=?2)
            AND (?3 IS NULL OR t.account_id=?3) AND (?4 IS NULL OR t.id=?4)
            AND t.status='cleared' AND t.type IN ('income','expense') AND NOT b.is_manual
@@ -83,13 +106,15 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
     while let Some(row) = rows.next()? {
         let payee: String = row.get(3)?;
         let amount: i64 = row.get(4)?;
-        let bank_transfer = is_transfer(&row.get::<_, String>(7)?);
+        let category = row.get::<_, String>(7)?;
+        let bank_transfer = is_transfer(&category);
         if !ambiguous(&payee, amount > 0, bank_transfer) {
             continue;
         }
         let included: bool = row.get(8)?;
         let applies =
             |own| included && (!bank_transfer || !settings.excludes_as(amount, &payee, Some(own)));
+        let can_remember = row.get::<_, bool>(14)?;
         let mut item = Candidate {
             id: row.get(0)?,
             date: row.get(1)?,
@@ -101,12 +126,36 @@ fn candidates(conn: &Connection, scope: &Scope, id: Option<&str>) -> Result<Vec<
             bank_if_person: applies(false),
             regular_if_person: row.get(9)?,
             bank_transfer,
+            can_remember,
+            ask_only: !can_remember || rules::ask_only(&payee, &category),
+            category,
             payee,
             amount,
             currency_code: row.get(5)?,
             decision: row.get(6)?,
+            decision_source: row.get::<_, Option<bool>>(13)?.map(|by_rule| {
+                if by_rule {
+                    "rule"
+                } else {
+                    "manual"
+                }
+            }),
+            rule: None,
             revision: String::new(),
         };
+        if let Some(id) = row.get(15)? {
+            item.rule = Some(TransferRule {
+                id,
+                revision: row.get(16)?,
+                own: row.get(17)?,
+                account_id: item.account_id.clone(),
+                currency_code: item.currency_code.clone(),
+                payee: item.payee.clone(),
+                category: item.category.clone(),
+                income: amount > 0,
+                ask_only: item.ask_only,
+            });
+        }
         let data = serde_json::to_vec(&(&item, row.get::<_, String>(10)?, row.get::<_, i64>(11)?))
             .map_err(|_| Error::Validation("Не удалось проверить перевод.".into()))?;
         item.revision = format!("{:x}", Sha256::digest(data));
@@ -125,7 +174,7 @@ pub fn list(conn: &mut Connection, scope: Scope) -> Result<Vec<Candidate>> {
 fn remember(conn: &Connection, item: &Candidate) -> Result<()> {
     conn.execute(
         "INSERT INTO transfer_decisions(transaction_id,account_id) VALUES(?1,?2)
-         ON CONFLICT(transaction_id) DO NOTHING",
+         ON CONFLICT(transaction_id) DO UPDATE SET by_rule=0 WHERE by_rule=1",
         params![item.id, item.account_id],
     )?;
     Ok(())
@@ -136,28 +185,37 @@ fn remember(conn: &Connection, item: &Candidate) -> Result<()> {
 pub(crate) fn remember_if_ambiguous(conn: &Connection, id: &str) -> Result<()> {
     if let [item] = candidates(conn, &Scope::default(), Some(id))?.as_slice() {
         remember(conn, item)?;
+    } else {
+        conn.execute(
+            "UPDATE transfer_decisions SET by_rule=0 WHERE transaction_id=?1 AND by_rule=1",
+            [id],
+        )?;
     }
     Ok(())
 }
 
-fn save(conn: &Connection, id: &str, expected: &str, own: Option<bool>) -> Result<()> {
+fn current(conn: &Connection, id: &str, expected: &str) -> Result<Candidate> {
     let mut found = candidates(conn, &Scope::default(), Some(id))?;
-    let [item] = found.as_mut_slice() else {
+    let Some(item) = found.pop() else {
         return invalid("Перевод изменился или больше не требует уточнения. Обновите список.");
     };
-    if expected != item.revision {
+    if !found.is_empty() || expected != item.revision {
         return invalid("Данные перевода изменились. Обновите список и проверьте сумму.");
     }
+    Ok(item)
+}
+
+fn save(conn: &Connection, item: &Candidate, own: Option<bool>) -> Result<()> {
     if item.decision == own {
         return Ok(());
     }
-    crate::transactions::set_own_flag(conn, id, own.unwrap_or(false))?;
+    crate::transactions::set_own_flag(conn, &item.id, own.unwrap_or(false))?;
     if own.is_some() {
         remember(conn, item)?;
     } else {
         conn.execute(
             "DELETE FROM transfer_decisions WHERE transaction_id=?1",
-            [id],
+            [&item.id],
         )?;
     }
     Ok(())
@@ -165,7 +223,8 @@ fn save(conn: &Connection, id: &str, expected: &str, own: Option<bool>) -> Resul
 
 pub fn apply(conn: &mut Connection, id: &str, revision: &str, own: Option<bool>) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    save(&tx, id, revision, own)?;
+    let item = current(&tx, id, revision)?;
+    save(&tx, &item, own)?;
     tx.commit()?;
     Ok(())
 }

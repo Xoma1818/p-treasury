@@ -523,6 +523,46 @@ pub fn unclear_transfers(
 }
 
 #[tauri::command(async)]
+pub fn similar_transfers(
+    state: State<AppState>,
+    id: String,
+    revision: String,
+) -> CmdResult<Vec<clarification::Candidate>> {
+    with_db(&state, |db| {
+        clarification::similar(db.conn_mut(), &id, &revision)
+    })
+}
+
+#[tauri::command(async)]
+pub fn save_transfer_choice(
+    state: State<AppState>,
+    input: clarification::ChoiceInput,
+) -> CmdResult<()> {
+    with_undo(&state, "Уточнение переводов", |c| {
+        clarification::save_choice(c, input)
+    })
+}
+
+#[tauri::command(async)]
+pub fn list_transfer_rules(state: State<AppState>) -> CmdResult<Vec<clarification::TransferRule>> {
+    with_db(&state, |db| clarification::list_rules(db.conn()))
+}
+
+#[tauri::command(async)]
+pub fn change_transfer_rule(
+    state: State<AppState>,
+    id: String,
+    revision: String,
+    own: Option<bool>,
+) -> CmdResult<()> {
+    with_undo(
+        &state,
+        "Изменение правила переводов",
+        |c| clarification::change_rule(c, &id, &revision, own),
+    )
+}
+
+#[tauri::command(async)]
 pub fn clarify_transfer(
     state: State<AppState>,
     id: String,
@@ -2736,6 +2776,44 @@ pub fn goal_split(state: State<AppState>, total: Option<i64>) -> CmdResult<goals
     })
 }
 
+#[tauri::command(async)]
+pub fn report_habits(
+    state: State<AppState>,
+    kind: String,
+    from: String,
+    to: String,
+    fewer_visits: i64,
+    small_limit: Option<i64>,
+) -> CmdResult<habits::HabitsReport> {
+    with_db(&state, |db| {
+        habits::report(
+            db.conn(),
+            &kind,
+            &from,
+            &to,
+            &time::today_local(),
+            fewer_visits,
+            small_limit,
+        )
+    })
+}
+
+#[tauri::command(async)]
+pub fn preview_purchase(
+    state: State<AppState>,
+    amount: Option<i64>,
+    base_currency: Option<String>,
+) -> CmdResult<budget_core::free_money::PurchasePreview> {
+    with_db(&state, |db| {
+        budget_core::free_money::preview_purchase(
+            db.conn(),
+            &time::today_local(),
+            amount,
+            base_currency.as_deref(),
+        )
+    })
+}
+
 /// «Свободно до дохода» на сегодня (0.27).
 #[tauri::command(async)]
 pub fn free_until_income(state: State<AppState>) -> CmdResult<budget_core::free_money::FreeMoney> {
@@ -2915,9 +2993,15 @@ pub fn bank_sums(
     state: State<AppState>,
     filter: Filter,
     include_transfers: bool,
+    daily: Option<bool>,
 ) -> CmdResult<budget_core::bank_analytics::BankSums> {
     with_db(&state, |db| {
-        budget_core::bank_analytics::sums(db.conn(), &filter, include_transfers)
+        bank_analytics::journal_sums(
+            db.conn(),
+            &filter,
+            include_transfers,
+            daily.unwrap_or(false),
+        )
     })
 }
 
@@ -2926,12 +3010,14 @@ pub fn sum_filtered(
     state: State<AppState>,
     filter: Filter,
     include_own_transfers: Option<bool>,
+    daily: Option<bool>,
 ) -> CmdResult<Sums> {
     with_db(&state, |db| {
-        transactions::sum_filter_with_transfers(
+        transactions::journal_sums(
             db.conn(),
             &filter,
             include_own_transfers.unwrap_or(false),
+            daily.unwrap_or(false),
         )
     })
 }

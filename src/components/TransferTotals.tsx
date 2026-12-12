@@ -42,17 +42,24 @@ export function BankSwitch({ checked, onChange, screen, transfers = false, disab
   </div>;
 }
 
-export function TransferTotals({ filter, includeOwnTransfers = false, bankWithoutTransfers = false, screen }: {
+export function useFlowSums(filter: TxnFilter, includeOwnTransfers: boolean, bankWithoutTransfers: boolean, daily: boolean, enabled = true) {
+  const key = filter.bankMode ? ["bankSums", filter, !bankWithoutTransfers] : includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumFiltered", filter];
+  return useQuery<Sums | BankSums>({
+    queryKey: daily ? [...key, "daily"] : key,
+    queryFn: () => filter.bankMode ? api.bankSums(filter, !bankWithoutTransfers, daily) : api.sumFiltered(filter, includeOwnTransfers, daily),
+    staleTime: AGGREGATE_STALE_MS,
+    enabled,
+  });
+}
+
+export function TransferTotals({ filter, includeOwnTransfers = false, bankWithoutTransfers = false, screen, daily = false }: {
   filter: TxnFilter;
+  daily?: boolean;
   includeOwnTransfers?: boolean;
   bankWithoutTransfers?: boolean;
   screen: "txn" | "home";
 }) {
-  const sums = useQuery<Sums | BankSums>({
-    queryKey: filter.bankMode ? ["bankSums", filter, !bankWithoutTransfers] : includeOwnTransfers ? ["sumFiltered", filter, "includeOwnTransfers"] : ["sumFiltered", filter],
-    queryFn: () => filter.bankMode ? api.bankSums(filter, !bankWithoutTransfers) : api.sumFiltered(filter, includeOwnTransfers),
-    staleTime: AGGREGATE_STALE_MS,
-  });
+  const sums = useFlowSums(filter, includeOwnTransfers, bankWithoutTransfers, daily);
   if (sums.isPending) return <p className="hint" role="status">Считаем итоги…</p>;
   if (sums.isError) return <p className="error" role="alert">Не удалось посчитать итоги. <button type="button" className="link" onClick={() => void sums.refetch()}>Повторить</button></p>;
   const { income, expense, total, baseCurrency, missingRates } = sums.data;

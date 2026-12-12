@@ -1,0 +1,33 @@
+.storage-footprint header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.storage-footprint header h2,
+.storage-footprint .hint {
+  margin: 0;
+}
+
+.storage-footprint dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+
+.storage-footprint dt { color: var(--muted); font-size: .88rem; }
+.storage-footprint dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.storage-footprint dl > :last-child {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 12px;
+}

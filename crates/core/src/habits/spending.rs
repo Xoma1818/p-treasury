@@ -1,0 +1,525 @@
+//! В расходах учитываются доли и возвраты на отчётную дату. Для частоты,
+//! среднего чека и мелких трат нужна сама покупка на дату списания, один раз.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::Duration;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+
+use crate::error::invalid;
+use crate::{budgets, checks, currencies, reports, subscriptions, time, Result};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HabitsReport {
+    pub base_currency: String,
+    pub minor_units: u32,
+    pub from: String,
+    pub to: String,
+    pub prev_from: String,
+    pub prev_to: String,
+    pub has_history: bool,
+    pub missing_rates: Vec<String>,
+    pub categories: Vec<HabitCategory>,
+    pub merchants: Vec<MerchantRise>,
+    pub small_limit: i64,
+    pub small: PurchaseSample,
+    pub payday: Option<Payday>,
+    pub subscriptions: Vec<subscriptions::Subscription>,
+    pub price_rises: Vec<subscriptions::PriceRise>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HabitCategory {
+    pub category_id: String,
+    pub name: String,
+    pub previous: Spending,
+    pub current: Spending,
+    pub diff: i64,
+    pub frequency_effect: Option<i64>,
+    pub check_effect: Option<i64>,
+    pub other_effect: i64,
+    pub saving: Option<i64>,
+    pub annual_saving: Option<i64>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spending {
+    pub total: i64,
+    pub count: i64,
+    pub purchases: i64,
+    pub average: Option<i64>,
+    pub refunds: i64,
+    pub interest: i64,
+    /// Доли, учтённые в периоде, за вычетом полных сумм этих покупок на дату оплаты.
+    pub allocation_adjustment: i64,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseSample {
+    pub count: i64,
+    pub amount: i64,
+    pub days: usize,
+    pub payment_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Payday {
+    pub dates: Vec<String>,
+    pub purchases: PurchaseSample,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MerchantRise {
+    pub payee: String,
+    pub currency_code: String,
+    pub previous: i64,
+    pub current: i64,
+    pub previous_count: i64,
+    pub current_count: i64,
+    pub payment_ids: Vec<String>,
+}
+
+// Суммы уходят в интерфейс как целые числа JavaScript. Промежуточные
+// произведения считаем шире, округляем один раз до минимальной единицы.
+fn money(value: i128) -> Result<i64> {
+    if value.abs() > 9_007_199_254_740_991 {
+        return invalid("Сумма слишком велика для отчёта. Выберите более короткий период.");
+    }
+    Ok(value as i64)
+}
+
+fn add(value: &mut i64, part: i64) -> Result<()> {
+    *value = money(i128::from(*value) + i128::from(part))?;
+    Ok(())
+}
+
+fn share(amount: i64, n: i64, count: i64) -> Result<i64> {
+    let v = i128::from(amount) * i128::from(n);
+    let d = i128::from(count);
+    money((v + v.signum() * (d / 2)) / d)
+}
+
+fn previous_period(
+    conn: &Connection,
+    kind: &str,
+    from: &str,
+    to: &str,
+    today: &str,
+) -> Result<(String, String)> {
+    let start = time::parse_date(from)?;
+    let end = time::parse_date(to)?;
+    let now = time::parse_date(today)?;
+    if end < start {
+        return invalid("Конец периода раньше начала.");
+    }
+    if start > now {
+        return invalid("Выбранный период ещё не начался.");
+    }
+    let elapsed = end.min(now) - start;
+    if kind == "custom" {
+        let last = start - Duration::days(1);
+        let first = (last - elapsed).to_string();
+        time::check_date(&first)?;
+        return Ok((first, last.to_string()));
+    }
+    let step = match kind {
+        "month" => 1,
+        "quarter" => 3,
+        "year" => 12,
+        _ => return invalid("Неизвестный период отчёта."),
+    };
+    let month = budgets::month_of(conn, from)?.month;
+    let selected = reports::period_of(conn, kind, &month)?;
+    if selected.start != from || selected.end != to {
+        return invalid("Даты не соответствуют периоду отчёта. Выберите период заново.");
+    }
+    let prev = reports::period_of(conn, kind, &budgets::shift_month(&month, -step)?)?;
+    let last = if now < end {
+        (time::parse_date(&prev.start)? + elapsed)
+            .to_string()
+            .min(prev.end)
+    } else {
+        prev.end
+    };
+    Ok((prev.start, last))
+}
+
+#[derive(Default)]
+struct Category {
+    name: String,
+    spending: Spending,
+    receipts: BTreeSet<String>,
+    spread: bool,
+}
+
+#[derive(Default)]
+struct Receipt {
+    date: String,
+    payee: String,
+    currency: String,
+    original: i64,
+    amount: i64,
+    ids: Vec<String>,
+}
+
+#[derive(Default)]
+struct PeriodData {
+    categories: BTreeMap<String, Category>,
+    receipts: BTreeMap<String, Receipt>,
+}
+
+fn collect(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    base: &str,
+    missing: &mut BTreeSet<String>,
+) -> Result<PeriodData> {
+    // У обычной покупки и первой доли part = 0, дата равна дате списания.
+    // Исходная сумма из transactions нужна лишь для этого первого появления.
+    let mut stmt = conn.prepare(
+        "SELECT t.date, t.amount, a.currency_code, COALESCE(c.parent_id, c.id),
+                COALESCE(p.name, c.name), t.id, t.split_id, t.payee, t.part,
+                t.spread_months IS NOT NULL, t.debt_id IS NOT NULL, tx.refund, tx.amount
+           FROM txn_by_month t JOIN transactions tx ON tx.id = t.id
+           JOIN accounts a ON a.id = t.account_id
+           JOIN categories c ON c.id = t.category_id
+           LEFT JOIN categories p ON p.id = c.parent_id
+          WHERE t.status = 'cleared' AND t.type = 'expense' AND t.date BETWEEN ?1 AND ?2",
+    )?;
+    let mut rows = stmt.query(params![from, to])?;
+    let mut data = PeriodData::default();
+    while let Some(row) = rows.next()? {
+        let date: String = row.get(0)?;
+        let amount: i64 = row.get(1)?;
+        let currency: String = row.get(2)?;
+        let Some(value) = currencies::convert(conn, amount, &currency, base, &date)? else {
+            missing.insert(currency);
+            continue;
+        };
+        let cat = data.categories.entry(row.get(3)?).or_default();
+        cat.name = row.get(4)?;
+        let s = &mut cat.spending;
+        add(&mut s.total, value)?;
+        if row.get::<_, bool>(11)? {
+            add(&mut s.refunds, -value)?;
+            continue;
+        }
+        if row.get::<_, bool>(10)? {
+            add(&mut s.interest, value)?;
+            continue;
+        }
+        let spread: bool = row.get(9)?;
+        cat.spread |= spread;
+        if row.get::<_, i64>(8)? != 0 {
+            continue;
+        }
+        let original: i64 = row.get(12)?;
+        let paid = if spread {
+            let Some(v) = currencies::convert(conn, original, &currency, base, &date)? else {
+                missing.insert(currency);
+                continue;
+            };
+            v
+        } else {
+            value
+        };
+        add(&mut s.purchases, paid)?;
+        let id: String = row.get(5)?;
+        let key = row
+            .get::<_, Option<String>>(6)?
+            .map_or_else(|| id.clone(), |split| format!("split:{split}"));
+        cat.receipts.insert(key.clone());
+        let entry = data.receipts.entry(key).or_default();
+        entry.date = date;
+        entry.payee = row
+            .get::<_, Option<String>>(7)?
+            .unwrap_or_default()
+            .trim()
+            .into();
+        entry.currency = currency;
+        entry.ids.push(id);
+        add(&mut entry.amount, paid)?;
+        add(&mut entry.original, original)?;
+    }
+    for cat in data.categories.values_mut() {
+        let s = &mut cat.spending;
+        s.count = cat.receipts.len() as i64;
+        s.average = (s.count > 0)
+            .then(|| share(s.purchases, 1, s.count))
+            .transpose()?;
+        s.allocation_adjustment =
+            money(i128::from(s.total - s.purchases + s.refunds - s.interest))?;
+    }
+    Ok(data)
+}
+
+fn category_row(
+    category_id: String,
+    before: Category,
+    after: Category,
+    fewer: i64,
+    monthly: bool,
+    complete_rates: bool,
+) -> Result<HabitCategory> {
+    let previous = before.spending;
+    let current = after.spending;
+    let diff = money(i128::from(current.total - previous.total))?;
+    let purchase_diff = current.purchases - previous.purchases;
+    // Сколько стоило бы изменение числа чеков при прежнем среднем.
+    // Остаток относится к величине чека, без расхождения из-за округления.
+    let frequency_effect = (previous.count > 0 && complete_rates)
+        .then(|| {
+            share(
+                previous.purchases,
+                current.count - previous.count,
+                previous.count,
+            )
+        })
+        .transpose()?;
+    let check_effect = frequency_effect
+        .map(|v| money(i128::from(purchase_diff - v)))
+        .transpose()?;
+    let estimate = current.count >= fewer
+        && current.count > 1
+        && current.refunds == 0
+        && !after.spread
+        && complete_rates;
+    let saving = estimate
+        .then(|| share(current.purchases, fewer, current.count))
+        .transpose()?;
+    let annual_saving = (estimate && monthly)
+        .then(|| share(current.purchases, fewer * 12, current.count))
+        .transpose()?;
+    Ok(HabitCategory {
+        category_id,
+        name: if after.name.is_empty() {
+            before.name
+        } else {
+            after.name
+        },
+        previous,
+        current,
+        diff,
+        frequency_effect,
+        check_effect,
+        other_effect: money(i128::from(diff - purchase_diff))?,
+        saving,
+        annual_saving,
+    })
+}
+
+fn sample<'a>(receipts: impl Iterator<Item = &'a Receipt>) -> Result<PurchaseSample> {
+    let mut out = PurchaseSample::default();
+    let mut days = BTreeSet::new();
+    for r in receipts {
+        days.insert(&r.date);
+        out.count += 1;
+        add(&mut out.amount, r.amount)?;
+        out.payment_ids.extend(r.ids.iter().cloned());
+    }
+    out.days = days.len();
+    Ok(out)
+}
+
+fn payday(conn: &Connection, from: &str, to: &str, data: &PeriodData) -> Result<Option<Payday>> {
+    // Учитываем также два дня до начала периода. Окна соседних выплат
+    // объединяются, поэтому каждый чек попадает в выборку ровно один раз.
+    let since = (time::parse_date(from)? - Duration::days(2)).to_string();
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT t.date, c.name, p.name FROM counted_transactions t
+           JOIN categories c ON c.id = t.category_id
+           LEFT JOIN categories p ON p.id = c.parent_id
+          WHERE t.status = 'cleared' AND t.type = 'income' AND t.refund = 0
+            AND t.debt_id IS NULL AND t.date BETWEEN ?1 AND ?2",
+    )?;
+    let mut rows = stmt.query(params![since, to])?;
+    let mut dates = BTreeSet::new();
+    let mut days = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let names = [row.get::<_, Option<String>>(1)?, row.get(2)?];
+        if names.iter().flatten().any(|name| {
+            matches!(
+                name.trim().to_lowercase().as_str(),
+                "зарплата" | "заработная плата"
+            )
+        }) {
+            let date: String = row.get(0)?;
+            let start = time::parse_date(&date)?;
+            dates.insert(date);
+            days.extend((0..3).map(|d| (start + Duration::days(d)).to_string()));
+        }
+    }
+    if dates.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Payday {
+        dates: dates.into_iter().collect(),
+        purchases: sample(data.receipts.values().filter(|r| days.contains(&r.date)))?,
+    }))
+}
+
+// Сопоставляем лишь чеки у одного получателя в одной исходной валюте.
+// Так колебания курса не выглядят как изменение размера покупки.
+fn merchant_rises(
+    previous: &PeriodData,
+    current: &PeriodData,
+    regular: &BTreeSet<&str>,
+) -> Result<Vec<MerchantRise>> {
+    fn groups(data: &PeriodData) -> BTreeMap<(String, &str), Vec<&Receipt>> {
+        let mut map: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for r in data.receipts.values().filter(|r| !r.payee.is_empty()) {
+            map.entry((r.payee.to_lowercase(), r.currency.as_str()))
+                .or_default()
+                .push(r);
+        }
+        map
+    }
+    fn average(items: &[&Receipt]) -> Result<i64> {
+        let sum: i128 = items.iter().map(|r| i128::from(r.original)).sum();
+        let count = items.len() as i128;
+        money((sum + count / 2) / count)
+    }
+    let past = groups(previous);
+    let mut out = Vec::new();
+    for (key, now) in groups(current) {
+        let Some(before) = past.get(&key) else {
+            continue;
+        };
+        if before.len() < 2
+            || now.len() < 2
+            || now
+                .iter()
+                .flat_map(|r| &r.ids)
+                .any(|id| regular.contains(id.as_str()))
+        {
+            continue;
+        }
+        let previous = average(before)?;
+        let current = average(&now)?;
+        if i128::from(current) * 100
+            <= i128::from(previous) * i128::from(100 + checks::PRICE_MIN_PERCENT)
+        {
+            continue;
+        }
+        out.push(MerchantRise {
+            payee: now[0].payee.clone(),
+            currency_code: key.1.to_string(),
+            previous,
+            current,
+            previous_count: before.len() as i64,
+            current_count: now.len() as i64,
+            payment_ids: now.iter().flat_map(|r| r.ids.iter().cloned()).collect(),
+        });
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.current_count));
+    Ok(out)
+}
+
+/// Сравнение с предыдущим бюджетным периодом или соседним отрезком той же
+/// длины. Текущий период ограничен сегодняшней датой. Ничего не записывает.
+pub fn report(
+    conn: &Connection,
+    kind: &str,
+    from: &str,
+    to: &str,
+    today: &str,
+    fewer_visits: i64,
+    small_limit: Option<i64>,
+) -> Result<HabitsReport> {
+    let (prev_from, prev_to) = previous_period(conn, kind, from, to, today)?;
+    let to = to.min(today);
+    let base = currencies::base_currency(conn)?;
+    let minor_units = currencies::get(conn, &base)?.minor_units;
+    let limit = small_limit.unwrap_or(500 * 10_i64.pow(minor_units));
+    if fewer_visits < 1 || limit < 1 {
+        return invalid("Количество покупок и предел мелкой траты должны быть положительными.");
+    }
+    money(i128::from(limit))?;
+    let mut missing = BTreeSet::new();
+    let mut previous = collect(conn, &prev_from, &prev_to, &base, &mut missing)?;
+    let mut current = collect(conn, from, to, &base, &mut missing)?;
+    let has_history = !previous.categories.is_empty();
+    let small = sample(current.receipts.values().filter(|r| r.amount <= limit))?;
+    let payday = payday(conn, from, to, &current)?;
+
+    // Только серии с покупкой в этом периоде. При заметном росте новая
+    // сумма может выйти за допуск подписки, поэтому проверяем и прежний ряд.
+    let ids: BTreeSet<_> = current
+        .receipts
+        .values()
+        .filter(|r| r.ids.len() == 1)
+        .map(|r| r.ids[0].as_str())
+        .collect();
+    let mut recurring = Vec::new();
+    let mut price_rises = Vec::new();
+    if !ids.is_empty() {
+        price_rises = subscriptions::price_rises(conn, to, from, checks::PRICE_MIN_PERCENT)?;
+        price_rises.retain(|p| ids.contains(p.transaction_id.as_str()));
+        recurring = subscriptions::list(conn, to)?
+            .items
+            .into_iter()
+            .filter(|s| !s.hidden && s.last_date.as_str() >= from)
+            .filter(|s| {
+                s.payment_ids.last().is_some_and(|id| {
+                    ids.contains(id.as_str())
+                        && !price_rises.iter().any(|r| r.transaction_id == *id)
+                })
+            })
+            .collect();
+    }
+    let regular: BTreeSet<_> = recurring
+        .iter()
+        .flat_map(|s| s.payment_ids.iter().map(String::as_str))
+        .chain(price_rises.iter().map(|p| p.transaction_id.as_str()))
+        .collect();
+    let mut merchants = merchant_rises(&previous, &current, &regular)?;
+    merchants.retain(|m| !missing.contains(&m.currency_code));
+    let keys: BTreeSet<_> = current
+        .categories
+        .keys()
+        .chain(previous.categories.keys())
+        .cloned()
+        .collect();
+    let mut categories = Vec::new();
+    for key in keys {
+        let before = previous.categories.remove(&key).unwrap_or_default();
+        let after = current.categories.remove(&key).unwrap_or_default();
+        categories.push(category_row(
+            key,
+            before,
+            after,
+            fewer_visits,
+            kind == "month",
+            missing.is_empty(),
+        )?);
+    }
+    categories.sort_by(|a, b| b.diff.cmp(&a.diff).then_with(|| a.name.cmp(&b.name)));
+    Ok(HabitsReport {
+        base_currency: base,
+        minor_units,
+        from: from.to_string(),
+        to: to.to_string(),
+        prev_from,
+        prev_to,
+        has_history,
+        missing_rates: missing.into_iter().collect(),
+        categories,
+        merchants,
+        small_limit: limit,
+        small,
+        payday,
+        subscriptions: recurring,
+        price_rises,
+    })
+}

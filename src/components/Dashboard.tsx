@@ -71,7 +71,7 @@ export function Sparkline({ values, className, area }: { values: number[]; class
   const min = Math.min(...values);
   const d = values.map((v, i) => `${i ? "L" : "M"}${((i * 200) / (values.length - 1)).toFixed(1)} ${(36 - ((v - min) / (max - min || 1)) * 32).toFixed(1)}`).join(" ");
   return (
-    <svg className={className ? `spark ${className}` : "spark"} viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true">
+    <svg className={className ? `spark ${className}` : "spark"} viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true" key={values.length}>
       {area && <path d={d + " L200 40 H0 Z"} className="spark-area" />}
       <path d={d} />
     </svg>

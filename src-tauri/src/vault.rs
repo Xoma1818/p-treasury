@@ -13,6 +13,9 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::AppState;
 
+mod footprint;
+pub use footprint::StorageFootprint;
+
 type CmdResult<T> = Result<T, String>;
 
 /// Название бюджета для имени копии: «Мой бюджет» или имя из списка файлов.
@@ -135,6 +138,35 @@ fn status_of(state: &State<AppState>) -> CmdResult<Status> {
 #[tauri::command(async)]
 pub fn vault_status(state: State<AppState>) -> CmdResult<Status> {
     status_of(&state)
+}
+
+/// Только размеры файлов. Доступ к папкам, в том числе на съёмном диске,
+/// не удерживает подключение к бюджету.
+#[tauri::command(async)]
+pub fn storage_footprint(state: State<AppState>) -> CmdResult<StorageFootprint> {
+    let context = || {
+        let guard = state.lock_db();
+        let db = guard.as_ref().map_err(|_| "Бюджет недоступен")?;
+        let custom = settings::get(db.conn(), "vault_dir")
+            .map(|dir| dir.filter(|s| !s.trim().is_empty()).map(PathBuf::from))
+            .map_err(|_| ());
+        Ok::<_, String>((
+            state.budget_generation.load(Ordering::SeqCst),
+            db.path().to_path_buf(),
+            custom,
+        ))
+    };
+    let (generation, budget, custom) = context()?;
+    let result = footprint::measure(
+        &budget,
+        &state.system_backups,
+        &state.vault_default,
+        custom.as_ref().map(Option::as_deref).map_err(|_| ()),
+    );
+    if (generation, budget, custom) != context()? {
+        return Err("За время подсчёта изменился бюджет или папка копий. Обновите размеры.".into());
+    }
+    Ok(result)
 }
 
 /// Обновить папку сейчас (кнопка «Сохранить сейчас»).

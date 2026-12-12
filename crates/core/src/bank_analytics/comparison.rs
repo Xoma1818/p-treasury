@@ -280,8 +280,16 @@ pub fn compare(conn: &mut Connection, input: ComparisonInput) -> Result<Comparis
         &filter,
         !input.without_transfers,
         Some(&mut ledger),
+        false,
     )?;
-    let bank = sums_with_trace(&tx, &filter, !input.without_transfers, Some(&mut source))?.sums;
+    let bank = sums_with_trace(
+        &tx,
+        &filter,
+        !input.without_transfers,
+        Some(&mut source),
+        false,
+    )?
+    .sums;
     let rows = rows(&tx, &filter, ledger, source, input.without_transfers)?;
     let delta = rows.iter().fold((0i128, 0i128), |(income, expense), r| {
         (

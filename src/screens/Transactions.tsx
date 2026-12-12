@@ -1,9 +1,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SlidersHorizontal, X } from "lucide-react";
+import { CalendarDays, SlidersHorizontal, X } from "lucide-react";
 import { Hint } from "../components/Hint";
 import { SelectionBar } from "../components/SelectionBar";
-import { BankSwitch, TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
+import { BankSwitch, TransferTotals, TransferTotalsSwitch, useFlowSums } from "../components/TransferTotals";
 import { StatementReview } from "../components/StatementReview";
 import { isTyping } from "../lib/hotkeys";
 import { journalTransactionFilter, readJournalFilter, saveJournalFilter, type JournalFilter } from "../lib/journalFilters";
@@ -76,6 +76,7 @@ export function Transactions() {
   }, [txnFilter]);
 
   const table = useTxnTable();
+  const previousGroup = useRef<TxnTableLayout["group"]>("none");
   const applyView = (v: { filter: JournalFilter; search: string; table?: TxnTableLayout }) => {
     setMinAmountDraft(null);
     setLimit(PAGE);
@@ -247,6 +248,9 @@ export function Transactions() {
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
   const includeOwnTransfers = !!f.includeOwnTransfers;
+  const daily = table.group === "day";
+  const dailyTotals = useFlowSums(activeFilter, includeOwnTransfers, !!f.bankWithoutTransfers, true,
+    daily && scopeReady && page.isSuccess && !finding);
   const allExceptTransfers = !!f.withoutTransfers && !f.types?.length;
   if (allExceptTransfers) chips.push({ id: "chip-type", label: "Строки переводов скрыты", clear: () => set({ withoutTransfers: undefined }) });
   if (f.types?.length) {
@@ -382,6 +386,14 @@ export function Transactions() {
           <button type="button" className={panelOpen ? "btn small active" : "btn small"} aria-expanded={panelOpen} data-open={panelOpen || undefined} data-testid="filters-toggle" onClick={() => togglePanel(!panelOpen)} title="Счёт, категория, тип и другие условия">
             <SlidersHorizontal size={14} strokeWidth={1.75} aria-hidden="true" /> Фильтры{chips.length > 0 ? ` · ${chips.length}` : ""}
           </button>
+          <button type="button" className={daily ? "btn small active" : "btn small"}
+            data-testid="journal-by-day" aria-pressed={daily} title="Сгруппировать операции и показать итог каждого дня"
+            onClick={() => {
+              if (!daily) previousGroup.current = table.group;
+              saveTable({ ...table, group: daily ? previousGroup.current : "day" });
+            }}>
+            <CalendarDays size={15} aria-hidden /> По дням
+          </button>
           <TableViewMenu layout={table} />
         </div>
         <div className="filters-row txn-period-row">
@@ -479,7 +491,10 @@ export function Transactions() {
             </div>
           )}
         </header>
-        {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} bankWithoutTransfers={f.bankWithoutTransfers} screen="txn" />}
+        {scopeReady && page.isSuccess && !finding && <TransferTotals filter={activeFilter} includeOwnTransfers={includeOwnTransfers} bankWithoutTransfers={f.bankWithoutTransfers} screen="txn" daily={daily} />}
+        {daily && <p className="hint">Итог дня учитывает все подходящие операции, даже если загружена только часть списка.
+          {f.bankMode ? " Возврат уменьшает итог на дату покупки." : f.counted ? " Доли и возвраты входят в итог на дату учёта." : ""}
+        </p>}
         {scopeReady && page.isSuccess && !finding && <StatementReview filter={activeFilter}
           withoutTransfers={f.bankMode ? !!f.bankWithoutTransfers : !includeOwnTransfers} screen="txn" />}
         {f.counted && (!activeFilter.types || activeFilter.types.includes("expense")) && (
@@ -494,6 +509,7 @@ export function Transactions() {
         {scopeReady && page.data && (
           <>
             {page.data.items.length > 0 && <TxnTable items={page.data.items} bankView={f.bankMode ? f : undefined}
+              daySums={daily && !finding ? dailyTotals.data : undefined}
               analytics={{ accountId: f.accountId, busy: finding || inclusion.busy || generation === null, set: setInclusion }}
               isBudgetPeriod={Boolean(f.budgetMonth)} selection={{ sel, onToggle }} layout={table} onSort={(by) => saveTable(clickSort(table, by))} partial={page.data.items.length < page.data.total} />}
             {emptyPage && !checkingEmpty && (
