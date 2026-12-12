@@ -15,8 +15,8 @@ on:
       source_version:
         description: Установленная версия для проверки обновления
         type: choice
-        options: ['0.54.0']
-        default: '0.54.0'
+        options: ['0.54.0', '0.55.0']
+        default: '0.55.0'
   pull_request:
     # PR только с документами не собирает программу: сборка тратит минуты Actions (30–50 на запуск).
     paths-ignore:
@@ -166,7 +166,7 @@ jobs:
           INSTALL_MODE: ${{ matrix.mode }}
         run: |
           $candidate = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.42.1','0.54.0') { throw 'Неизвестная версия' }
+          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.42.1','0.54.0','0.55.0') { throw 'Неизвестная версия' }
           $setup = Join-Path $env:RUNNER_TEMP "kazna-pr-installer/Kazna_${candidate}_x64-setup.exe"
           $options = @{
             Mode = $env:INSTALL_MODE

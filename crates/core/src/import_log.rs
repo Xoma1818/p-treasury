@@ -104,6 +104,8 @@ pub(crate) struct ReservedSources {
     pub review_owners: HashSet<usize>,
     /// Явный выбор владельца требует отдельного согласия на привязку.
     pub manual_owners: HashSet<usize>,
+    /// Номера обычных покупок и число строк старой выписки со сдвигом времени.
+    pub time_conflicts: HashMap<usize, usize>,
 }
 
 /// Подходящие ручные записи для строки выписки. Если владелец требует
@@ -340,6 +342,11 @@ fn plan(
         .iter()
         .enumerate()
         .map(|(i, t)| {
+            if reserved.time_conflicts.contains_key(&i) {
+                // Это другая банковская строка или повтор. Не привязываем
+                // её автоматически к соседней ручной покупке.
+                return Ok(Vec::new());
+            }
             candidates(
                 conn,
                 t,
@@ -402,6 +409,9 @@ pub(crate) fn marks(
         .into_iter()
         .enumerate()
         .map(|(i, (list, sure))| {
+            if let Some(&count) = reserved.time_conflicts.get(&i) {
+                return Ok(Mark::Doubt(count, Vec::new()));
+            }
             Ok(match (list.first(), sure) {
                 (Some(c), true) => {
                     let s = side(conn, &c.id)?;
@@ -538,6 +548,7 @@ fn write_decisions<'a>(
     inputs: &'a [TxnInput],
     found: &'a [(Vec<Candidate>, bool)],
     review: Option<&BankReview<'_>>,
+    reserved: &ReservedSources,
 ) -> Result<Vec<WriteDecision<'a>>> {
     let mut used_candidates = HashSet::new();
     let mut decisions_used = 0;
@@ -546,7 +557,14 @@ fn write_decisions<'a>(
         .zip(found)
         .enumerate()
         .map(|(i, (input, (candidates, sure)))| {
-            let choice = if *sure {
+            let choice = if reserved.time_conflicts.contains_key(&i) {
+                decisions_used += 1;
+                match review.and_then(|r| r.decisions.get(&r.lines[i])) {
+                    Some(BankImportDecision::Add) => WriteDecision::Add,
+                    Some(BankImportDecision::Skip) => WriteDecision::Skip,
+                    _ => return invalid(BANK_REVIEW_REQUIRED),
+                }
+            } else if *sure {
                 WriteDecision::Link(&candidates[0], true)
             } else if let Some(review) = review.filter(|_| !candidates.is_empty()) {
                 decisions_used += 1;
@@ -610,7 +628,7 @@ pub(crate) fn save_entries(
         review,
     } = entries;
     let found = plan(conn, bank.is_some(), inputs, reserved, unpaired_own)?;
-    let decisions = write_decisions(inputs, &found, review.as_ref())?;
+    let decisions = write_decisions(inputs, &found, review.as_ref(), reserved)?;
     let skipped = skipped
         + decisions
             .iter()

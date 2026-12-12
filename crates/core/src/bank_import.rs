@@ -1804,6 +1804,7 @@ pub(crate) fn parse_with_transfers(
             category_source: None,
             source_note: None,
             maybe: 0,
+            time_conflict: None,
             to_transfer: false,
             unpaired_own_transfer: false,
             owner_source: None,
@@ -2329,7 +2330,7 @@ pub(crate) fn parse_with_transfers(
             out[i].repeat_source = Some((account.id.clone(), id));
         }
     }
-    mark_repeats(conn, &mut out, &mut extra, ops, &times)?;
+    mark_repeats(conn, &mut out, &mut extra, bank, ops, &times)?;
     if bank == Bank::Tbank {
         roundings::plan(
             conn,
@@ -2577,6 +2578,7 @@ fn mark_repeats(
     conn: &Connection,
     parsed: &mut [Parsed],
     extra: &mut crate::csv_import::Extra,
+    bank: Bank,
     ops: &[Op],
     times: &StatementTimes,
 ) -> Result<()> {
@@ -2624,9 +2626,96 @@ fn mark_repeats(
             }
         }
     }
+    // Сначала распределены точные повторы *всей* выписки. Если две покупки
+    // идут с интервалом в секунду и одна уже занята, вторую нельзя скрывать.
+    if bank == Bank::Tbank {
+        for ((row, matches), op) in parsed.iter_mut().zip(&candidates).zip(ops) {
+            let Some(input) = row.input.as_ref() else {
+                continue;
+            };
+            if matches.is_empty() || input.kind != "expense" || row.row.transfer_group.is_some() {
+                continue;
+            }
+            row.row.time_conflict = shifted_purchase(conn, input, op, matches, &seen, times)?;
+        }
+    }
     extra.categories.retain(|(i, _)| parsed[*i].input.is_some());
     extra.refunds.retain(|r| parsed[r.index].input.is_some());
     Ok(())
+}
+
+/// У строки Т-Банка нет устойчивого номера. Даже при совпадении остальных
+/// реквизитов сдвиг на секунду требует решения, а не исправления даты в базе.
+fn shifted_purchase(
+    conn: &Connection,
+    input: &TxnInput,
+    op: &Op,
+    matches: &[RepeatMatch],
+    seen: &HashMap<String, HashSet<RepeatSource>>,
+    times: &StatementTimes,
+) -> Result<Option<crate::csv_import::TimeConflict>> {
+    let (Some(stamp), Some(stored)) = (&op.source_stamp, times.stamps.get(&input.account_id))
+    else {
+        return Ok(None);
+    };
+    let Some(incoming) = stamp.parse::<chrono::NaiveDateTime>().ok() else {
+        return Ok(None);
+    };
+    let mut previous = Vec::new();
+    for candidate in matches {
+        let source = &candidate.source;
+        if !candidate.exact
+            || source.deleted
+            || seen
+                .get(&input.account_id)
+                .is_some_and(|used| used.contains(source))
+        {
+            continue;
+        }
+        let Some(old) = stored.get(&source.id) else {
+            continue;
+        };
+        let Ok(at) = old.parse::<chrono::NaiveDateTime>() else {
+            continue;
+        };
+        if (incoming - at).abs() != chrono::Duration::seconds(1) {
+            continue;
+        }
+        let anchor = crate::bank_analytics::anchor_id(conn, &source.id)?;
+        if conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM bank_legs WHERE transaction_id=?1
+             AND account_id=?2 AND bank_date=?3 AND signed_amount=?4 AND category=?5
+             AND in_analytics IS ?6 AND source_stamp=?7)",
+            )?
+            .query_row(
+                params![
+                    anchor,
+                    input.account_id,
+                    input.date,
+                    -input.amount,
+                    op.category,
+                    op.in_analytics,
+                    old
+                ],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            previous.push((old.clone(), source.id.clone()));
+        }
+    }
+    previous.sort_unstable();
+    let Some((existing_stamp, _)) = previous.first().cloned() else {
+        return Ok(None);
+    };
+    let (existing_stamps, sources) = previous.into_iter().unzip();
+    Ok(Some(crate::csv_import::TimeConflict {
+        existing_stamp,
+        existing_stamps,
+        incoming_stamp: stamp.clone(),
+        payee: op.payee.clone(),
+        sources,
+    }))
 }
 
 #[cfg(test)]

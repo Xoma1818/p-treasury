@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { choose, click, fill, money, onboard, openSection, save, start, stop, waitText } from "./app.mjs";
 
-const [phase, bin, scratch, evidence, version, schemaText] = process.argv.slice(2);
+const [phase, bin, scratch, evidence, version, schemaText, sourceSchema] = process.argv.slice(2);
 const schema = Number(schemaText);
 assert.ok(Number.isInteger(schema) && schema > 0 && version);
 assert.ok(process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" &&
@@ -97,7 +97,7 @@ try {
   assert.equal(info.portable, false);
   assert.equal(realpathSync.native(info.dbPath).toLowerCase(), realpathSync.native(dbPath).toLowerCase());
   assert.equal(info.onboardingDone, isUpgrade);
-  if (isUpgrade) {
+  if (isUpgrade && Number(sourceSchema) < schema) {
     assert.ok(info.preMigrationBackup && existsSync(info.preMigrationBackup), "Нет копии перед обновлением");
   } else {
     assert.equal(info.preMigrationBackup, null);

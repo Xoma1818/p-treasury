@@ -3,7 +3,7 @@
 //! известные платежи до прихода (напоминания, займы, запланированные) и минус
 //! резервы, отложенные внутри этих счетов. Делится на дни до прихода.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -49,6 +49,7 @@ pub struct FreeMoney {
     pub payments_total: i64,
     /// Известные приходы до дохода, кроме него самого (возвраты долгов и т. п.).
     pub inflow_total: i64,
+    /// Цели с учётом всех отметок до `until`, включая будущие.
     pub reserves: Vec<ReservePart>,
     pub reserved_total: i64,
     /// liquid − payments_total + inflow_total − reserved_total.
@@ -130,6 +131,8 @@ struct Summary {
     free: FreeMoney,
     inflows: Vec<Item>,
     snapshots: Vec<by_account::Snapshot>,
+    /// Резерв сегодня и последующие изменения в основной валюте.
+    reserve_changes: BTreeMap<String, i128>,
 }
 
 /// Одинаковые счета, резервы и правила для обоих горизонтов. Крупные суммы
@@ -169,9 +172,11 @@ fn summarize(
     let mut reserves = Vec::new();
     let mut reserved_total = 0i128;
     let mut snapshots = Vec::new();
-    let goals = goals::list(conn, today)?;
+    let mut reserve_changes = BTreeMap::<String, i128>::new();
+    let mut goals = goals::reserve_schedules(conn, today, &until)?;
+    let mut rates = currencies::PeriodRates::new(&base);
     for a in accounts {
-        let conv = |v: i64| currencies::convert(conn, v, &a.currency_code, &base, today);
+        let mut conv = |v: i64| rates.convert(conn, v, &a.currency_code, today);
         let balance = match horizon {
             Horizon::Income => accounts::balance(conn, &a.id, Some(today))?,
             Horizon::Salary => accounts::historical_balance(conn, &a.id, today)?,
@@ -183,19 +188,34 @@ fn summarize(
             missing.push(a.currency_code.clone());
         }
         let mut reserved = 0i128;
-        for g in goals
-            .iter()
-            .filter(|g| g.reserve && g.account_id.as_deref() == Some(&a.id) && g.saved > 0)
-        {
-            reserved += i128::from(g.saved);
-            let Some(v) = conv(g.saved)? else { continue };
-            reserved_total += i128::from(v);
-            reserves.push(ReservePart {
-                goal_id: g.id.clone(),
-                name: g.name.clone(),
-                account: a.name.clone(),
-                amount: v,
-            });
+        let mut future = BTreeMap::<String, i128>::new();
+        for g in goals.remove(&a.id).into_iter().flatten() {
+            let mut previous = 0i128;
+            let mut converted = 0i64;
+            for (day, saved) in g.balances {
+                if day == today {
+                    reserved += i128::from(saved);
+                } else {
+                    *future.entry(day.clone()).or_default() += i128::from(saved) - previous;
+                }
+                previous = i128::from(saved);
+                // Конвертируем накопленное целиком. Округление каждого взноса
+                // отдельно может дать расхождение с итогом цели.
+                if let Some(value) = conv(saved)? {
+                    *reserve_changes.entry(day).or_default() +=
+                        i128::from(value) - i128::from(converted);
+                    converted = value;
+                }
+            }
+            if previous > 0 && bal.is_some() {
+                reserved_total += i128::from(converted);
+                reserves.push(ReservePart {
+                    goal_id: g.id,
+                    name: g.name,
+                    account: a.name.clone(),
+                    amount: purchase::exact(converted.into())?,
+                });
+            }
         }
         // Даже без курса к основной валюте остаток в валюте счёта известен.
         if matches!(horizon, Horizon::Salary) {
@@ -203,6 +223,7 @@ fn summarize(
                 account: a,
                 balance,
                 reserved,
+                future,
             });
         }
     }
@@ -231,6 +252,7 @@ fn summarize(
         free: summary,
         inflows,
         snapshots,
+        reserve_changes,
     })
 }
 
@@ -348,6 +370,102 @@ mod tests {
         assert!(after.to.shortfall.is_none());
         let moved = after.from.shortfall.unwrap();
         assert_eq!((moved.date.as_str(), moved.gap), ("2026-11-03", 50_000));
+    }
+
+    #[test]
+    fn reserve_uses_each_days_balance_and_releases_only_on_the_marked_date() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let a = acc(c, "Карта", "debit", 100_000);
+        let b = acc(c, "Другая", "debit", 0);
+        let goal = goals::create(
+            c,
+            &GoalInput {
+                name: "Отпуск".into(),
+                target: 100_000,
+                currency_code: "RUB".into(),
+                account_id: Some(a.clone()),
+                deadline: None,
+                reserve: true,
+            },
+        )
+        .unwrap();
+        goals::deposit(c, &goal, "2026-10-31", 10_000).unwrap();
+        goals::deposit(c, &goal, "2026-11-01", 10_000).unwrap();
+        goals::deposit(c, &goal, "2026-11-02", 50_000).unwrap();
+        goals::deposit(c, &goal, "2026-11-03", -40_000).unwrap();
+        goals::deposit(c, &goal, "2026-11-05", 20_000).unwrap();
+        planned(c, "expense", "2026-11-04", &a, 20_000);
+        planned(c, "income", "2026-11-05", &a, 200_000);
+        let changes = c.total_changes();
+        let today = "2026-11-01";
+        let p = preview_purchase(c, today, Some(40_000), Some("RUB")).unwrap();
+        assert_eq!(p.before.until, "2026-11-05");
+        assert_eq!(
+            (p.before.reserved_total, p.before.reserves[0].amount),
+            (30_000, 30_000)
+        );
+        assert_eq!((p.before.free, p.after_free), (50_000, 10_000));
+        assert_eq!(until_income(c, today).unwrap().free, 50_000);
+        assert_eq!(p.shortfall, 10_000);
+        assert_eq!(p.shortfall_date.as_deref(), Some("2026-11-02"));
+        let account = line(&p.account_forecast, &a);
+        assert_eq!(account.reserved, 20_000);
+        assert_eq!(
+            (account.before.available, account.before.minimum),
+            (30_000, 80_000)
+        );
+        let check = |day| {
+            account_forecast(c, day, Some(&trial(&a, &b, 40_000)))
+                .unwrap()
+                .trial
+                .unwrap()
+                .from
+        };
+        let projected = check(today);
+        assert_eq!((projected.closing, projected.needed), (40_000, 10_000));
+        assert!(projected.shortfall.is_none());
+        let risk = projected.reserve_risk.unwrap();
+        assert_eq!((risk.date.as_str(), risk.gap), ("2026-11-02", 10_000));
+        assert!(risk.payments.is_empty());
+        assert_eq!(check("2026-11-02").needed, 10_000);
+        assert_eq!(check("2026-11-03").needed, 0);
+        assert_eq!(c.total_changes(), changes);
+    }
+
+    #[test]
+    fn future_reserve_uses_the_cumulative_fx_value_and_stops_before_next_month() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let card =
+            accounts::create(c, &accounts::tests::input("Карта", "debit", "USD", 100)).unwrap();
+        let goal = goals::create(
+            c,
+            &GoalInput {
+                name: "Отпуск".into(),
+                target: 100,
+                currency_code: "USD".into(),
+                account_id: Some(card.clone()),
+                deadline: None,
+                reserve: true,
+            },
+        )
+        .unwrap();
+        for day in ["2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01"] {
+            goals::deposit(c, &goal, day, 1).unwrap();
+        }
+        let today = "2026-11-28";
+        let incomplete = account_forecast(c, today, None).unwrap();
+        assert_eq!(incomplete.missing_rates, ["USD"]);
+        assert_eq!(line(&incomplete, &card).before.available, 97);
+        currencies::set_rate(c, today, "USD", "RUB", "90.4").unwrap();
+        // Три цента по 90,4 ₽ за доллар дают вместе 271 копейку, по одному — 270.
+        let p = preview_purchase(c, today, Some(8770), Some("RUB")).unwrap();
+        assert_eq!(p.before.until, "2026-12-01");
+        assert_eq!((p.before.liquid, p.before.reserved_total), (9040, 271));
+        assert_eq!((p.after_free, p.shortfall), (-1, 1));
+        assert_eq!(p.shortfall_date.as_deref(), Some("2026-11-30"));
     }
 
     #[test]

@@ -1517,6 +1517,13 @@ export interface ImportRow {
   linkedTo: string | null;
   /** Возможных совпадений, которые попросят подтверждения. */
   maybe: number;
+  /** Одинаковые покупки в пересекающихся выписках, у которых отличается время банка. */
+  timeConflict?: {
+    incomingStamp: string;
+    existingStamp: string;
+    existingStamps?: string[];
+    payee: string;
+  };
   /** Уже загружена расходом или доходом, а это перевод своих денег: станет переводом. */
   toTransfer: boolean;
   transferGroup?: "own" | "externalOwn" | "savings" | "broker" | "other";

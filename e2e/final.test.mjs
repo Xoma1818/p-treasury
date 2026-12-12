@@ -4,7 +4,7 @@
 // восстановление в новую папку → все цифры совпадают с исходными.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { openWorkbook } from "./xlsx.mjs";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,9 +66,6 @@ const cashBalance = 500000 + 1000000 - sum((r) => r[2] === "Наличные" &&
 const budgetLimits = [["Питание", "15000"], ["Общепит", "3000"]];
 
 let browser, dataDir;
-before(async () => {
-  ({ browser, dataDir } = await start());
-});
 after(async () => {
   await stop(browser);
 });
@@ -119,9 +116,9 @@ async function snapshot() {
   return s;
 }
 
-let before_;
-
-test("месяц жизни: от первого запуска до сводки в Excel", async () => {
+// Оба теста начинаются с готового месяца, даже при запуске только восстановления.
+before(async () => {
+  ({ browser, dataDir } = await start());
   // 1. Мастер: рубли и доллары.
   await onboard(browser, [
     { name: "Наличные", balance: "5000" },
@@ -209,7 +206,9 @@ test("месяц жизни: от первого запуска до сводк�
   await openSection(browser, "Главная");
   // Общий баланс: карта + наличные + 1 000 $ × 90.
   await waitText(browser, '[data-testid="total-balance"]', money(rub(cardBalance + cashBalance + 9000000)));
+});
 
+test("месяц жизни: от первого запуска до сводки в Excel", async () => {
   // 7. Сводка в Excel: доходы и расходы на листе «Сводка» — числами.
   const xlsx = join(files, "сводка.xlsx");
   await openSettings(browser, "data");
@@ -218,21 +217,21 @@ test("месяц жизни: от первого запуска до сводк�
   await click(browser, "Скачать в Excel", '//*[@role="dialog"]');
   await waitText(browser, '[data-testid="export-done"]', /Сохранено/);
   await browser.keys("Escape");
-  const sheet1 = execFileSync("unzip", ["-p", xlsx, "xl/worksheets/sheet1.xml"], { encoding: "utf8" });
+  const readPart = await openWorkbook(xlsx);
+  const sheet1 = await readPart("worksheets/sheet1");
   const numbers = [...sheet1.matchAll(/<v>(-?[\d.]+)<\/v>/g)].map((m) => Number(m[1]));
   assert.ok(numbers.includes(income / 100), `доходы ${income / 100} в ${numbers}`);
   assert.ok(numbers.includes(expense / 100), `расходы ${expense / 100} в ${numbers}`);
+});
 
-  before_ = await snapshot();
+test("резервная копия → восстановление в новую папку: все цифры совпадают", async () => {
+  const before_ = await snapshot();
   // Снимок содержательный: есть что сравнивать после восстановления.
   assert.equal(before_.accounts.length, 3);
   assert.ok(before_.txns.length >= rows.length + 4, `операций в списке ${before_.txns.length}`);
   assert.ok(before_.budget.length >= 2);
   assert.match(before_.debts, /Банк/);
   assert.match(before_.notes, /Холодильник/);
-});
-
-test("резервная копия → восстановление в новую папку: все цифры совпадают", async () => {
   const flash = join(files, "flash.db");
   await openSettings(browser, "data");
   await pick(flash);

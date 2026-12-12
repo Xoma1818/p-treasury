@@ -472,6 +472,7 @@ fn parse(
             duplicate: false,
             linked_to: None,
             maybe: 0,
+            time_conflict: None,
             to_transfer: false,
             unpaired_own_transfer: false,
             owner_source: None,

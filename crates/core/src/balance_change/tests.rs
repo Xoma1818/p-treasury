@@ -72,6 +72,26 @@ fn batch(c: &Connection) {
 }
 
 #[test]
+fn turnover_accepts_the_last_exact_kopeck_and_rejects_the_next() {
+    let db = budget();
+    let c = db.conn();
+    let a = account(c, "Карта", "debit", 0);
+    let b = account(c, "Другая", "debit", 0);
+    let compare = || explain_view(c, "2026-11-01", "2026-11-01", None, Some(View::Turnover));
+    let half = 1_i64 << 52;
+    movement(c, &a, "2026-11-01", half, Some((&b, half)));
+    movement(c, &b, "2026-11-01", half - 1, Some((&a, half - 1)));
+    let totals = compare().unwrap().comparison.unwrap();
+    let max = (1_i64 << 53) - 1;
+    assert_eq!((totals.income, totals.expense, totals.net), (max, max, 0));
+    movement(c, &b, "2026-11-01", 1, Some((&a, 1)));
+    assert!(
+        matches!(compare(), Err(crate::Error::Validation(message)) if message.contains("точной сверки"))
+    );
+    assert_eq!(november(c, None).change, 0);
+}
+
+#[test]
 fn broker_selection_changes_cash_but_not_earnings_or_settings() {
     let db = budget();
     let c = db.conn();

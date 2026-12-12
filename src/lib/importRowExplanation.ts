@@ -51,6 +51,7 @@ export function importRowExplanation(row: ImportRow, bankStatement: boolean): st
     return "Распознано как повтор. Отдельную операцию не добавим.";
   }
   if (row.linkedTo) return `Свяжем с вашей записью: ${row.linkedTo}.`;
+  if (row.timeConflict) return "Время отличается на секунду. Проверьте, повтор это или новая покупка.";
   if (row.maybe > 0) {
     return `Возможные совпадения: ${row.maybe}. Выберите действие перед загрузкой.`;
   }

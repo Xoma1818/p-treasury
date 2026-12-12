@@ -30,9 +30,14 @@ switch ("$OldVersion-$CandidateVersion") {
         $oldSchema = 31
         $newSchema = 32
     }
-    '0.54.0-0.55.0' {
+    { $_ -in '0.54.0-0.55.0','0.54.0-0.55.1' } {
         $sourceHash = '6b198e989682dc4735be9f7dc5c541c0ec679c9eac972e5b80d34a9da6adb039'
         $oldSchema = 43
+        $newSchema = 44
+    }
+    '0.55.0-0.55.1' {
+        $sourceHash = '96d2996b3993d7f2231a420fcced4b1adbb7f7e8784e3f6a9ede73e9e8c5065b'
+        $oldSchema = 44
         $newSchema = 44
     }
     default { throw "Для перехода $OldVersion → $CandidateVersion нет проверенного сценария." }
@@ -72,7 +77,7 @@ function Read-Window([string]$phase, [string]$exe) {
     $version = if ($phase -eq 'seed-old') { $OldVersion } else { $CandidateVersion }
     $schema = if ($phase -eq 'seed-old') { $oldSchema } else { $newSchema }
     $folder = if ($schema -ge 39) { Join-Path (Split-Path $exe -Parent) 'saves' } else { $dataDir }
-    & node (Join-Path $repo 'e2e/installed-candidate.mjs') $phase $exe $scratch $resultPath $version $schema | Out-Host
+    & node (Join-Path $repo 'e2e/installed-candidate.mjs') $phase $exe $scratch $resultPath $version $schema $oldSchema | Out-Host
     if ($LASTEXITCODE) { throw "Оконный сценарий $phase завершился с ошибкой." }
     $result = Get-Content -LiteralPath $resultPath -Encoding utf8 -Raw | ConvertFrom-Json
     if (!$result.dbPath -or [IO.Path]::GetFullPath($result.dbPath) -ne (Join-Path $folder 'budget.db')) {
@@ -117,10 +122,14 @@ if ($Mode -eq 'clean') {
 } else {
     if ($exe -ne $oldExe) { throw 'Обновление установилось в другую папку.' }
     $current = Read-Window 'verify-upgrade' $exe
-    if (!$current.preMigrationBackup) { throw 'Программа не сообщила путь предмиграционной копии.' }
+    $migration = @()
+    if ($oldSchema -lt $newSchema) {
+        if (!$current.preMigrationBackup) { throw 'Программа не сообщила путь предмиграционной копии.' }
+        $migration += $current.preMigrationBackup
+    }
     # В журнале Actions вывод Python перенаправлен; системная кодировка Windows может быть cp1252.
     $env:PYTHONIOENCODING = 'utf-8'
-    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') $baseline $current.dbPath $current.preMigrationBackup --schemas $oldSchema $newSchema
+    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') $baseline $current.dbPath @migration --schemas $oldSchema $newSchema
     if ($LASTEXITCODE) { throw 'Сверка данных после обновления не прошла.' }
     $report.preserved = $true
 }

@@ -162,13 +162,21 @@ function TrialEditor({ plan, targets, refreshing }: { plan: AccountForecast; tar
 export function TrialResult({ plan, from, to, trial }: {
   plan: AccountForecast; from: AccountLine; to: AccountLine; trial: NonNullable<AccountForecast["trial"]>;
 }) {
-  const risk = trial.from.needed ? from : trial.to.needed ? to : null;
+  const projections = [[to, trial.to], [from, trial.from]] as const;
+  const risks = projections
+    .filter(([, p]) => p.needed > 0)
+    .map(([account, p]) => ({
+      name: account.name,
+      date: [p.shortfall?.date, p.reserveRisk?.date].sort()[0] ?? p.minimumDate,
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
   return <div className="forecast-result" data-testid="trial-result">
-    {risk ? <strong className="warn">После перевода остаётся риск на счёте «{risk.name}».</strong>
+    {risks.length === 2 ? <strong className="warn">После перевода остаётся риск на счетах «{risks[0].name}» и «{risks[1].name}».</strong>
+      : risks.length === 1 ? <strong className="warn">После перевода остаётся риск на счёте «{risks[0].name}».</strong>
       : incompleteForecast(plan) ? <strong>Результат предварительный. Проверьте неполные данные выше.</strong>
       : <strong className="plus">На обоих счетах хватает на известные платежи и резервы.</strong>}
     <div className="forecast-accounts">
-      {([ [to, trial.to], [from, trial.from] ] as const).map(([a, projection]) => <section key={a.id} className="forecast-account">
+      {projections.map(([a, projection]) => <section key={a.id} className="forecast-account">
         <h3>{a.name}</h3>
         <dl className="forecast-stats">
           <div><dt>После перевода</dt><dd>{sum(a, projection.start)}</dd></div>

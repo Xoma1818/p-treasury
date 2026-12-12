@@ -59,15 +59,13 @@ impl Storage {
 
         let mut pre_migration_backup = None;
         if current < supported && existed && current > 0 {
-            fs::create_dir_all(&opts.backup_dir)?;
-            let name = format!(
-                "{PRE_MIGRATION_PREFIX}-v{current}-{}.db",
-                time::file_stamp()
-            );
-            let dest = opts.backup_dir.join(name);
-            backup_to(&conn, &dest)?;
-            prune_backups(&opts.backup_dir, PRE_MIGRATION_PREFIX, opts.keep_backups)?;
-            pre_migration_backup = Some(dest);
+            pre_migration_backup = Some(backup::safety_copy(
+                &conn,
+                opts,
+                Some(current),
+                &time::file_stamp(),
+                path,
+            )?);
         }
 
         migrate(&mut conn, migrations).map_err(|e| match e {
@@ -114,8 +112,13 @@ impl Storage {
             backup.run_to_completion(256, std::time::Duration::from_millis(0), None)?;
         }
         configure(&conn)?;
+        let version = schema_version(&conn)?;
+        if !(1..=LATEST_VERSION).contains(&version) {
+            return crate::error::invalid("неподдерживаемая версия данных в копии");
+        }
         migrate(&mut conn, MIGRATIONS)?;
         ensure_indexes(&conn)?;
+        migrations::check_restored_schema(&conn)?;
         Ok(Self {
             conn,
             path: PathBuf::from(":memory:"),
@@ -191,12 +194,7 @@ impl Storage {
             .conn
             .pragma_query_value(None, "page_size", |r| r.get(0))?;
         let other_page = page != theirs;
-        fs::create_dir_all(&opts.backup_dir)?;
-        let safety = opts
-            .backup_dir
-            .join(format!("before-restore-{}.db", time::file_stamp()));
-        backup_to(&self.conn, &safety)?;
-        prune_backups(&opts.backup_dir, "before-restore", opts.keep_backups)?;
+        let safety = backup::safety_copy(&self.conn, opts, None, &time::file_stamp(), src)?;
         if other_page {
             self.conn
                 .pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;

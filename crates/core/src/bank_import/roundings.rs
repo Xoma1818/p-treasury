@@ -27,6 +27,7 @@ pub(super) fn has_amount(op: &Op, minor: u32) -> bool {
 fn reject(row: &mut Parsed, message: impl Into<String>) {
     row.row.error = Some(message.into());
     row.row.duplicate = false;
+    row.row.time_conflict = None;
     row.row.to_transfer = false;
     row.input = None;
     row.convert = None;

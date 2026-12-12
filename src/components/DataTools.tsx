@@ -131,6 +131,8 @@ function importActionLabel(add: number, link: number, convert: number) {
 }
 
 function previewRowStatus(row: ImportRow, bank: boolean, mapped: boolean, showAmounts: boolean, accountMessages: ReadonlySet<string>, decision?: BankImportDecision) {
+  if (row.timeConflict && decision?.action === "skip") return "Повтор. Пропустим эту строку.";
+  if (row.timeConflict && decision?.action === "add") return "Добавим как новую покупку.";
   if (decision?.action === "link") return "Свяжем с выбранной операцией.";
   if (decision?.action === "add") return "Добавим отдельную операцию.";
   if (decision?.action === "skip") return "Пропустим в этой загрузке.";
@@ -204,7 +206,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const actionable = toLoad + (preview?.toTransfers ?? 0) + toLink;
   const canUpdateAnalytics = (preview?.analyticsRows ?? 0) > 0;
   const canCommit = actionable > 0 || skipped > 0 || canUpdateAnalytics;
-  const saveLabel = !actionable && canUpdateAnalytics ? "Обновить банковскую аналитику" : importActionLabel(toLoad, toLink, preview?.toTransfers ?? 0);
+  const saveLabel = !actionable && canUpdateAnalytics && !skipped ? "Обновить банковскую аналитику" : importActionLabel(toLoad, toLink, preview?.toTransfers ?? 0);
   const [accountId, setAccountId] = useState<string | null>(null);
   const [transferOverrides, setTransferOverrides] = useState<Record<number, string>>({});
   const [transferLine, setTransferLine] = useState<number | null>(null);
@@ -618,7 +620,9 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
               <div><span>Пропустить</span><strong>{skipped + rowsByFilter.duplicate.length}</strong></div>
               {preview.toTransfers > 0 && <div><span>Исправить переводы</span><strong>{preview.toTransfers}</strong></div>}
               {preview.errors > 0 && <div><span>С ошибками</span><strong>{preview.errors}</strong></div>}
-              {unresolved > 0 && <p role="status">Требуют решения: {unresolved}</p>}
+              {unresolved > 0 && <p role="status">Требуют решения: {unresolved}
+                {remaining.some(row => row.timeConflict) && " · Есть покупки с разницей в одну секунду."}
+              </p>}
               {chosen.length > 0 && (
                 <label className="statement-revisit">Пересмотреть выбор
                   <select name="statementReviewLine" value="" disabled={pending || saving} onChange={(e) => setReviewLine(Number(e.target.value))}>

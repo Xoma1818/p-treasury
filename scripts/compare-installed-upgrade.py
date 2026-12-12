@@ -11,9 +11,12 @@ def quoted(name):
 
 
 def verify(db, source, target):
-    if (source, target) not in ((31, 32), (43, 44)):
+    if (source, target) not in ((31, 32), (43, 44), (44, 44)):
         raise ValueError("Нет проверенного перехода между указанными схемами")
-    for schema, version in (("original", source), ("saved", source), ("candidate", target)):
+    versions = {"original": source, "candidate": target}
+    if source != target:
+        versions["saved"] = source
+    for schema, version in versions.items():
         if db.execute(f"PRAGMA {schema}.user_version").fetchone() != (version,):
             raise ValueError(f"{schema}: ожидалась версия схемы {version}")
         if db.execute(f"PRAGMA {schema}.integrity_check").fetchall() != [("ok",)]:
@@ -40,8 +43,8 @@ def verify(db, source, target):
     if not db.execute("SELECT 1 FROM original.invest_month_plans WHERE mode='amount' LIMIT 1").fetchone():
         raise ValueError("В исходной базе нужен отдельный фиксированный план месяца")
 
-    for schema in ("saved", "candidate"):
-        added = {"habit_goal"} if schema == "candidate" and target == 44 else set()
+    for schema in versions.keys() - {"original"}:
+        added = {"habit_goal"} if schema == "candidate" and source == 43 else set()
         if tables(schema) != names | added:
             raise ValueError(f"{schema}: изменился состав таблиц с данными")
         for table in sorted(names):
@@ -56,22 +59,25 @@ def verify(db, source, target):
             for left, right in (("original", schema), (schema, "original")):
                 if db.execute(f"{grouped(left)} EXCEPT {grouped(right)} LIMIT 1").fetchone():
                     raise ValueError(f"{schema}.{table}: различаются исходные строки")
-    if target == 44 and db.execute("SELECT 1 FROM candidate.habit_goal LIMIT 1").fetchone():
+    if source == 43 and db.execute("SELECT 1 FROM candidate.habit_goal LIMIT 1").fetchone():
         raise ValueError("Миграция создала чужую цель")
     if target == 32 and db.execute("SELECT 1 FROM candidate.invest_month_plans WHERE currency_code IS NOT NULL LIMIT 1").fetchone():
         raise ValueError("Миграция назначила валюту месячному плану до подтверждения")
-    print(f"Совпали данные {len(names)} таблиц в предмиграционной копии и рабочей базе. Схема {source} → {target}.")
+    print(f"Совпали данные {len(names)} таблиц. Схема {source} → {target}.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("before", "after", "backup"):
+    for name in ("before", "after"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("backup", type=Path, nargs="?")
     parser.add_argument("--schemas", type=int, nargs=2, default=(31, 32))
     args = parser.parse_args()
-    files = [path.resolve(strict=True) for path in (args.before, args.after, args.backup)]
+    if (args.schemas[0] != args.schemas[1]) != bool(args.backup):
+        parser.error("Предмиграционная копия нужна только при смене схемы")
+    files = [path.resolve(strict=True) for path in (args.before, args.after, args.backup) if path]
     if any(file.samefile(previous) for i, file in enumerate(files) for previous in files[:i]):
-        raise ValueError("Укажите три разных файла")
+        raise ValueError("Укажите разные файлы")
     with closing(sqlite3.connect("file::memory:?mode=memory", uri=True)) as db:
         for name, path in zip(("original", "candidate", "saved"), files):
             db.execute(f"ATTACH DATABASE ? AS {name}", (path.as_uri() + "?mode=ro",))

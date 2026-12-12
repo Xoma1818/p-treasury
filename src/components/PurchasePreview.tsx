@@ -36,7 +36,7 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
         <div><dt>Доступно сейчас</dt><dd>{money(free.liquid)}</dd></div>
         {free.inflowTotal > 0 && <div><dt>Поступления</dt><dd>{money(free.inflowTotal, true)}</dd></div>}
         <div><dt>Обязательства</dt><dd>{money(-free.paymentsTotal)}</dd></div>
-        <div><dt>Резерв</dt><dd>{money(-free.reservedTotal)}</dd></div>
+        <div><dt>Резерв к концу срока</dt><dd>{money(-free.reservedTotal)}</dd></div>
         <div><dt>В среднем в день</dt><dd>{money(free.perDay)}</dd></div>
       </dl>
       {free.missingRates.length > 0

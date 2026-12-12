@@ -15,6 +15,7 @@ pub(super) struct Snapshot {
     pub account: Account,
     pub balance: i64,
     pub reserved: i128,
+    pub future: BTreeMap<String, i128>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +104,7 @@ pub struct Unassigned {
 #[derive(Default)]
 struct Day {
     delta: i128,
+    reserve_change: i128,
     payments: Vec<Payment>,
 }
 
@@ -124,7 +126,7 @@ impl Schedule {
         Ok(())
     }
 
-    fn project(&self, today: &str, start: i128, reserve: i128) -> Result<Projection> {
+    fn project(&self, today: &str, start: i128, mut reserve: i128) -> Result<Projection> {
         let mut p = Projection {
             start: exact(start)?,
             closing: exact(start)?,
@@ -137,10 +139,13 @@ impl Schedule {
         };
         // Перевод примеряем сейчас, до будущих поступлений за сегодня.
         let mut balance = start;
+        let mut margin = start - reserve;
         let now = Day::default();
         let later = self.days.iter().map(|(date, day)| (date.as_str(), day));
         for (date, day) in std::iter::once((today, &now)).chain(later) {
             balance += day.delta;
+            reserve += day.reserve_change;
+            margin = margin.min(balance - reserve);
             p.closing = exact(balance)?;
             if p.closing < p.minimum {
                 p.minimum = p.closing;
@@ -160,7 +165,6 @@ impl Schedule {
                 p.reserve_risk = Some(risk(reserve - balance.max(0))?);
             }
         }
-        let margin = i128::from(p.minimum) - reserve;
         p.needed = exact((-margin).max(0))?;
         p.available = exact(margin.max(0))?;
         Ok(p)
@@ -187,9 +191,17 @@ pub(super) fn calculate(
     let mut schedules: HashMap<_, _> = snapshots
         .iter()
         .map(|s| {
+            let mut schedule = Schedule::default();
+            for (date, change) in &s.future {
+                schedule
+                    .days
+                    .entry(date.clone())
+                    .or_default()
+                    .reserve_change = *change;
+            }
             (
                 s.account.id.as_str(),
-                (s.account.currency_code.as_str(), Schedule::default()),
+                (s.account.currency_code.as_str(), schedule),
             )
         })
         .collect();

@@ -1,7 +1,7 @@
 // Сравнение двух любых периодов (Отчёты → «Сравнение»): что стало больше и что меньше, в рублях и в %.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { openWorkbook } from "./xlsx.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -115,9 +115,10 @@ test("сравнение выгружается в Excel: лист «Сравн�
   await click(browser, "Выгрузить", '//*[@data-testid="compare"]');
   await click(browser, "Скачать в Excel", '//*[@data-testid="compare"]');
   await waitText(browser, '[data-testid="export-done"]', /Выгружено: сравнение\.xlsx/);
-  const workbook = execFileSync("unzip", ["-p", path, "xl/workbook.xml"], { encoding: "utf8" });
+  const readPart = await openWorkbook(path);
+  const workbook = await readPart("workbook");
   assert.deepEqual([...workbook.matchAll(/<sheet name="([^"]+)"/g)].map((m) => m[1]), ["Сравнение расходов"]);
-  const sheet = execFileSync("unzip", ["-p", path, "xl/worksheets/sheet1.xml"], { encoding: "utf8" });
+  const sheet = await readPart("worksheets/sheet1");
   assert.match(sheet, /<v>2500<\/v>/, "изменение по продуктам записано числом");
   assert.match(sheet, /<v>0\.25<\/v>/, "и процент тоже");
 });

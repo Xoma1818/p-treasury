@@ -1,5 +1,4 @@
-//! Приёмка 0.55.0. Только учебные данные. Для открытых дефектов ниже
-//! зафиксировано ожидаемое поведение, запускать отдельно с --ignored.
+//! Проверки по аудиту 0.55.0. Только учебные данные.
 
 use budget_core::balance_change::{explain_view, View};
 use budget_core::storage::{backup_to, OpenOptions, Storage, MIGRATIONS};
@@ -67,7 +66,6 @@ fn bank_toggle_and_reimport_leave_cash_and_payment_ids_intact() {
 }
 
 #[test]
-#[ignore = "Р01: свежая копия может быть удалена при ротации"]
 fn migrating_a_budget_keeps_its_new_backup_among_older_schema_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let options = OpenOptions {
@@ -96,7 +94,6 @@ fn migrating_a_budget_keeps_its_new_backup_among_older_schema_numbers() {
 }
 
 #[test]
-#[ignore = "Р01: целостность SQLite не подтверждает полноту схемы"]
 fn verify_rejects_an_incomplete_schema_before_replacing_the_budget() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("broken.db");
@@ -121,7 +118,6 @@ fn verify_rejects_an_incomplete_schema_before_replacing_the_budget() {
 }
 
 #[test]
-#[ignore = "Р02: суммы оборота сравнения выходят за пределы точного JS Number"]
 fn comparison_checks_both_turnover_totals_even_if_net_is_zero() {
     let db = Storage::open_in_memory().unwrap();
     let a = card(&db, "А", 0);
@@ -168,7 +164,6 @@ fn comparison_checks_both_turnover_totals_even_if_net_is_zero() {
 }
 
 #[test]
-#[ignore = "Р04: будущая отметка в резерве не попадает в прогноз"]
 fn future_reserve_limits_a_purchase_and_a_trial_transfer() {
     let db = Storage::open_in_memory().unwrap();
     let a = card(&db, "Карта А", 100_000);
@@ -207,7 +202,6 @@ fn future_reserve_limits_a_purchase_and_a_trial_transfer() {
 }
 
 #[test]
-#[ignore = "Р03: при переносе перевода отметка списания дублируется на зачисление"]
 fn editing_both_accounts_does_not_duplicate_a_one_sided_exclusion() {
     let mut db = Storage::open_in_memory().unwrap();
     let a = card(&db, "А", 100_000);
@@ -257,8 +251,7 @@ fn editing_both_accounts_does_not_duplicate_a_one_sided_exclusion() {
 }
 
 #[test]
-#[ignore = "Р01: копии двух бюджетов одной схемы могут получить одно имя"]
-fn two_migrations_in_one_second_must_keep_both_original_budgets() {
+fn two_migrations_in_a_shared_directory_keep_both_original_budgets() {
     let dir = tempfile::tempdir().unwrap();
     let opts = OpenOptions {
         backup_dir: dir.path().join("system"),
@@ -269,23 +262,11 @@ fn two_migrations_in_one_second_must_keep_both_original_budgets() {
         let old = Storage::open_with(path, &opts, &MIGRATIONS[..43]).unwrap();
         card(&old, name, 10_000);
     }
-    // Убираем неопределённость теста, если подготовка пришлась на границу секунды.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(
-        1010 - u64::from(now.subsec_millis()),
-    ));
-    let stamp = budget_core::time::file_stamp();
     let backups = paths.map(|p| {
         let upgraded = Storage::open(&p, &opts).unwrap();
         upgraded.pre_migration_backup().unwrap().to_owned()
     });
-    assert_eq!(
-        stamp,
-        budget_core::time::file_stamp(),
-        "Тест не уложился в одну секунду, повторите воспроизведение"
-    );
+    assert_ne!(backups[0], backups[1]);
     for (path, name) in backups.iter().zip(["Первая", "Вторая"]) {
         let db = Storage::rehearse_restore(path).unwrap();
         let actual: String = db

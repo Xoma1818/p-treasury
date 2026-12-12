@@ -9,7 +9,7 @@
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::{accounts, assets, budgets, currencies, invest, time, Result};
+use crate::{accounts, assets, budgets, currencies, time, Result};
 
 /// Больше стольких месяцев график не строится (20 лет).
 pub const MAX_MONTHS: usize = 240;
@@ -62,36 +62,60 @@ fn first_date(conn: &Connection) -> Result<Option<String>> {
     )?)
 }
 
+struct AccountSeries {
+    currency: String,
+    investment: bool,
+    values: Vec<i64>,
+}
+
+/// Как в календаре, читаем движения каждого счёта за весь диапазон один раз.
+/// Пересчёт в основную валюту по-прежнему делаем по курсу на дату точки.
+fn account_series(conn: &Connection, dates: &[String]) -> Result<Vec<AccountSeries>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, type, currency_code FROM accounts
+         WHERE type <> 'debt' AND include_in_total = 1",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut series = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let investment = row.get::<_, String>(1)? == "investment";
+        series.push(AccountSeries {
+            currency: row.get(2)?,
+            investment,
+            values: accounts::values_on_days(conn, &id, investment, dates)?,
+        });
+    }
+    Ok(series)
+}
+
 /// Значение на дату `on` (без поля `change`).
 pub fn on_date(conn: &Connection, on: &str, missing: &mut Vec<String>) -> Result<Point> {
+    let series = account_series(conn, &[on.to_owned()])?;
+    point_on(conn, on, &series, 0, missing)
+}
+
+fn point_on(
+    conn: &Connection,
+    on: &str,
+    series: &[AccountSeries],
+    index: usize,
+    missing: &mut Vec<String>,
+) -> Result<Point> {
     let base = currencies::base_currency(conn)?;
     let mut p = Point {
         date: on.to_string(),
         ..Default::default()
     };
-    // Счета в итоге (как `accounts::list(conn, true)` с include_in_total), но без
-    // подсчёта текущих балансов и оценок: здесь нужен только баланс на дату.
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, type, currency_code FROM accounts
-         WHERE type <> 'debt' AND include_in_total = 1",
-    )?;
-    let accounts: Vec<(String, String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (id, kind, currency_code) in accounts {
-        let investment = kind == "investment";
-        let value = if investment {
-            invest::value_on(conn, &id, on)?.0
-        } else {
-            accounts::historical_balance(conn, &id, on)?
-        };
+    for account in series {
+        let value = account.values[index];
         if value == 0 {
             continue;
         }
-        match currencies::convert(conn, value, &currency_code, &base, on)? {
-            Some(v) if investment => p.investments += v,
+        match currencies::convert(conn, value, &account.currency, &base, on)? {
+            Some(v) if account.investment => p.investments += v,
             Some(v) => p.cash += v,
-            None => miss(missing, &currency_code),
+            None => miss(missing, &account.currency),
         }
     }
     let (assets_value, assets_missing) = assets::total(conn, on)?;
@@ -141,8 +165,8 @@ pub fn history(conn: &Connection, today: &str, months: Option<u32>) -> Result<Hi
             _ => current.clone(),
         },
     };
-    let mut points: Vec<Point> = Vec::new();
-    let mut missing = Vec::new();
+    let mut labels = Vec::new();
+    let mut dates = Vec::new();
     let mut month = first_month;
     loop {
         let p = budgets::period(&month, sd)?;
@@ -151,14 +175,21 @@ pub fn history(conn: &Connection, today: &str, months: Option<u32>) -> Result<Hi
         } else {
             p.end
         };
-        let mut point = on_date(conn, &on, &mut missing)?;
-        point.month = month.clone();
-        point.change = points.last().map(|prev| point.net - prev.net);
-        points.push(point);
-        if month >= current || points.len() >= MAX_MONTHS {
+        dates.push(on);
+        labels.push(month.clone());
+        if month >= current || dates.len() >= MAX_MONTHS {
             break;
         }
         month = budgets::shift_month(&month, 1)?;
+    }
+    let series = account_series(conn, &dates)?;
+    let mut points: Vec<Point> = Vec::with_capacity(dates.len());
+    let mut missing = Vec::new();
+    for (index, label) in labels.into_iter().enumerate() {
+        let mut point = point_on(conn, &dates[index], &series, index, &mut missing)?;
+        point.month = label;
+        point.change = points.last().map(|prev| point.net - prev.net);
+        points.push(point);
     }
     Ok(History {
         base_currency: base,
@@ -174,8 +205,57 @@ mod tests {
     use crate::accounts::tests::input;
     use crate::assets::AssetInput;
     use crate::debts::{self, DebtInput};
+    use crate::invest;
     use crate::storage::Storage;
     use crate::transactions::{self, TxnInput};
+
+    #[test]
+    fn monthly_cash_matches_individual_queries_across_openings_and_transfers() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::settings::set(c, "month_start_day", "25").unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let usd = accounts::create(c, &input("Валюта", "cash", "USD", 300)).unwrap();
+        currencies::set_rate(c, "2026-10-01", "USD", "RUB", "90").unwrap();
+        currencies::set_rate(c, "2026-11-01", "USD", "RUB", "95").unwrap();
+        for date in [
+            "2026-09-22",
+            "2026-10-24",
+            "2026-10-24",
+            "2026-10-25",
+            "2026-11-20",
+        ] {
+            transactions::create(
+                c,
+                &TxnInput {
+                    kind: "transfer".into(),
+                    date: date.into(),
+                    account_id: card.clone(),
+                    amount: 9_000,
+                    to_account_id: Some(usd.clone()),
+                    to_amount: Some(100),
+                    category_id: None,
+                    payee: None,
+                    note: None,
+                },
+            )
+            .unwrap();
+        }
+        accounts::set_archived(c, &usd, true).unwrap();
+        let h = history(c, "2026-11-09", Some(4)).unwrap();
+        let dates: Vec<_> = h.points.iter().map(|p| p.date.clone()).collect();
+        let daily = accounts::totals_on_days(c, &dates).unwrap();
+        let mut missing = vec![];
+        for (p, sum) in h.points.iter().zip(daily) {
+            let original = on_date(c, &p.date, &mut missing).unwrap();
+            assert_eq!(p.cash, original.cash, "{}", p.date);
+            assert_eq!(p.cash, sum);
+        }
+        assert_eq!(h.missing_rates, ["USD"]);
+        assert_eq!(h.missing_rates, missing);
+        assert_eq!(h.points[2].cash, 100_000 - 27_000 + 600 * 90);
+        assert_eq!(h.points[3].cash, 100_000 - 36_000 + 700 * 95);
+    }
 
     #[test]
     fn month_end_values_with_investments_assets_and_debts() {

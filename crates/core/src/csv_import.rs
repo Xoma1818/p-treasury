@@ -44,6 +44,18 @@ pub enum OwnerSource {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TimeConflict {
+    pub existing_stamp: String,
+    pub existing_stamps: Vec<String>,
+    pub incoming_stamp: String,
+    pub payee: String,
+    // Включены в контрольный отпечаток плана, но не нужны окну.
+    #[serde(skip)]
+    pub(crate) sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Row {
     /// Номер строки в файле (заголовок — строка 1).
     pub line: usize,
@@ -66,6 +78,9 @@ pub struct Row {
     pub linked_to: Option<String>,
     /// Возможных совпадений, которые попросят подтверждения.
     pub maybe: usize,
+    /// Возможный повтор покупки, если Т-Банк уточнил время на секунду.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_conflict: Option<TimeConflict>,
     /// Строка уже загружена расходом или доходом, а это перевод своих денег:
     /// загрузка сделает ту запись переводом (заметки и теги остаются).
     pub to_transfer: bool,
@@ -174,6 +189,11 @@ fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::Reserve
         p.input.is_some() && p.convert.is_none() && !refunds.iter().any(|r| r.index == *i)
     });
     for (index, (_, row)) in plain.enumerate() {
+        if let Some(conflict) = &row.row.time_conflict {
+            reserved
+                .time_conflicts
+                .insert(index, conflict.sources.len());
+        }
         if row.row.owner_source == Some(OwnerSource::Ask) {
             reserved.review_owners.insert(index);
         } else if row.row.owner_source == Some(OwnerSource::Manual) {
@@ -678,6 +698,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             category_source: None,
             source_note: None,
             maybe: 0,
+            time_conflict: None,
         };
         let mut new_cat: Option<NewCategory> = None;
         let mut shown: Option<String> = None;
@@ -1693,6 +1714,7 @@ fn describe_plan(
                 (
                     &p.convert,
                     &p.rounding,
+                    p.row.time_conflict.as_ref().map(|c| &c.sources),
                     p.input.as_ref().map(|t| {
                         (
                             &t.account_id,
@@ -1881,18 +1903,29 @@ fn apply_parsed(
             "в файле строк с ошибками: {errors}; исправьте их или загрузите только правильные"
         ));
     }
+    // Если после ручного ответа в выписке остались только повторы, не
+    // создаём новую историю импорта и не переписываем исходное время.
+    let skipped_conflicts = parsed
+        .iter()
+        .filter(|p| {
+            p.row.time_conflict.is_some()
+                && matches!(decisions.get(&p.row.line), Some(BankImportDecision::Skip))
+        })
+        .count();
     // Повтор актуальной аналитической выписки уже целиком учтён.
     // Обычные CSV сохраняют прежний журнал явных попыток загрузки.
     if bank
         .as_ref()
         .is_some_and(|(_, ops)| ops.iter().any(|op| op.in_analytics.is_some()))
         && parsed.iter().all(|p| {
-            p.input.is_none()
+            (p.input.is_none()
                 && p.rounding.is_none()
                 && p.bank_legs.is_empty()
-                && (p.row.duplicate || p.row.error.is_some())
+                && (p.row.duplicate || p.row.error.is_some()))
+                || (p.row.time_conflict.is_some()
+                    && matches!(decisions.get(&p.row.line), Some(BankImportDecision::Skip)))
         })
-        && decisions.is_empty()
+        && decisions.len() == skipped_conflicts
     {
         return Ok(import_log::Saved {
             statement_accounts: statement_dates(conn, &parsed, decisions)?,

@@ -56,7 +56,11 @@ fn salary_categories(conn: &Connection) -> Result<HashSet<String>> {
 
 /// Проверяем и средства прямо сейчас, до сегодняшних ожидаемых поступлений,
 /// и остаток каждого дня. Приход в конце недели не закрывает вчерашний платёж.
-fn minimum<'a>(before: &'a FreeMoney, inflows: &'a [Item]) -> (i128, &'a str) {
+fn minimum<'a>(
+    before: &'a FreeMoney,
+    inflows: &'a [Item],
+    reserve_changes: &'a BTreeMap<String, i128>,
+) -> (i128, &'a str) {
     let mut days = BTreeMap::<&str, i128>::new();
     for payment in &before.payments {
         *days.entry(&payment.date).or_default() -= i128::from(payment.amount);
@@ -64,7 +68,14 @@ fn minimum<'a>(before: &'a FreeMoney, inflows: &'a [Item]) -> (i128, &'a str) {
     for inflow in inflows {
         *days.entry(&inflow.date).or_default() += i128::from(inflow.amount);
     }
-    let mut balance = i128::from(before.liquid) - i128::from(before.reserved_total);
+    let mut balance = i128::from(before.liquid);
+    for (date, change) in reserve_changes {
+        if date == &before.today {
+            balance -= change;
+        } else {
+            *days.entry(date).or_default() -= change;
+        }
+    }
     let mut lowest = (balance, before.today.as_str());
     for (date, delta) in days {
         balance += delta;
@@ -176,7 +187,7 @@ fn evaluate(
         exact(i128::from(value))?;
     }
 
-    let (lowest, date) = minimum(&before, &inflows);
+    let (lowest, date) = minimum(&before, &inflows, &summary.reserve_changes);
     let after_free = exact(i128::from(before.free) - price)?;
     Ok(PurchasePreview {
         amount,
