@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kazna · Макет 0.55.0</title>
+<style>
+  :root {
+    color-scheme:light;
+    --bg:#eef2f1; --card:#fff; --fg:#142d2a; --muted:#526764; --line:#d5e0dc;
+    --soft:#e1f3eb; --accent:#096249; --on:#fff; --warn:#a34020; --warm:#fbe9df;
+    font:15px/1.48 "Segoe UI Variable Text","Segoe UI Variable","Segoe UI",sans-serif;
+    font-variant-numeric:tabular-nums;
+  }
+  :root.dark {
+    color-scheme:dark;
+    --bg:#10191c; --card:#19272b; --fg:#f2f7f6; --muted:#aec4c1; --line:#32474b;
+    --soft:#1d3d39; --accent:#8be4c6; --on:#112922; --warn:#ffb290; --warm:#432e26;
+  }
+  * { box-sizing:border-box }
+  body { margin:0; color:var(--fg); background:var(--bg) }
+  main { width:min(940px,94%); margin:clamp(16px,5vh,60px) auto }
+  header,nav,.brand,.controls,.choice { display:flex; align-items:center; flex-wrap:wrap; gap:9px }
+  header { justify-content:space-between; margin-bottom:26px }
+  .brand { font-size:21px; font-weight:700; letter-spacing:-.03em }
+  .brand small { padding-left:8px; font-size:14px; letter-spacing:0; font-weight:500; color:var(--muted) }
+  button,select { color:inherit; font:inherit; font-weight:600; background:var(--card); cursor:pointer;
+    border:1px solid var(--line); padding:9px 15px; border-radius:14px; min-height:42px; transition:background .16s,border-color .16s }
+  button:hover,select:hover { border-color:var(--accent) }
+  button:active { transform:scale(.985) }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+  .primary,nav [aria-pressed=true],.choice [aria-pressed=true] { color:var(--on); background:var(--accent); border-color:var(--accent) }
+  nav button { border-radius:24px; flex:auto }
+  article { margin:16px 0; padding:clamp(16px,3vw,32px); background:var(--card); border:1px solid var(--line); border-radius:26px }
+  .context,footer,.hint,dt,th { color:var(--muted) }
+  .context { font-weight:600; font-size:14px }
+  h1,h2,p,dl { margin:0 }
+  h1 { font:650 clamp(25px,4vw,36px)/1.2 "Segoe UI Variable Display","Segoe UI",sans-serif; letter-spacing:-.03em; margin:4px 0 24px }
+  h2 { font-size:17px; margin-bottom:10px }
+  .columns { display:grid; grid-template-columns: minmax(0, .95fr) minmax(0,1.05fr); gap:clamp(16px,3vw,30px); align-items:center }
+  .hero { border-radius:19px; padding:22px; background:var(--soft); transition:background .2s }
+  .hero.warn { background:var(--warm) }
+  .hero strong { display:block; font-size:clamp(28px,4vw,42px); font-weight:650; color:var(--accent); line-height:1.28; margin:4px 0 13px; letter-spacing:-.025em }
+  .hero.warn strong { color:var(--warn) }
+  .hero button { margin-top:19px }
+  dl div { display:grid; grid-template-columns:1fr auto; gap:8px; padding:10px 0; border-bottom:1px solid var(--line) }
+  dd { margin:0; font-weight:600 }
+  dl div:last-child { border-bottom:none; font-weight:600 }
+  dl div:last-child dt { color:inherit }
+  .hint,footer { font-size:14px }
+  .hint { margin-top:14px }
+  footer { padding:0 6px }
+  .positive { color:var(--accent) }
+  .negative { color:var(--warn) }
+  table { width:100%; border-collapse:collapse; text-align:right }
+  th,td { padding:10px 0; border-bottom:1px solid var(--line); font-weight:500 }
+  th:first-child { text-align:left }
+  tbody td { font-weight:600 }
+  .bars { display:flex; align-items:center; gap:12px; margin:10px 0 }
+  .bars span:first-child { min-width:56px }
+  .track { height:12px; background:var(--line); border-radius:10px; flex:1 }
+  .track i { display:block; height:100%; background:var(--accent); border-radius:inherit; transition:width .2s }
+  .bars:first-of-type i { background:var(--muted) }
+  .choice { margin-top:8px }
+  .choice button { padding:7px 12px; flex:auto }
+  [hidden] { display:none!important }
+  @media(max-width:720px) {
+    .columns { grid-template-columns:1fr }
+    header { margin-bottom:16px }
+    nav { gap:5px }
+    nav button,.controls > * { font-size:14px; padding:7px 10px }
+    h1 { margin-bottom:14px }
+    .hero { padding:17px }
+    table { font-size:14px }
+  }
+  @media(prefers-reduced-motion:reduce) { * { transition:none!important; transform:none!important } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg width="35" height="35" viewBox="0 0 64 64" aria-hidden="true">
+        <path fill="var(--accent)" d="M15 2h34q13 0 13 13v29L44 62H15Q2 62 2 49V15Q2 2 15 2Z"/>
+        <path fill="var(--on)" d="M14 18l8-5v14l15-14h12L23 37v10l-9 5Zm12 19 7-7 14 16-8 4Z"/>
+      </svg>
+      Kazna <small>Макет 0.55.0</small>
+    </div>
+    <div class="controls">
+      <button id="privacy" type="button">Скрыть суммы</button>
+      <select aria-label="Тема" id="theme">
+        <option value="auto">Как в системе</option>
+        <option value="light">Светлая</option>
+        <option value="dark">Тёмная</option>
+      </select>
+    </div>
+  </header>
+  <nav aria-label="Учебные примеры">
+    <button aria-controls="balance" aria-pressed="true">Изменение остатка</button>
+    <button aria-controls="cards" aria-pressed="false">Прогноз по картам</button>
+    <button aria-controls="habit" aria-pressed="false">Цель на 4 недели</button>
+  </nav>
+  <noscript>Для пересчёта учебных примеров включите JavaScript в браузере.</noscript>
+  <article id="balance">
+    <p class="context">Бюджет · Итоги ноября</p>
+    <h1>Куда ушли деньги?</h1>
+    <div class="columns">
+      <div class="hero">
+        <div aria-live="polite" aria-atomic="true">
+          <p id="scope">На картах к концу месяца</p>
+          <strong id="ending" data-money="20000"></strong>
+          <p>Доходы за вычетом покупок составили <b data-money="30000" data-signed></b>.</p>
+          <p id="cause" class="hint">Часть денег переведена на брокерский счёт. Это ваши деньги, но на картах их уже нет.</p>
+        </div>
+        <button id="broker" class="primary">Включить брокерский счёт</button>
+      </div>
+      <div>
+        <h2>Как изменился остаток</h2>
+        <dl>
+          <div><dt>К началу ноября</dt><dd data-money="10000"></dd></div>
+          <div><dt>Доходы</dt><dd class="positive" data-money="100000" data-signed></dd></div>
+          <div><dt>Покупки</dt><dd data-money="-70000"></dd></div>
+          <div><dt id="transferTitle">На брокерский счёт</dt><dd id="out" data-money="-20000"></dd></div>
+          <div><dt>Изменение за месяц</dt><dd id="delta" class="positive" data-money="10000" data-signed></dd></div>
+        </dl>
+        <p class="hint" id="inside" hidden>На брокерском счёте было <span data-money="0"></span>. Перевод <span data-money="20000"></span> между выбранными счетами не меняет общую сумму.</p>
+      </div>
+    </div>
+  </article>
+  <article id="cards" hidden>
+    <p class="context">Главная · Завтрашний платёж · Две карты разных счетов</p>
+    <h1>Хватит ли на карте?</h1>
+    <div class="columns">
+      <div class="hero warn" id="risk">
+        <div aria-live="polite" aria-atomic="true">
+          <p id="verdict">На карте А не хватит</p>
+          <strong id="gap" data-money="1500"></strong>
+          <p>Завтра нужно заплатить с карты А <b data-money="3500"></b> за занятия. Если платёж пройдёт, на обеих картах вместе останется <b data-money="6500"></b>.</p>
+        </div>
+        <button id="trial" class="primary"><span id="action">Примерить перевод</span> <span id="trialAmount" data-money="1500"></span></button>
+      </div>
+      <div>
+        <h2>Перевод с Б на А</h2>
+        <table>
+          <thead><tr><th scope="col">Остаток</th><th scope="col">Карта А</th><th scope="col">Карта Б</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Сейчас</th><td data-money="2000"></td><td data-money="8000"></td></tr>
+            <tr id="trialRow" hidden><th scope="row">После перевода</th><td data-money="3500"></td><td data-money="6500"></td></tr>
+            <tr><th scope="row">После оплаты</th><td id="cardA" class="negative" data-money="-1500"></td><td id="cardB" data-money="8000"></td></tr>
+          </tbody>
+        </table>
+        <p class="hint" id="trialNote">Минус показывает нехватку при оплате. Примерка не переводит деньги и не создаёт операцию.</p>
+      </div>
+    </div>
+  </article>
+  <article id="habit" hidden>
+    <p class="context">Отчёты · Привычки · Кафе</p>
+    <h1>Цель на 4 недели</h1>
+    <div class="columns">
+      <div class="hero" id="result">
+        <div aria-live="polite" aria-atomic="true">
+          <p id="outcome">Потратили меньше на</p>
+          <strong id="difference" data-money="300"></strong>
+          <p>Цель по частоте достигнута. За четыре недели было 6 покупок вместо 8. При прежнем среднем чеке <span data-money="300"></span> расходы снизились бы на <span data-money="600"></span>.</p>
+          <p class="hint" id="effect"></p>
+        </div>
+      </div>
+      <div>
+        <h2>Два периода по 28 дней</h2>
+        <div class="bars"><span>Было</span><span class="track" aria-hidden="true"><i style="width:80%"></i></span><b data-money="2400"></b></div>
+        <div class="bars"><span>Стало</span><span class="track" aria-hidden="true"><i id="actualBar"></i></span><b data-money="2100" id="actual"></b></div>
+        <p class="hint" id="priceLabel">Измените средний чек шести покупок</p>
+        <div class="choice" role="group" aria-labelledby="priceLabel">
+          <button data-money="300" aria-pressed="false"></button>
+          <button data-money="350" aria-pressed="true"></button>
+          <button data-money="400" aria-pressed="false"></button>
+          <button data-money="450" aria-pressed="false"></button>
+        </div>
+      </div>
+    </div>
+  </article>
+  <footer>Три независимых примера. Даты и суммы учебные, все данные вымышлены. Макет ничего не сохраняет.</footer>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  function theme() {
+    const mode = el('theme').value;
+    document.documentElement.classList.toggle('dark', mode === 'dark' || (mode === 'auto' && system.matches));
+  }
+  system.addEventListener('change', theme);
+  el('theme').onchange = theme;
+  theme();
+
+  const rubles = new Intl.NumberFormat('ru-RU', {useGrouping:'always'});
+  let concealed = false;
+  function renderMoney() {
+    document.querySelectorAll('[data-money]').forEach(node => {
+      const n = Number(node.dataset.money);
+      const sign = n < 0 ? '−' : n > 0 && node.hasAttribute('data-signed') ? '+' : '';
+      node.textContent = concealed ? '••••' : sign + rubles.format(Math.abs(n)) + '\u00a0₽';
+    });
+  }
+  el('privacy').onclick = () => {
+    concealed = !concealed;
+    el('privacy').textContent = concealed ? 'Показать суммы' : 'Скрыть суммы';
+    document.querySelectorAll('.track, .choice, #priceLabel').forEach(node => node.hidden = concealed);
+    renderMoney();
+  };
+  const tabs = document.querySelectorAll('nav button');
+  tabs.forEach(tab => tab.onclick = () => {
+    tabs.forEach(item => {
+      item.setAttribute('aria-pressed', item === tab);
+      el(item.getAttribute('aria-controls')).hidden = item !== tab;
+    });
+  });
+
+  let included = false;
+  el('broker').onclick = () => {
+    included = !included;
+    el('broker').textContent = included ? 'Оставить только карты' : 'Включить брокерский счёт';
+    el('scope').textContent = included ? 'На картах и брокерском счёте к концу месяца' : 'На картах к концу месяца';
+    el('ending').dataset.money = included ? 40000 : 20000;
+    el('delta').dataset.money = included ? 30000 : 10000;
+    el('out').dataset.money = included ? 0 : -20000;
+    el('inside').hidden = !included;
+    el('transferTitle').textContent = included ? 'Влияние своего перевода' : 'На брокерский счёт';
+    el('cause').textContent = included ? 'В расчёт вошли карты и брокерский счёт. Деньги остались в выбранной группе.'
+      : 'Часть денег переведена на брокерский счёт. Это ваши деньги, но на картах их уже нет.';
+    renderMoney();
+  };
+
+  let trial = false;
+  el('trial').onclick = () => {
+    trial = !trial;
+    el('action').textContent = trial ? 'Отменить примерку' : 'Примерить перевод';
+    el('trialAmount').hidden = trial;
+    el('trialRow').hidden = !trial;
+    el('risk').classList.toggle('warn', !trial);
+    el('verdict').textContent = trial ? 'На карте А хватит ровно на платёж. Останется' : 'На карте А не хватит';
+    el('gap').dataset.money = trial ? 0 : 1500;
+    el('cardA').dataset.money = trial ? 0 : -1500;
+    el('cardA').classList.toggle('negative', !trial);
+    el('cardB').dataset.money = trial ? 6500 : 8000;
+    el('trialNote').textContent = trial ? 'Деньги на месте. В журнале ничего не изменилось.'
+      : 'Минус показывает нехватку при оплате. Примерка не переводит деньги и не создаёт операцию.';
+    renderMoney();
+  };
+
+  function price(value) {
+    const cost = 6 * value;
+    const change = 8 * 300 - cost;
+    el('result').classList.toggle('warn', change < 0);
+    el('outcome').textContent = change > 0 ? 'Потратили меньше на' : change < 0 ? 'Потратили больше на' : 'Расходы не изменились. Разница';
+    el('effect').textContent = change === 600 ? 'Средний чек остался прежним. Оценка совпала с результатом.'
+      : change > 0 ? 'Средний чек вырос, поэтому расходы снизились меньше, чем ожидалось.'
+      : change === 0 ? 'Покупок меньше, но рост среднего чека полностью компенсировал разницу.'
+      : 'Несмотря на два пропущенных посещения, траты выросли из-за более дорогих покупок.';
+    el('difference').dataset.money = Math.abs(change);
+    el('actualBar').style.width = cost / 3000 * 100 + '%';
+    el('actual').dataset.money = cost;
+    document.querySelectorAll('.choice button').forEach(button => button.setAttribute('aria-pressed', Number(button.dataset.money) === value));
+    renderMoney();
+  }
+  document.querySelectorAll('.choice button').forEach(button => button.onclick = () => price(Number(button.dataset.money)));
+  price(350);
+</script>
+</body>
+</html>
