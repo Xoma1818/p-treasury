@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChartColumn, Keyboard, ListFilter, Monitor, Moon, Search, Star, Sun } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { ChartColumn, Keyboard, ListFilter, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Star, Sun } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useModules } from "../lib/modules";
 import { isDefaultNav, navSections, useNavPrefs } from "../lib/navLayout";
@@ -45,6 +45,10 @@ function NavViews() {
 }
 
 export function Sidebar() {
+  const [iconsOnly, setIconsOnly] = useState(() => {
+    try { return localStorage.getItem("kazna.railCompact") === "1"; } catch { return false; }
+  });
+  const switchTitle = iconsOnly ? "Развернуть боковую панель" : "Свернуть боковую панель";
   const { section, go, setHelp, setPalette } = useUi();
   const { sectionOn } = useModules();
   const { nav } = useNavPrefs();
@@ -54,7 +58,7 @@ export function Sidebar() {
     const current = rail.current?.querySelector<HTMLElement>('[aria-current="page"] .rail-mark') ?? null;
     moveRailMarker(previousMark.current, current);
     previousMark.current = current;
-  }, [section]);
+  }, [section, iconsOnly]);
   const shown = navSections(nav, sectionOn);
   const groups = isDefaultNav(nav);
   const settings = shown.find(item => item.id === "settings");
@@ -69,11 +73,18 @@ export function Sidebar() {
     </button>
   );
   return (
-    <nav ref={rail} className="sidebar app-nav" aria-label="Разделы">
+    <nav ref={rail} className="sidebar app-nav" aria-label="Разделы" data-icons-only={iconsOnly || undefined}>
       <Brand />
       <button type="button" className="nav-search" aria-label="Поиск" data-rail-tip="Поиск"
         onClick={() => setPalette(true)} data-testid="open-palette">
         <DecorativeIcon icon={Search} />
+      </button>
+      <button type="button" className="rail-size-switch" aria-label={switchTitle} data-rail-tip={switchTitle}
+        data-testid="rail-size" onClick={() => {
+          setIconsOnly(!iconsOnly);
+          try { localStorage.setItem("kazna.railCompact", iconsOnly ? "0" : "1"); } catch { /* До выхода. */ }
+        }}>
+        <DecorativeIcon icon={iconsOnly ? PanelLeftOpen : PanelLeftClose} size="control" />
       </button>
       <ul data-testid="nav-list">
         {nav.viewsTop && <NavViews />}

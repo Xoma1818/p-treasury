@@ -226,6 +226,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "statement_review",
         sql: include_str!("../../migrations/0042_statement_review.sql"),
     },
+    Migration {
+        version: 43,
+        name: "transfer_rules",
+        sql: include_str!("../../migrations/0043_transfer_rules.sql"),
+    },
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

@@ -474,6 +474,7 @@ fn parse(
             maybe: 0,
             to_transfer: false,
             unpaired_own_transfer: false,
+            owner_source: None,
             transfer_group: None,
             rounding: None,
             rounding_currency: None,

@@ -1,0 +1,94 @@
+/* На узком экране у Kazna уже есть горизонтальная навигация. */
+.app-nav .rail-size-switch {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 35px;
+  block-size: 31px;
+  margin-block-end: 6px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  cursor: pointer;
+  color: var(--muted);
+}
+.rail-size-switch svg { inline-size: 18px; block-size: 18px; }
+.app-nav .rail-size-switch:is(:hover, :focus-visible) { background: var(--fill); color: var(--accent); }
+@media (width > 700px) {
+  .layout > .app-nav[data-icons-only] { --rail-size: 68px; padding-inline: 3px; }
+  .app-nav[data-icons-only] :is(.brand-wordmark, .rail-label) { display: none; }
+  .app-nav[data-icons-only] .nav-item { padding-block: 4px; min-height: 38px; }
+  .app-nav[data-icons-only] .nav-item svg { width: 21px; height: 21px; }
+  .app-nav[data-icons-only] > .sidebar-foot { flex-direction: column; padding-inline: 0; gap: 3px; }
+}
+@media (width <= 700px) { .app-nav .rail-size-switch { display: none; } }
+@media (width > 700px) and (height < 500px) {
+  .layout > .app-nav { padding-block: 5px; }
+  .app-nav > .brand { margin-block-end: 4px; }
+  .app-nav > ul > .nav-break { margin-block-start: 0; }
+}
+.home-screen .home-composed-balance .home-balance-main { row-gap: 5px; }
+.home-screen .home-composed-balance .home-flows { gap: 12px clamp(12px, 3cqi, 24px); }
+.home-screen .home-composed-balance .home-flow .tile-value.tile-explain { margin-block: 5px; }
+.txn-screen .txn-table .cat-mark.category-glyph { border-radius: 50%; }
+.txn-table .group-row .txn-day-heading {
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+  padding: .65rem .7rem;
+  border-radius: var(--control-radius);
+  border: none;
+  font-variant-numeric: tabular-nums;
+}
+.txn-day-heading .group-total { font-weight: 650; }
+.txn-day-heading .group-count { color: var(--muted); }
+.txn-actions-menu { margin-inline-end: 3px; min-height: 30px; min-width: 30px; color: var(--muted); }
+.txn-actions-menu:hover { color: var(--accent); }
+.menu-pop.ctx-menu {
+  right: auto; width: max-content; min-width: min(180px, 85vw); max-width: min(28rem, 90vw);
+  max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain;
+}
+.ctx-menu .menu-item { white-space: normal; flex: none; overflow-wrap: anywhere; }
+.ctx-menu .menu-item kbd { white-space: normal; flex-shrink: 0; max-width: 45%; }
+@media (hover: hover) and (pointer: fine) {
+  .txn-table tr:not(:hover):not(:focus-within):not(.selected) .txn-actions-menu { opacity: 0; }
+}
+.settings-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin-block-end: 1.1rem; }
+.settings-toolbar .settings-heading { margin: 0; }
+.settings-finder {
+  position: relative; display: flex; align-items: center;
+  width: min(100%, 22rem); color: var(--muted);
+}
+.settings-finder > svg { position: absolute; inset-inline-start: .85rem; pointer-events: none; }
+.settings-finder > input { width: 100%; padding-inline: 2.4rem; border-radius: 1.5rem; min-height: 38px; }
+.settings-finder > button { position: absolute; inset-inline-end: 5px; }
+.settings-finder-menu {
+  z-index: 20; position: absolute; inset: calc(100% + 6px) 0 auto;
+  border: 1px solid var(--border); border-radius: 16px; padding: 6px;
+  background: var(--card); box-shadow: 0 10px 32px rgb(0 0 0 / 15%);
+}
+.settings-finder-menu .muted { padding: .5rem .7rem; font-size: .82rem; }
+.settings-finder-menu [role=listbox] { max-height: min(320px, 46dvh); overflow-y: auto; overscroll-behavior: contain; }
+.settings-finder-menu button {
+  display: block; width: 100%; font: inherit; text-align: start; color: var(--text);
+  background: transparent; padding: .55rem .7rem; border: 0; border-radius: 10px; cursor: pointer;
+}
+.settings-finder-menu button:hover { background: var(--hover); }
+.settings-finder-menu button[aria-selected=true] { color: var(--accent); background: var(--accent-soft); }
+.settings-screen #set-storage:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 18px; }
+@media (prefers-reduced-motion: no-preference) {
+  .layout > .app-nav { transition: width 180ms var(--ease-selection); }
+  .txn-actions-menu { transition: opacity var(--motion-feedback) var(--ease); }
+  .settings-finder-menu, .settings-screen .settings-panel:not([hidden]),
+  .card details[open] > :not(summary, [role=dialog]), .txn-table .receipt-part {
+    animation: pulse-unfold 155ms var(--ease-selection);
+  }
+  .home-screen .spark path, .nw-spark .spark path {
+    transition: d 240ms var(--ease-selection), stroke 180ms var(--ease), fill 180ms var(--ease);
+  }
+  .home-screen .spark, .nw-spark .spark { animation: pulse-unfold 180ms var(--ease); }
+  .home-screen .home-composed-balance .money-swap { animation: pulse-value 230ms var(--ease-selection); }
+  @keyframes pulse-unfold { from { opacity: .48; } to { opacity: 1; } }
+  @keyframes pulse-value { from { color: var(--accent); } }
+}
+@media (forced-colors: active) {
+  .settings-finder-menu button[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { ExportButton, useExport } from "../components/DataTools";
 import { Compare } from "./Compare";
+import { HabitReport } from "./HabitReport";
 import { FxGain } from "./FxGain";
 import { parseView, SavedViews } from "../components/SavedViews";
 import { ErrorText } from "../components/Modal";
@@ -43,6 +44,7 @@ const MAIN_TABS: [Tab, string][] = [
   ["balances", "Остатки на дату"],
 ];
 const MORE_TABS: [Tab, string][] = [
+  ["habits", "Привычки"],
   ["fx", "Курсовая разница"],
   ["subs", "Подписки"],
   ["year", "Итоги года"],
@@ -53,7 +55,7 @@ const MORE_TABS: [Tab, string][] = [
 function ReportTabs({ tab, onPick }: { tab: Tab; onPick: (t: Tab) => void }) {
   const { open, setOpen, ref } = usePopup();
   const modules = useModules();
-  const moreTabs = MORE_TABS.filter(([t]) => t !== "subs" || modules.on("subs"));
+  const moreTabs = MORE_TABS.filter(([t]) => (t !== "subs" && t !== "habits") || modules.on(t));
   const more = moreTabs.find(([t]) => t === tab);
   return (
     <div className="tabs report-tabs" role="tablist" aria-label="Виды отчётов">
@@ -106,7 +108,7 @@ interface ReportView {
   custom?: { start: string; end: string } | null;
 }
 type Kind = ReportContext["kind"];
-const initialDetail = { filter: {}, categoryKind: "expense", expanded: [], tagId: "", balancesDate: null, comparison: undefined } satisfies Partial<ReportContext>;
+const initialDetail = { filter: {}, categoryKind: "expense", expanded: [], tagId: "", balancesDate: null, comparison: undefined, habits: undefined } satisfies Partial<ReportContext>;
 
 const KINDS: [Kind, string][] = [
   ["month", "Месяц"],
@@ -133,7 +135,9 @@ export function Reports() {
     const { reportOrigin, reportTab } = useUi.getState();
     return reportOrigin ?? { ...initialDetail, tab: (reportTab as Tab | null) ?? "structure", kind: "month", anchor: null, custom: null };
   });
-  const { tab, kind, anchor, custom } = report;
+  const { kind, anchor, custom } = report;
+  const modules = useModules();
+  const tab = report.tab === "habits" && !modules.on("habits") ? "structure" : report.tab;
   const sectionRef = useRef<HTMLElement>(null);
   const returnSource = useRef(report.source);
   useEffect(() => {
@@ -223,7 +227,7 @@ export function Reports() {
   };
   // Что цифра повторить не может — предупредим в окне.
   const draftNote =
-    tab === "compare" || tab === "fx" || tab === "subs" || tab === "year"
+    tab === "compare" || tab === "fx" || tab === "subs" || tab === "year" || tab === "habits"
       ? "Этот отчёт цифрой не повторить: будут расходы за период. Поменяйте, что считать, если нужно другое."
       : tab === "networth"
         ? "Цифра покажет остаток на счетах общего баланса на сегодня, без долгов и истории."
@@ -233,7 +237,7 @@ export function Reports() {
   // Сравнение, подписки и итоги года выбирают период сами.
   const ownPeriod = tab === "compare" || tab === "subs" || tab === "year" || tab === "networth";
   // Итоги периода сверху не нужны там, где отчёт показывает свои.
-  const noTiles = ownPeriod || tab === "tag";
+  const noTiles = ownPeriod || tab === "tag" || tab === "habits";
   const periodError = kind === "custom"
     ? (custom ? null : currentMonth.error)
     : (month ? fixed.error : currentMonth.error);
@@ -245,7 +249,7 @@ export function Reports() {
           <button className="btn" disabled={!ownPeriod && reversedDates} onClick={() => (setSent(false), setToHome(true))} data-testid="report-to-home" title="Цифра этого отчёта карточкой на Главной">
             На Главную
           </button>
-          {!ownPeriod && tab !== "balances" && tab !== "fx" && tab !== "tag" && (
+          {!ownPeriod && tab !== "balances" && tab !== "fx" && tab !== "tag" && tab !== "habits" && (
             <ExportButton exp={exp} disabled={!period} title="Отчёт на вкладке в CSV или Excel" />
           )}
         </div>
@@ -376,6 +380,8 @@ export function Reports() {
         {tab === "compare" && <Compare restored={report.comparison} openOperations={(filter, source, comparison) =>
           showTransactions(filter, { ...report, anchor: month ?? null, comparison, source })} />}
         {period && tab === "fx" && <FxGain period={period} />}
+        {period && tab === "habits" && <HabitReport period={period} kind={kind} options={report.habits}
+          update={(habits) => update({ habits })} openOperations={openOperations} showSubscriptions={modules.on("subs")} />}
         {tab === "subs" && <SubscriptionsReport openOperations={openOperations} showHidden={report.showHiddenSubscriptions ?? false} setShowHidden={(value) => update({ showHiddenSubscriptions: value })} />}
         {tab === "year" && <YearReviewReport />}
         {period && tab === "tag" && <TagReport period={period} tagId={report.tagId} onTag={(tagId) => update({ tagId })} openOperations={openOperations} onDraft={setCtx} />}

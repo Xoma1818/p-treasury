@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { Txn } from "./api";
-import { clickSort, DEFAULT_TABLE, groupRows, isDefaultTable, moveCol, orderedRows, parseTable, sortParam, toggleCol } from "./txnTable";
+import { clickSort, DEFAULT_TABLE, groupRows, isDefaultTable, moveCol, orderedRows, parseTable, sortParam, toggleCol, withAccountingDays } from "./txnTable";
 
 const t = (id: string, p: Partial<Txn>): Txn =>
   ({ id, type: "expense", date: "2026-11-01", accountId: "a1", accountName: "Карта", currencySymbol: "₽", currencyCode: "RUB", minorUnits: 2, amount: 100, categoryId: "c1", categoryName: "Еда", effectiveIncluded: true, ...p }) as Txn;
 
 describe("Г8: таблица операций", () => {
+  it("добавляет даты учёта без второй записи и сохраняет порядок журнала", () => {
+    const groups = groupRows([t("jan", { date: "2026-01-03" })], "day");
+    const dates = ["2026-01-03", "2026-02-01"];
+    const rows = withAccountingDays(groups, dates, DEFAULT_TABLE.sort);
+    expect(rows.map(g => [g.key, g.rows.length])).toEqual([["2026-02-01", 0], ["2026-01-03", 1]]);
+    expect(withAccountingDays(groups, dates, { by: "date", desc: false }).map(g => g.key)).toEqual(dates);
+    expect(groups).toHaveLength(1);
+  });
   it("разбирает сохранённое и возвращает обязательные столбцы", () => {
     expect(parseTable(null)).toEqual(DEFAULT_TABLE);
     expect(parseTable("{битое")).toEqual(DEFAULT_TABLE);

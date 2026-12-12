@@ -1,5 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { KeysCard } from "../components/KeysCard";
+import { SettingsFinder } from "../components/SettingsFinder";
+import { StorageFootprint } from "../components/StorageFootprint";
 import { FineCard, StartScreenField } from "../components/FineCard";
 import { LeadDaysPicker, parseLead } from "../components/Reminders";
 import { TxnFormCard } from "../components/TxnFormCard";
@@ -89,7 +91,10 @@ export function Settings() {
 
   return (
     <section className="screen secondary-screen settings-screen">
-      <h1 id="settings-heading" className="settings-heading">Настройки <Hint of="section.settings" /></h1>
+      <div className="settings-toolbar">
+        <h1 id="settings-heading" className="settings-heading">Настройки <Hint of="section.settings" /></h1>
+        <SettingsFinder />
+      </div>
       <SettingsNav current={topic} onSelect={selectTopic} />
       <ErrorText error={setSetting.error ?? setHotkey.error} />
       <SettingsPanel topic="general" selected={topic}>
@@ -196,6 +201,7 @@ export function Settings() {
                   role="switch"
                   aria-checked={(settings?.budget_alerts ?? "1") !== "0"}
                   data-testid="budget-alerts"
+                  name="budgetAlerts"
                   onClick={() => setSetting.run("budget_alerts", (settings?.budget_alerts ?? "1") !== "0" ? "0" : "1")}
                 >
                   <span className="switch" aria-hidden="true" />
@@ -274,6 +280,7 @@ export function Settings() {
                 <button
                   type="button"
                   className="btn small palette-accent-button"
+                  name="uiAccent"
                   data-accent="palette"
                   aria-pressed={look.accent === "palette"}
                   onClick={() => applyLook({ ...look, accent: "palette" })}
@@ -391,6 +398,7 @@ export function Settings() {
         </div>
         <div id="set-vault" className="settings-section" tabIndex={-1}>
           <VaultCard active={topic === "data"} />
+          <div id="set-storage" tabIndex={-1}>{topic === "data" && <StorageFootprint />}</div>
           <BudgetFilesCard />
         </div>
       </SettingsPanel>

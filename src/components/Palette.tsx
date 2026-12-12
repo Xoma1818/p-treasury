@@ -7,7 +7,8 @@ import { formatAmount } from "../lib/money";
 import { useAccounts, useAmountPrivacyToggle, useCategories, useSettings } from "../lib/queries";
 import { SECTIONS, type SectionId } from "../lib/sections";
 import { navSections, useNavPrefs } from "../lib/navLayout";
-import { useUi, type SettingsJump } from "../lib/store";
+import { useUi } from "../lib/store";
+import { SETTINGS } from "../lib/settingsDirectory";
 import { applyTheme, savedTheme } from "../lib/theme";
 import { SectionIcon } from "./SectionIcon";
 
@@ -22,41 +23,6 @@ interface Item {
   words?: string;
 }
 
-/** Г1: любая настройка в двух нажатиях — раздел Настроек и поле в нём. */
-const SETTINGS: { key: string; title: string; words: string; section: string; field?: string; dialog?: SettingsJump["dialog"] }[] = [
-  { key: "base", title: "Основная валюта", words: "рубль валюта base", section: "general", field: "baseCurrency" },
-  { key: "month", title: "Начало бюджетного месяца", words: "первый день месяца начало месяца зарплата", section: "general", field: "monthStartDay" },
-  { key: "hints", title: "Подсказки «?»", words: "подсказки помощь", section: "general", field: "hints" },
-  { key: "debtdays", title: "Напоминать о платеже по долгу", words: "долг займ напоминание", section: "general", field: "debtReminderDays" },
-  { key: "subs", title: "Напоминать о регулярных платежах", words: "подписки напоминание", section: "general", field: "subsRemind" },
-  { key: "txnopen", title: "Открывать операцию: панелью или окном", words: "панель окно операция", section: "general", field: "txnOpen" },
-  { key: "date", title: "Формат даты", words: "дата формат", section: "general", field: "dateFormat" },
-  { key: "scale", title: "Масштаб интерфейса", words: "размер шрифт крупнее", section: "general", field: "uiScale" },
-  { key: "tray", title: "При закрытии окна", words: "трей закрытие свернуть", section: "general", field: "closeToTray" },
-  { key: "hotkey", title: "Клавиша быстрого ввода", words: "горячая клавиша быстрый ввод", section: "general", field: "quickHotkey" },
-  { key: "home", title: "Настроить Главную", words: "карточки главной главная блоки раскладка", section: "home" },
-  { key: "menu", title: "Меню и кнопка «+»: порядок разделов", words: "меню разделы порядок скрыть переставить кнопка плюс расход доход перевод виды", section: "menu" },
-  { key: "txnForm", title: "Форма операции: поля и значения по умолчанию", words: "форма операции поля комментарий теги счёт по умолчанию дата сегодня прошлой", section: "menu" },
-  { key: "keys", title: "Клавиши: свои горячие сочетания", words: "клавиши горячие сочетания ctrl переназначить клавиатура", section: "keys" },
-  { key: "modules", title: "Возможности: включить и выключить модули", words: "модули функции выключить инвестиции займы долги подписки привычки заметки поездки", section: "modules" },
-  { key: "rates", title: "Курсы валют", words: "курс цб доллар евро", section: "rates" },
-  { key: "summary", title: "Сводка в Excel", words: "выгрузить excel эксель отчёт", section: "data", dialog: "summary" },
-  { key: "import", title: "Импорт выписки или CSV", words: "импорт загрузить выписка банк csv", section: "data", dialog: "import" },
-  { key: "history", title: "История импорта", words: "импорт история загрузки", section: "data", dialog: "history" },
-  { key: "vault", title: "Резервные копии", words: "копия бэкап backup сохранность восстановить данные и копии", section: "vault" },
-  { key: "notify", title: "Уведомления", words: "напоминания сроки предупреждения", section: "notifications" },
-  { key: "appearance", title: "Оформление и Главная", words: "интерфейс внешний вид", section: "appearance" },
-  { key: "uiPalette", title: "Палитра оформления", words: "цвет карточек петроль фарфор слива шампань кобальт мел", section: "appearance", field: "uiPalette" },
-  { key: "uiTheme", title: "Тема оформления", words: "интерфейс светлая тёмная как в системе", section: "appearance", field: "uiTheme" },
-  { key: "startup", title: "Экран при запуске", words: "стартовый где закончили", section: "controls", field: "fineStart" },
-  { key: "week", title: "Начало недели", words: "неделя понедельник воскресенье календарь", section: "fine", field: "fineWeek" },
-  { key: "kopecks", title: "Показывать копейки", words: "округлять до рублей точность", section: "fine", field: "fineKopecks" },
-  { key: "fine", title: "Формат и правила", words: "тонкие настройки копейки неделя пороги", section: "fine" },
-  { key: "updates", title: "Обновления", words: "обновить версия", section: "updates" },
-  { key: "releaseNotes", title: "Что нового", words: "история версий изменения выпуска", section: "updates", field: "releaseNotes" },
-  { key: "technical", title: "Технические сведения", words: "файл данных путь к базе версия данных копия перед обновлением", section: "technical" },
-  { key: "about", title: "О программе", words: "установленная версия", section: "about" },
-];
 
 const HIT_GROUP: Record<SearchHit["kind"], [string, SectionId]> = {
   note: ["Заметки", "notes"],

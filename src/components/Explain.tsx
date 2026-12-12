@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useAccounts, useCurrencies, useSettings } from "../lib/queries";
+import { freeBalanceQuery } from "../lib/purchase";
 import { formatRate, rateSource } from "../lib/rates";
 import { useUi } from "../lib/store";
 import { Modal } from "./Modal";
@@ -202,17 +203,24 @@ function Saldo({ from, to, onClose }: { from: string; to: string; onClose: () =>
 }
 
 function FreeParts() {
-  const data = useQuery({ queryKey: ["freeUntilIncome", today()], queryFn: api.freeUntilIncome }).data;
+  const plan = useQuery(freeBalanceQuery(today()));
+  const data = plan.data?.before;
   const currency = useCurrencies().data?.find((c) => c.code === data?.baseCurrency);
-  if (!data) return null;
+  if (plan.isError) return <p className="error" role="alert">{String(plan.error)}</p>;
+  if (!data || !plan.data) return <p className="muted" role="status">Считаем свободный остаток…</p>;
   if (!currency) return <p className="muted">Загружаем данные валюты…</p>;
   const money = { symbol: currency.symbol, currencyCode: data.baseCurrency, minorUnits: currency.minorUnits };
   const end = addDays(data.until, -1);
   return (
     <>
       <p className="muted">
-        {data.income ? `Ближайший доход «${data.income.title}» ожидается ${formatDate(data.until)}.` : "Ближайшего дохода в планах на два месяца нет. Расчёт заканчивается в последний день бюджетного месяца."}{" "}
-        Берём остатки наличных, дебетовых и накопительных счетов, включённых в прогноз. С {formatDate(data.today)} по {formatDate(end)} прибавляем ожидаемые поступления и вычитаем платежи и резервы.
+        {plan.data.salaryTitle !== null
+          ? `Зарплата «${plan.data.salaryTitle}» ожидается ${formatDate(data.until)}. В расчёт она не входит.`
+          : "В ближайшие 62 дня зарплата не запланирована. Считаем по последний день бюджетного месяца."}{" "}
+        Зарплату определяем по категории или названию дохода в напоминании или операции с будущей датой.
+      </p>
+      <p className="muted">
+        Берём остатки наличных, дебетовых и накопительных счетов, включённых в прогноз. С {formatDate(data.today)} по {formatDate(end)} прибавляем ожидаемые поступления и вычитаем платежи и резервы. Валютные суммы пересчитываем по курсу на сегодня.
       </p>
       <table className="table explain-table">
         <tbody>
@@ -232,14 +240,14 @@ function FreeParts() {
               </td>
             </tr>
           ))}
-          {data.inflowTotal > 0 && (
-            <tr data-testid="explain-row">
-              <td>Ожидаемые поступления за период</td>
+          {plan.data.inflows.map((p, i) => (
+            <tr key={`i${i}`} data-testid="explain-row" data-kind="inflow">
+              <td>{p.title} <span className="muted">{formatDate(p.date)}</span></td>
               <td className="num">
-                <Money amount={data.inflowTotal} {...money} signed />
+                <Money amount={p.amount} {...money} signed />
               </td>
             </tr>
-          )}
+          ))}
           {data.reserves.map((r) => (
             <tr key={r.goalId} data-testid="explain-row" data-kind="reserve">
               <td>

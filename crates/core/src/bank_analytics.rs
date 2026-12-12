@@ -264,7 +264,16 @@ fn purchase_refunds(conn: &Connection) -> Result<HashMap<(String, String), i64>>
 }
 
 pub fn sums(conn: &Connection, filter: &Filter, include_transfers: bool) -> Result<BankSums> {
-    sums_with_trace(conn, filter, include_transfers, None)
+    journal_sums(conn, filter, include_transfers, false)
+}
+
+pub fn journal_sums(
+    conn: &Connection,
+    filter: &Filter,
+    include_transfers: bool,
+    daily: bool,
+) -> Result<BankSums> {
+    sums_with_trace(conn, filter, include_transfers, None, daily)
 }
 
 fn sums_with_trace(
@@ -272,6 +281,7 @@ fn sums_with_trace(
     filter: &Filter,
     include_transfers: bool,
     mut trace: Option<&mut comparison::Trace>,
+    daily: bool,
 ) -> Result<BankSums> {
     let filter = Filter {
         counted: false,
@@ -294,6 +304,7 @@ fn sums_with_trace(
                 |r| r.get(0),
             )?,
             base_currency: currency,
+            daily: daily.then(Default::default),
             ..Default::default()
         },
         source_rows: 0,
@@ -359,14 +370,15 @@ fn sums_with_trace(
                 signed_amount = (signed_amount + returned).min(0);
             }
         }
-        let Some(amount) = currencies::convert(
+        let converted = currencies::convert(
             conn,
             signed_amount,
             &currency,
             &out.sums.base_currency,
             &leg.date,
-        )?
-        else {
+        )?;
+        out.sums.record_day(&leg.date, false, converted)?;
+        let Some(amount) = converted else {
             if !out.sums.missing_rates.contains(&currency) {
                 out.sums.missing_rates.push(currency);
             }
@@ -951,6 +963,13 @@ mod tests {
         for transfers in [false, true] {
             assert_eq!(totals(&buy_day, transfers), (0, 3800 * 80));
             assert_eq!(totals(&credit_day, transfers), (0, 0));
+            let sums = journal_sums(c, &Filter::default(), transfers, true)
+                .unwrap()
+                .sums;
+            let daily = sums.daily.unwrap();
+            assert_eq!(daily["2026-12-02"].total, -3800 * 80);
+            assert_eq!(daily.get("2026-12-10").map_or(0, |d| d.total), 0);
+            assert_eq!(daily.values().map(|d| d.total).sum::<i64>(), sums.total);
         }
         let rows = transactions::list(c, &credit_day).unwrap().items;
         assert_eq!(rows.len(), 3);

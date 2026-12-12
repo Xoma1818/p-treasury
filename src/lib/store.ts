@@ -25,6 +25,8 @@ export type TxnFormState =
 /** Фильтр перехода в «Операции»; без дат — за всё время. */
 export interface TxnJump {
   subscription?: Pick<Subscription, "key" | "currencyCode">;
+  /** Точная выборка чеков или платежей из отчёта на выбранную дату. */
+  paymentIds?: string[];
   /** Только способ расчёта сводки. Состав строк журнала не меняется. */
   includeOwnTransfers?: boolean;
   bankMode?: boolean;
@@ -59,7 +61,8 @@ export interface TxnJump {
 export interface ReportContext {
   comparison?: { periods: ComparePeriods; by: CompareBy; kind: CategoryKind; preset: number };
   showHiddenSubscriptions?: boolean;
-  tab: "structure" | "months" | "balances" | "compare" | "fx" | "subs" | "year" | "tag" | "networth";
+  habits?: { categoryId?: string; fewerVisits?: number; smallLimit?: number };
+  tab: "structure" | "months" | "balances" | "compare" | "fx" | "subs" | "year" | "tag" | "networth" | "habits";
   kind: ReportPeriodKind | "custom";
   anchor: string | null;
   custom: { start: string; end: string } | null;

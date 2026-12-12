@@ -19,7 +19,8 @@ import { TxnTable } from "../components/TxnTable";
 import { BankSwitch, TransferTotals, TransferTotalsSwitch } from "../components/TransferTotals";
 import { StatementReview } from "../components/StatementReview";
 import { api } from "../lib/api";
-import { addDays, formatDate, monthTitle, today } from "../lib/dates";
+import { formatDate, monthTitle, today } from "../lib/dates";
+import { FreeBalance, PurchaseDialog } from "../components/PurchasePreview";
 import { useAccounts, useBudget, useMonthOf, useSettings } from "../lib/queries";
 import { overviewLayout, parseLayout, toSetting, type HomeBlock, type HomeLayout } from "../lib/homeLayout";
 import { HomeCardGrid, HomeLayoutTools, type HomeVariant } from "../components/HomeCards";
@@ -68,7 +69,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const monthRange = useMonthOf(date);
   const period = monthRange.data;
   const totals = useQuery({ staleTime: AGGREGATE_STALE_MS, queryKey: ["totals", date], queryFn: () => api.totals(date) });
-  const free = useQuery({ staleTime: AGGREGATE_STALE_MS, queryKey: ["freeUntilIncome", date], queryFn: api.freeUntilIncome }).data;
+  const [purchase, setPurchase] = useState(false);
   const month = useQuery({
     staleTime: AGGREGATE_STALE_MS,
     queryKey: ["summary", period?.start, period?.end],
@@ -242,16 +243,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
     </div>
   );
-  const freeBalance = free && (
-    <div className="home-free-detail">
-      <button type="button" className="home-free-explain" data-testid="home-free" onClick={() => setExplain("free")} aria-haspopup="dialog">
-        <span className="tile-label">{free.income ? `Свободно до дохода ${formatDate(free.until)}` : `Свободно до конца бюджетного месяца · по ${formatDate(addDays(free.until, -1))}`}</span>
-        <strong><BaseMoney amount={free.free} currencyCode={free.baseCurrency} /></strong>
-        <span className="home-calculation-link">Как посчитано</span>
-      </button>
-      {free.missingRates.length > 0 && <span className="hint warn">Неполный расчёт. Нет курса для {free.missingRates.join(", ")}.</span>}
-    </div>
-  );
+  const freeBalance = <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
   const balanceNotes = (
     <>
       {totals.data && (totals.data.missingRates.length > 0 || cbrUsed) && (
@@ -631,6 +623,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
 
       <HomeCardGrid layout={layout} childrenByBlock={blocks} overspendRef={setOverspendSlot}
         edit={draft?.preview ? null : edit} preview={draft?.preview ? draft.variant : undefined} />
+      {purchase && !replacing && <PurchaseDialog date={date} onClose={() => setPurchase(false)} />}
       {explain && (explain === "free" || explain === "balance" || (tileFrom && tileTo)) && (
         <ExplainDialog kind={explain} on={date} from={tileFrom ?? date} to={tileTo ?? date} onClose={() => setExplain(null)} />
       )}

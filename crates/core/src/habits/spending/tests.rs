@@ -1,0 +1,386 @@
+use super::*;
+use crate::accounts::{self, tests::input};
+use crate::receipts::{self, PartInput, ReceiptInput};
+use crate::refunds::{self, RefundInput};
+use crate::storage::Storage;
+use crate::transactions::{self, TxnInput};
+use crate::{categories, debts, settings};
+
+fn setup() -> (Storage, String) {
+    let db = Storage::open_in_memory().unwrap();
+    categories::seed_defaults(db.conn()).unwrap();
+    let card = accounts::create(db.conn(), &input("Карта", "debit", "RUB", 0)).unwrap();
+    (db, card)
+}
+
+fn category(c: &Connection, name: &str) -> String {
+    c.query_row("SELECT id FROM categories WHERE name = ?1", [name], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+
+fn record(c: &Connection, card: &str, date: &str, cat: &str, amount: i64, payee: &str) -> String {
+    let id = category(c, cat);
+    transactions::create(
+        c,
+        &TxnInput {
+            kind: categories::kind_of(c, &id).unwrap(),
+            date: date.into(),
+            account_id: card.into(),
+            amount,
+            category_id: Some(id),
+            to_account_id: None,
+            to_amount: None,
+            payee: Some(payee.into()),
+            note: None,
+        },
+    )
+    .unwrap()
+}
+
+fn november(c: &Connection) -> HabitsReport {
+    report(
+        c,
+        "month",
+        "2026-11-01",
+        "2026-11-30",
+        "2026-12-01",
+        2,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn growth_threshold_is_applied_before_rounding_the_two_averages() {
+    let (db, card) = setup();
+    let c = db.conn();
+    for (name, old, new) in [
+        ("Ниже порога", vec![199, 199, 200], [209, 209]),
+        ("Выше порога", vec![100, 101], [106, 106]),
+    ] {
+        for value in old {
+            record(c, &card, "2026-10-10", "Обеды", value, name);
+        }
+        for value in new {
+            record(c, &card, "2026-11-10", "Обеды", value, name);
+        }
+    }
+    let result = november(c);
+    assert_eq!(result.merchants.len(), 1);
+    assert_eq!(result.merchants[0].payee, "Выше порога");
+}
+
+#[test]
+fn cafe_frequency_and_monthly_scenario_do_not_change_the_journal() {
+    let (db, card) = setup();
+    let c = db.conn();
+    for (month, visits) in [(10, 8), (11, 12)] {
+        for day in 1..=visits {
+            record(
+                c,
+                &card,
+                &format!("2026-{month}-{day:02}"),
+                "Обеды",
+                60_000,
+                "Кафе",
+            );
+        }
+    }
+    let changes = c.total_changes();
+    let r = november(c);
+    let row = &r.categories[0];
+    assert_eq!(row.name, "Общепит");
+    assert_eq!((row.previous.count, row.current.count), (8, 12));
+    assert_eq!(
+        (row.previous.average, row.current.average),
+        (Some(60_000), Some(60_000))
+    );
+    assert_eq!(row.diff, 240_000);
+    assert_eq!(
+        (row.frequency_effect, row.check_effect),
+        (Some(240_000), Some(0))
+    );
+    assert_eq!(
+        (row.saving, row.annual_saving),
+        (Some(120_000), Some(1_440_000))
+    );
+    assert_eq!(november(c).categories[0].diff, row.diff);
+    assert!(report(
+        c,
+        "custom",
+        "2026-11-03",
+        "2026-11-01",
+        "2026-11-30",
+        2,
+        None
+    )
+    .is_err());
+    assert!(report(
+        c,
+        "custom",
+        "2026-11-01",
+        "2026-11-03",
+        "2026-11-30",
+        0,
+        None
+    )
+    .is_err());
+    assert!(report(
+        c,
+        "custom",
+        "2026-11-01",
+        "2026-11-03",
+        "2026-11-30",
+        2,
+        Some(0)
+    )
+    .is_err());
+    assert_eq!(c.total_changes(), changes);
+    assert_eq!(accounts::get(c, &card).unwrap().balance, -1_200_000);
+}
+
+#[test]
+fn salary_windows_and_receipts_are_counted_once_even_in_adjacent_subcategories() {
+    let (db, card) = setup();
+    let c = db.conn();
+    for d in ["2026-10-31", "2026-11-02"] {
+        record(c, &card, d, "Заработная плата", 500_000, "Работа");
+    }
+    receipts::create_in(
+        c,
+        &ReceiptInput {
+            date: "2026-11-02".into(),
+            account_id: card.clone(),
+            payee: Some("Магазин".into()),
+            note: None,
+            total: 40_000,
+            parts: ["Магазины", "Рынки"]
+                .map(|cat| PartInput {
+                    category_id: category(c, cat),
+                    amount: 20_000,
+                    note: None,
+                })
+                .to_vec(),
+            event_id: None,
+            tags: vec![],
+        },
+    )
+    .unwrap();
+    record(c, &card, "2026-11-04", "Магазины", 50_000, "Магазин");
+    record(c, &card, "2026-11-05", "Магазины", 50_001, "Магазин");
+    let hidden = record(c, &card, "2026-11-03", "Магазины", 100, "Исключено");
+    transactions::set_spending_excluded(c, &hidden, true).unwrap();
+    let own = record(c, &card, "2026-11-03", "Магазины", 200, "Свой перевод");
+    transactions::set_unpaired_own_transfer(c, &own, true).unwrap();
+    let r = november(c);
+    assert!(!r.has_history);
+    assert_eq!(
+        (r.small.count, r.small.amount, r.small.days),
+        (2, 90_000, 2)
+    );
+    assert_eq!(r.small.payment_ids.len(), 3);
+    let p = r.payday.unwrap();
+    assert_eq!(p.dates, ["2026-10-31", "2026-11-02"]);
+    assert_eq!((p.purchases.amount, p.purchases.count), (90_000, 2));
+    let row = &r.categories[0];
+    assert_eq!((row.current.total, row.current.count), (140_001, 3));
+    assert_eq!(row.current.average, Some(46_667));
+    assert_eq!(row.saving, Some(93_334));
+    let short = report(
+        c,
+        "custom",
+        "2026-11-01",
+        "2026-11-05",
+        "2026-11-30",
+        2,
+        Some(30_000),
+    )
+    .unwrap();
+    assert_eq!(
+        short.small.count, 0,
+        "две части по 200 ₽ не являются мелкими чеками"
+    );
+    assert_eq!(short.categories[0].annual_saving, None);
+}
+
+#[test]
+fn full_receipt_once_parts_refund_and_debt_interest_follow_reports() {
+    let (mut db, card) = setup();
+    let debt = debts::create(
+        db.conn_mut(),
+        &debts::DebtInput {
+            direction: "borrowed".into(),
+            counterparty: "Банк".into(),
+            note: None,
+            currency_code: "RUB".into(),
+            principal: 1_000_000,
+            issue_date: "2026-11-01".into(),
+            rate_bp: 1200,
+            repayment_type: "annuity".into(),
+            term_months: Some(12),
+            first_payment_date: None,
+            maturity_date: None,
+            account_id: Some(card.clone()),
+            interest_method: None,
+            rate_period: None,
+            pay_every: None,
+            rate_changes: vec![],
+            planned_early: vec![],
+        },
+    )
+    .unwrap();
+    debts::pay(
+        db.conn_mut(),
+        &debt,
+        &debts::PaymentInput {
+            date: "2026-11-10".into(),
+            account_id: card.clone(),
+            principal: 100_000,
+            interest: 2_500,
+            schedule_id: None,
+            recalc_mode: None,
+        },
+    )
+    .unwrap();
+    let c = db.conn();
+    let id = record(c, &card, "2026-10-09", "Магазины", 10_001, "Запас");
+    transactions::set_spread(c, &id, Some(3)).unwrap();
+    let purchase = record(c, &card, "2026-11-07", "Магазины", 12_345, "Покупка");
+    refunds::create(
+        c,
+        &RefundInput {
+            of: purchase,
+            date: "2026-12-07".into(),
+            amount: 2_345,
+            account_id: None,
+            in_purchase_month: true,
+            note: None,
+        },
+    )
+    .unwrap();
+    let r = november(c);
+    let food = r.categories.iter().find(|r| r.name == "Питание").unwrap();
+    assert_eq!(
+        (food.previous.total, food.previous.purchases),
+        (3_335, 10_001)
+    );
+    assert_eq!((food.current.count, food.current.purchases), (1, 12_345));
+    assert_eq!((food.current.total, food.current.refunds), (13_333, 2_345));
+    assert_eq!(
+        food.diff,
+        food.frequency_effect.unwrap() + food.check_effect.unwrap() + food.other_effect
+    );
+    let interest = r
+        .categories
+        .iter()
+        .find(|r| r.current.interest > 0)
+        .unwrap();
+    assert_eq!((interest.current.total, interest.current.count), (2_500, 0));
+    assert_eq!(r.small.amount, 12_345);
+    assert!(r.payday.is_none());
+    let expected = reports::period_summary(c, &r.from, &r.to).unwrap().expense;
+    assert_eq!(expected, 15_833);
+    assert_eq!(
+        r.categories
+            .iter()
+            .map(|cat| cat.current.total)
+            .sum::<i64>(),
+        expected
+    );
+}
+
+#[test]
+fn unfinished_budget_month_and_custom_ranges_use_elapsed_days() {
+    let (db, card) = setup();
+    let c = db.conn();
+    settings::set(c, "month_start_day", "25").unwrap();
+    for day in [
+        "2026-09-25",
+        "2026-10-02",
+        "2026-10-03",
+        "2026-10-25",
+        "2026-11-03",
+    ] {
+        record(c, &card, day, "Такси", 9_000, "Такси");
+    }
+    let r = report(
+        c,
+        "month",
+        "2026-10-25",
+        "2026-11-24",
+        "2026-11-02",
+        1,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (r.prev_from.as_str(), r.prev_to.as_str()),
+        ("2026-09-25", "2026-10-03")
+    );
+    assert_eq!(
+        (r.to.as_str(), r.categories[0].diff),
+        ("2026-11-02", -18_000)
+    );
+    let r = report(
+        c,
+        "custom",
+        "2026-10-25",
+        "2026-11-24",
+        "2026-11-02",
+        1,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (r.prev_from.as_str(), r.prev_to.as_str()),
+        ("2026-10-16", "2026-10-24")
+    );
+}
+
+#[test]
+fn same_payee_different_currencies_rates_and_missing_rates() {
+    let (db, card) = setup();
+    let c = db.conn();
+    let usd = accounts::create(c, &input("Доллары", "debit", "USD", 0)).unwrap();
+    for date in ["2026-10-01", "2026-10-02", "2026-11-01", "2026-11-02"] {
+        record(c, &usd, date, "Обеды", 1_000, "Кафе");
+        let rub = if date < "2026-11-01" { 60_000 } else { 70_000 };
+        record(c, &card, date, "Обеды", rub, "кафе");
+    }
+    let incomplete = november(c);
+    assert_eq!(incomplete.missing_rates, ["USD"]);
+    assert_eq!(incomplete.categories[0].saving, None);
+    currencies::set_rate(c, "2026-10-01", "USD", "RUB", "90").unwrap();
+    currencies::set_rate(c, "2026-11-01", "USD", "RUB", "100").unwrap();
+    let r = november(c);
+    assert_eq!(r.categories[0].previous.total, 300_000);
+    assert_eq!(r.categories[0].current.total, 340_000);
+    assert_eq!(r.merchants.len(), 1);
+    assert_eq!(r.merchants[0].currency_code, "RUB");
+    assert_eq!(
+        (r.merchants[0].previous, r.merchants[0].current),
+        (60_000, 70_000)
+    );
+}
+
+#[test]
+fn recognized_payment_rise_is_not_shown_twice_or_when_hidden() {
+    let (db, card) = setup();
+    let c = db.conn();
+    for month in 8..=11 {
+        let date = format!("2026-{month:02}-08");
+        let price = if month == 11 { 11_000 } else { 10_000 };
+        record(c, &card, &date, "Подписки", price, "Музыка");
+        record(c, &card, &date, "Подписки", 20_000, "Кино");
+    }
+    let r = november(c);
+    assert_eq!(r.price_rises.len(), 1);
+    assert_eq!(r.subscriptions.len(), 1);
+    assert_eq!(r.subscriptions[0].payee, "Кино");
+    subscriptions::set_series_hidden(c, "музыка", "RUB", true).unwrap();
+    subscriptions::set_series_hidden(c, "кино", "RUB", true).unwrap();
+    let hidden = november(c);
+    assert!(hidden.price_rises.is_empty() && hidden.subscriptions.is_empty());
+}

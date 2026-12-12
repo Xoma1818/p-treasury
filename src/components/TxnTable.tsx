@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, ListMinus, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, Ellipsis, ListMinus, RotateCcw } from "lucide-react";
 import { api, type Txn } from "../lib/api";
 import type { JournalFilter } from "../lib/journalFilters";
 import { useAction } from "../lib/useAction";
@@ -7,7 +7,7 @@ import { operationInclusion } from "../lib/operationInclusion";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
 import { formatDate } from "../lib/dates";
 import { receiptTitle, rowIds, type TxnRow } from "../lib/receipt";
-import { COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
+import { COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, withAccountingDays, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
 import { isRowSelected, type SelState } from "../lib/selection";
 import { useUi } from "../lib/store";
 import { BaseMoney, Money } from "./Money";
@@ -72,6 +72,7 @@ export function TxnTable({
   partial,
   isBudgetPeriod = false,
   bankView,
+  daySums,
   analytics,
 }: {
   items: Txn[];
@@ -86,6 +87,7 @@ export function TxnTable({
   partial?: boolean;
   isBudgetPeriod?: boolean;
   bankView?: JournalFilter;
+  daySums?: import("../lib/api").Sums;
   analytics?: {
     accountId?: string;
     busy: boolean;
@@ -164,7 +166,10 @@ export function TxnTable({
   // По дням дата уже в заголовке группы — в строках она не повторяется.
   const compactCols = compact === "overview" ? OVERVIEW_COLS : COMPACT_COLS;
   const cols: Col[] = compact ? compactCols : view.group === "day" ? view.cols.filter((c) => c !== "date") : view.cols;
-  const groups = groupRows(items, compact ? "none" : view.group);
+  const loaded = groupRows(items, compact ? "none" : view.group);
+  const showDays = !compact && view.group === "day" && daySums?.daily;
+  // Пока идёт подгрузка, не рисуем тысячи пустых строк вместо следующей страницы.
+  const groups = showDays && !partial ? withAccountingDays(loaded, Object.keys(showDays), view.sort) : loaded;
   const toggleOpen = (key: string) =>
     setExpanded((cur) => {
       const n = new Set(cur);
@@ -336,6 +341,11 @@ export function TxnTable({
           }
         })}
         {analytics && inclusion && <td className="txn-inclusion-cell">
+          <button type="button" className="icon-btn txn-actions-menu" aria-label="Действия с операцией"
+            title="Действия с операцией" data-testid="txn-actions" onClick={e => {
+              const row = e.currentTarget.closest("tr");
+              if (row) openContextMenu(e, menuFor(t, row, r.kind === "receipt"));
+            }}><Ellipsis size={16} aria-hidden /></button>
           <button type="button" className="icon-btn txn-inclusion" data-testid="txn-analytics-toggle"
             aria-label="Учитывать операцию в аналитике" aria-pressed={inclusion.pressed}
             aria-disabled={analytics.busy || !inclusion.available}
@@ -423,13 +433,19 @@ export function TxnTable({
           <tbody key={g.key} data-testid={g.label ? "txn-group" : undefined}>
             {g.label && (
               <tr className="group-row">
-                <td colSpan={cols.length + (selection ? 1 : 0) + (analytics ? 1 : 0)}>
+                <td className={view.group === "day" ? "txn-day-heading" : undefined} colSpan={cols.length + (selection ? 1 : 0) + (analytics ? 1 : 0)}>
                   <span className="group-label" data-testid="txn-group-label">
                     {view.group === "category" && <LookMark look={lookOf(g.key, catMap)} size={20} />}
                     {g.label}
                   </span>
-                  <span className="muted group-count">{g.rows.length}</span>
-                  {!bankView && g.total && g.total.amount !== 0 && (
+                  <span className="muted group-count">{g.rows.length || "Дата учёта · операция в журнале за другой день"}</span>
+                  {view.group === "day" && daySums?.daily && (
+                    <span className="group-total" data-testid="txn-day-net" title="Разница доходов и расходов за день по выбранным условиям">
+                      {daySums.daily[g.key]?.missingRate && <span className="warn">Нет курса · </span>}
+                      <BaseMoney amount={daySums.daily[g.key]?.total ?? 0} currencyCode={daySums.baseCurrency} signed />
+                    </span>
+                  )}
+                  {view.group !== "day" && !bankView && g.total && g.total.amount !== 0 && (
                     <span className="group-total" title={partial ? "Итог загруженных операций без своих переводов. «Показать ещё» загрузит остальные." : "Итог группы по операциям целиком, без своих переводов."}>
                       {g.rows.some((r) => r.kind === "txn" ? r.txn.countedShare : r.parts.some((p) => p.countedShare)) && "По операциям целиком · "}
                       {partial && <span className="muted group-partial">по загруженным </span>}

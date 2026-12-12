@@ -1085,6 +1085,9 @@ pub fn list_all(conn: &Connection, f: &Filter) -> Result<Vec<Txn>> {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sums {
+    /// Сальдо по датам учёта для всей выборки, независимо от размера страницы.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily: Option<std::collections::BTreeMap<String, DailyNet>>,
     pub base_currency: String,
     pub count: i64,
     pub expense: i64,
@@ -1093,6 +1096,38 @@ pub struct Sums {
     pub total: i64,
     /// Валюты без курса: такие операции в суммы не вошли.
     pub missing_rates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyNet {
+    pub total: i64,
+    pub missing_rate: bool,
+}
+
+impl Sums {
+    pub(crate) fn record_day(
+        &mut self,
+        date: &str,
+        expense: bool,
+        value: Option<i64>,
+    ) -> Result<()> {
+        let Some(days) = &mut self.daily else {
+            return Ok(());
+        };
+        let day = days.entry(date.into()).or_default();
+        if let Some(value) = value {
+            day.total = if expense {
+                day.total.checked_sub(value)
+            } else {
+                day.total.checked_add(value)
+            }
+            .ok_or_else(sum_overflow)?;
+        } else {
+            day.missing_rate = true;
+        }
+        Ok(())
+    }
 }
 
 /// Для сравнения режимов сохраняем вклад исходной операции уже после пересчёта
@@ -1125,7 +1160,9 @@ fn add_rows(
             .as_deref_mut()
             .zip(id)
             .map(|(m, id)| m.entry(id).or_default());
-        match crate::currencies::convert(conn, amount, &cur, &out.base_currency, &date)? {
+        let converted = crate::currencies::convert(conn, amount, &cur, &out.base_currency, &date)?;
+        out.record_day(&date, kind == "expense", converted)?;
+        match converted {
             Some(v) => {
                 let expense = kind == "expense";
                 let total = if expense {
@@ -1196,17 +1233,19 @@ pub fn sum_ids(conn: &Connection, ids: &[String]) -> Result<Sums> {
 
 /// Сумма всех операций, найденных фильтром (без учёта страниц).
 pub fn sum_filter(conn: &Connection, f: &Filter) -> Result<Sums> {
-    filtered_sums(conn, f, None)
+    filtered_sums(conn, f, None, false)
 }
 
 fn filtered_sums(
     conn: &Connection,
     f: &Filter,
     contributions: Option<&mut Contributions>,
+    daily: bool,
 ) -> Result<Sums> {
     let trace = contributions.is_some();
     let mut out = Sums {
         base_currency: period_currency(conn, f)?,
+        daily: daily.then(Default::default),
         ..Default::default()
     };
     let (where_sql, mut args) = where_clause(conn, f)?;
@@ -1267,7 +1306,16 @@ pub fn sum_filter_with_transfers(
     f: &Filter,
     include_own_transfers: bool,
 ) -> Result<Sums> {
-    sum_with_contributions(conn, f, include_own_transfers, None)
+    journal_sums(conn, f, include_own_transfers, false)
+}
+
+pub fn journal_sums(
+    conn: &Connection,
+    f: &Filter,
+    include_own_transfers: bool,
+    daily: bool,
+) -> Result<Sums> {
+    sum_with_contributions(conn, f, include_own_transfers, None, daily)
 }
 
 pub(crate) fn sum_with_contributions(
@@ -1275,9 +1323,10 @@ pub(crate) fn sum_with_contributions(
     f: &Filter,
     include_own_transfers: bool,
     mut contributions: Option<&mut Contributions>,
+    daily: bool,
 ) -> Result<Sums> {
     let trace = contributions.is_some();
-    let mut out = filtered_sums(conn, f, contributions.as_deref_mut())?;
+    let mut out = filtered_sums(conn, f, contributions.as_deref_mut(), daily)?;
     if !include_own_transfers || (!f.types.is_empty() && !f.types.iter().any(|t| t == "transfer")) {
         return Ok(out);
     }
@@ -2737,6 +2786,73 @@ mod tests {
         filter.counted = false;
         let raw = sum_filter(c, &filter).unwrap();
         assert_eq!((raw.count, raw.expense), (1, 800_000));
+    }
+
+    #[test]
+    fn daily_net_follows_filters_ledger_and_bank_without_paging() {
+        let f = fx();
+        let c = f.db.conn();
+        use crate::bank_analytics::{save_leg, BankLeg};
+        c.execute(
+            "INSERT INTO import_batches(id, created_at, origin, file_name)
+             VALUES ('statement', '2026-10-04', 'manual', 'учебная.csv')",
+            [],
+        )
+        .unwrap();
+        for (day, signed) in [
+            ("2026-10-02", -123i64),
+            ("2026-10-02", -277),
+            ("2026-10-03", -55),
+            ("2026-10-03", 500),
+        ] {
+            let (kind, category) = if signed < 0 {
+                ("expense", &f.food)
+            } else {
+                ("income", &f.salary)
+            };
+            let id = create(c, &txn(kind, day, &f.card, signed.abs(), Some(category))).unwrap();
+            save_leg(
+                c,
+                &id,
+                &BankLeg {
+                    account_id: f.card.clone(),
+                    date: day.into(),
+                    signed_amount: signed,
+                    category: "Обычная".into(),
+                    in_analytics: Some(true),
+                    source_stamp: None,
+                },
+                "statement",
+            )
+            .unwrap();
+        }
+        let scope = Filter {
+            limit: Some(1),
+            ..Default::default()
+        };
+        assert!(sum_filter(c, &scope).unwrap().daily.is_none());
+        for sums in [
+            journal_sums(c, &scope, false, true).unwrap(),
+            crate::bank_analytics::journal_sums(c, &scope, false, true)
+                .unwrap()
+                .sums,
+        ] {
+            let days = sums.daily.unwrap();
+            assert_eq!(days.len(), 2);
+            assert_eq!(days["2026-10-02"].total, -400);
+            assert_eq!(days["2026-10-03"].total, 445);
+            assert_eq!(days.values().map(|day| day.total).sum::<i64>(), sums.total);
+        }
+        create(c, &txn("expense", "2026-10-04", &f.usd, 888, Some(&f.food))).unwrap();
+        let sums = journal_sums(c, &scope, false, true).unwrap();
+        assert!(sums.daily.unwrap()["2026-10-04"].missing_rate);
+        let scope = Filter {
+            date_to: Some("2026-10-02".into()),
+            ..scope
+        };
+        let days = journal_sums(c, &scope, false, true).unwrap().daily.unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days["2026-10-02"].total, -400);
     }
 
     #[test]

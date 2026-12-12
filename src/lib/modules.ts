@@ -8,7 +8,7 @@ export const MODULES = {
   invest: { title: "Инвестиции", hint: "Карточка на Главной и оценка стоимости счетов", blocks: ["invest"] as HomeBlock[], sections: [] as SectionId[] },
   debts: { title: "Займы и долги", hint: "Раздел меню и платежи по долгам на Главной", blocks: [] as HomeBlock[], sections: ["debts"] as SectionId[] },
   events: { title: "Поездки и события", hint: "Карточка в Бюджете", blocks: [] as HomeBlock[], sections: [] as SectionId[] },
-  habits: { title: "Привычки", hint: "Дни без трат в Календаре", blocks: [] as HomeBlock[], sections: [] as SectionId[] },
+  habits: { title: "Привычки", hint: "Дни без трат в Календаре и анализ покупок в Отчётах", blocks: [] as HomeBlock[], sections: [] as SectionId[] },
   subs: { title: "Подписки", hint: "Регулярные платежи на Главной и в Отчётах", blocks: ["subs"] as HomeBlock[], sections: [] as SectionId[] },
   forecast: { title: "Взгляд вперёд", hint: "Раздел меню и карточка на Главной", blocks: ["ahead"] as HomeBlock[], sections: ["forecast"] as SectionId[] },
   notes: { title: "Заметки", hint: "Раздел меню", blocks: [] as HomeBlock[], sections: ["notes"] as SectionId[] },
