@@ -1,5 +1,7 @@
 # Тестирование P-Treasury
 
+[Исправления после аудита 0.55.1 и повторная проверка](stability-0.55.1.md) · [Сверка перекрывающихся выписок](bank-0.55.1.md)
+
 [Технический аудит кандидата 0.55.1](technical-0.55.1.md) · [Копии и Windows](technical-0.55.1-platform.md) · [Данные](technical-0.55.1-data.md) · [Расчёты](technical-0.55.1-finance.md) · [Интерфейс](technical-0.55.1-ui.md) · [Зависимости](technical-0.55.1-deps.md)
 
 [Аудит выпущенной Kazna 0.55.0](audit-0.55.0.md) · [Ревью расчётов и копий](audit-055-core.md) · [Сверка выписки](audit-055-bank.md) · [Оконные сценарии](audit-055-ui.md) · [Приёмка обновления](audit-055-release.md)

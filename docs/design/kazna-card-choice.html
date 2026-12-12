@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Kazna · С какой карты заплатить?</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#101d22;--surface:#192a30;--text:#f0f5f1;--muted:#b5c9c9;--line:#394f55;--wash:#234650;--accent:#9edbe4;--ink:#092f39;--ok:#ade0b9;--warn:#ffb6a2;--alt:#c9b9e3}
+:root.light{color-scheme:light;--bg:#e9f1ef;--surface:#fff;--text:#152b30;--muted:#4e666b;--line:#bdd0d0;--wash:#d7eae9;--accent:#246373;--ink:#fff;--ok:#286144;--warn:#9e3c28;--alt:#775189}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.43 "Segoe UI Variable","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1040px,94%);margin:clamp(16px,4vh,46px) auto}
+header,.flex,.label,.bar{display:flex;align-items:center;gap:12px}
+header,.flex,.bar{justify-content:space-between}
+header{padding-bottom:17px;border-bottom:1px solid var(--line);margin-bottom:20px}
+.logo{font-size:21px;letter-spacing:-.7px;font-weight:700}
+small,.small,footer,.hint{color:var(--muted);font-size:14px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(26px,4vw,39px);line-height:1.15;letter-spacing:-1.3px;margin:6px 0}
+h2{font-size:18px;font-weight:600;letter-spacing:-.25px}
+button,input{font:inherit;color:inherit;accent-color:var(--accent)}
+button{cursor:pointer;background:transparent;border:1px solid var(--line);border-radius:24px;padding:7px 15px;transition:background .16s,transform .15s,border-color .16s}
+button:hover{background:var(--wash);border-color:var(--accent)}
+button:active{transform:scale(.97)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.layout{display:grid;grid-template-columns: minmax(270px,.87fr) minmax(410px,1.58fr);gap:14px;margin:21px 0 15px}
+.panel{padding:clamp(16px,2.1vw,25px);border:1px solid var(--line);border-radius:24px;background:var(--surface)}
+.price{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--accent);font-weight:600;font-size:33px;padding:7px 15px;background:var(--bg);border-radius:14px;border:1px solid var(--line);margin:11px 0}
+.price input{width:100%;min-width:0;background:transparent;border:none;font-weight:600;letter-spacing:-1px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{font-size:14px;padding:6px 10px}
+.chips button[aria-pressed=true]{color:var(--ink);background:var(--accent);border-color:var(--accent)}
+.rule{border-top:1px solid var(--line);padding-top:17px;margin-top:19px}
+.check{margin:16px 0 6px;align-items:flex-start;cursor:pointer;line-height:1.3}
+.check input{flex-shrink:0;width:19px;height:19px;margin:2px 0}
+.hint{margin-top:5px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:13px 0 18px}
+.card{position:relative;text-align:left;background:var(--bg);border-radius:18px;display:grid;gap:3px;padding:15px 16px}
+.card[aria-pressed=true]{background:var(--wash);border-color:var(--accent)}
+.card::after{content:"";position:absolute;top:17px;right:15px;width:13px;height:13px;border:1px solid var(--muted);border-radius:50%}
+.card[aria-pressed=true]::after{background:var(--accent);border-color:var(--accent);box-shadow:inset 0 0 0 3px var(--wash)}
+.card b{font-size:23px}
+.card span:first-child{font-weight:600;padding-right:25px}
+.negative{color:var(--warn)}
+.positive{color:var(--ok)}
+.num{font-size:clamp(26px,4vw,38px);font-weight:600;letter-spacing:-1px;line-height:1.12}
+.result{display:flex;gap:24px;align-items:baseline;flex-wrap:wrap;margin-bottom:12px}
+.bar{margin:7px 0;gap:8px;font-size:14px}
+.track{height:8px;flex:1;background:var(--bg);border-radius:10px;overflow:hidden}
+.track i{height:100%;display:block;border-radius:10px;background:var(--accent);transition:width .25s ease}
+#trackB{background:var(--alt)}
+.track i.bad{background:var(--warn)!important}
+.bar span:last-child{min-width:106px;text-align:right;font-weight:600}
+#answer{margin-top:16px}
+#reason{margin-top:4px}
+#priceError{color:var(--warn);margin-top:12px}
+#simulate{margin-top:12px;border-color:var(--accent);color:var(--accent);font-weight:600}
+footer{line-height:1.55}
+[hidden]{display:none!important}
+@media(max-width:770px){.layout{grid-template-columns:1fr}.chips button{flex:auto}header .small{display:none}.result{gap:12px}.card{padding:14px 10px}.card b{font-size:20px}.card::after{top:16px;right:9px}.card .small{font-size:13px}}
+@media(max-width:420px){.cards{grid-template-columns:1fr}.bar span:last-child{min-width:90px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="label"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 64 64"><path fill="var(--accent)" d="M15 2h34q13 0 13 13v29L44 62H15Q2 62 2 49V15Q2 2 15 2Z"/><path fill="var(--ink)" d="M14 18l8-5v14l15-14h12L23 37v10l-9 5Zm12 19 7-7 14 16-8 4Z"/></svg><span class="logo">Kazna</span><span class="small">/ &nbsp; Свободные деньги</span></div>
+<button id="theme" type="button">Светлая тема</button>
+</header>
+<div class="small">Интерактивный пример · Две учебные карты</div>
+<h1>С какой карты заплатить?</h1>
+<p class="hint">Покупка 13 декабря. Считаем по 19 декабря включительно, до следующей зарплаты.</p>
+<div class="layout">
+<section class="panel">
+<h2><label for="price">Цена покупки</label></h2>
+<div class="price"><input type="text" inputmode="decimal" id="price" value="700" maxlength="12" aria-describedby="priceError" autocomplete="off"><span>₽</span></div>
+<div class="chips" aria-label="Примеры сумм"><button data-price="150">150 ₽</button><button data-price="700">700 ₽</button><button data-price="7800">7 800 ₽</button><button data-price="8300">8 300 ₽</button></div>
+<p id="priceError" role="alert" hidden>Введите цену от 0,01 до 999 999,99 ₽.</p>
+<div class="rule">
+<h2>До зарплаты</h2>
+<div class="flex" style="margin-top:14px"><span>Платёж по графику</span><strong>1 800 ₽</strong></div>
+<p class="hint">14 декабря · Карта А</p>
+<label class="label check"><input type="checkbox" id="service"><span>Учесть возможную подписку <b>400 ₽</b></span></label>
+<p class="hint">16 декабря · Карта Б. В прошлые месяцы платёж повторялся. В календаре его пока нет.</p>
+</div>
+<div class="rule"><button id="reset">Начать заново</button></div>
+</section>
+<section class="panel">
+<h2>Выберите карту для покупки</h2>
+<div class="cards">
+<button class="card" id="a" aria-pressed="true"><span>Карта А</span><b>2 000 ₽</b><span class="small">Сверена 12 декабря</span></button>
+<button class="card" id="b" aria-pressed="false"><span>Карта Б</span><b>8 000 ₽</b><span class="small">Сверена 12 декабря</span></button>
+</div>
+<div id="result" aria-live="polite" aria-atomic="true">
+<p class="small">Останется на двух картах после всех выбранных платежей</p>
+<div class="result"><div class="num" id="sum"></div><span class="small" id="mode"></span></div>
+<div class="rule"><h2>Минимум по каждой карте</h2>
+<div class="bar"><span>Карта А</span><div class="track" aria-hidden="true"><i id="trackA"></i></div><span id="lowA"></span></div>
+<div class="bar"><span>Карта Б</span><div class="track" aria-hidden="true"><i id="trackB"></i></div><span id="lowB"></span></div>
+</div>
+<h2 id="answer"></h2>
+<p id="reason"></p>
+<button id="simulate" hidden>Примерить перевод</button>
+</div>
+<p id="invalid" class="hint" hidden>Исправьте цену, чтобы увидеть расчёт.</p>
+</section>
+</div>
+<footer>Все суммы вымышлены. Здесь нет поступлений, кредитных лимитов и других резервов. Минус показывает нехватку к дате платежа. Данные не сохраняются, перевод и покупка существуют только в примере.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const presets = [...document.querySelectorAll('[data-price]')];
+const format = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0,maximumFractionDigits:2});
+const money = v => format.format(v/100).replace('-','−');
+let source = 'А', trial = false;
+function parsePrice(value){
+  const m = /^(\d{1,6})(?:[,.](\d{1,2}))?$/.exec(value.replace(/[ \u00a0\u202f]/g,''));
+  if (!m) return null;
+  const amount = Number(m[1])*100 + Number((m[2]||'').padEnd(2,'0'));
+  return amount > 0 ? amount : null;
+}
+function calculate(price,card,extra,simulate){
+  const fee=extra?40000:0;
+  const onA=card==='А';
+  const baseA=200000-180000-(onA?price:0);
+  const baseB=800000-fee-(onA?0:price);
+  const total=baseA+baseB;
+  const gap=Math.max(0,-baseA,-baseB);
+  const transfer=simulate && total>=0 ? gap : 0;
+  const a=baseA+(onA?transfer:-transfer);
+  const b=baseB+(onA?-transfer:transfer);
+  const when=price>(onA?200000:800000)?'13 декабря':onA?'14 декабря':'16 декабря';
+  return {a,b,total,gap,transfer,when,alternative:price<=(onA?800000-fee:20000)};
+}
+function display(){
+  const price=parsePrice($('price').value);
+  for (const p of presets) p.setAttribute('aria-pressed',String(Number(p.dataset.price)*100===price));
+  $('a').setAttribute('aria-pressed',String(source==='А'));
+  $('b').setAttribute('aria-pressed',String(source==='Б'));
+  $('priceError').hidden=$('invalid').hidden=price!==null;
+  $('price').setAttribute('aria-invalid',String(price===null));
+  $('result').hidden=price===null;
+  if (price===null) return;
+  const r=calculate(price,source,$('service').checked,trial);
+  const other=source==='А'?'Б':'А';
+  $('sum').textContent=money(r.total);
+  $('sum').className='num'+(r.total<0?' negative':'');
+  $('mode').textContent= r.transfer ? 'С пробным переводом' : 'Оплата с карты '+source;
+  for (const [k,v] of [['A',r.a],['B',r.b]]){
+    $('low'+k).textContent=money(v);
+    $('low'+k).className=v<0?'negative':'';
+    $('track'+k).style.width=Math.min(100,Math.abs(v)/8000)+'%';
+    $('track'+k).className=v<0?'bad':'';
+  }
+  $('simulate').hidden=r.gap===0||r.total<0;
+  $('simulate').textContent=r.transfer?'Отменить примерку':'Примерить перевод '+money(r.gap)+' с '+other+' на '+source;
+  $('answer').className=r.a<0||r.b<0?'negative':'positive';
+  if(r.total<0){
+    $('answer').textContent='В сумме не хватает '+money(-r.total);
+    $('reason').textContent='Перевод между картами не увеличит общий остаток. При выбранных платежах на покупку доступно до '+money(price+r.total)+'.';
+  } else if (r.transfer){
+    $('answer').textContent='Все выбранные платежи покрыты';
+    $('reason').textContent='Если перед покупкой перевести '+money(r.transfer)+' с карты '+other+' на карту '+source+', на ней останется ровно столько, сколько нужно до зарплаты. Общая сумма та же.';
+  } else if(r.gap){
+    $('answer').textContent=r.when+' на карте '+source+' не хватит '+money(r.gap);
+    $('reason').textContent=r.alternative?'Если заплатить с карты '+other+', денег хватит на обеих. Выберите её для сравнения.':'На одной карте нужной суммы с учётом платежей нет. Можно примерить перевод перед покупкой.';
+  } else {
+    $('answer').textContent='Хватает на обеих картах';
+    $('reason').textContent='При оплате с карты '+source+' все выбранные платежи покрыты.'+(Math.min(r.a,r.b)===0?' На одной карте запаса не останется.':'');
+  }
+}
+function refresh(){trial=false;display()}
+$('a').onclick=()=>{source='А';refresh()};
+$('b').onclick=()=>{source='Б';refresh()};
+$('price').oninput=refresh;
+$('service').onchange=refresh;
+$('simulate').onclick=()=>{trial=!trial;display()};
+$('reset').onclick=()=>{source='А';$('price').value='700';$('service').checked=false;refresh()};
+$('theme').onclick=()=>{$('theme').textContent=document.documentElement.classList.toggle('light')?'Тёмная тема':'Светлая тема'};
+for(const p of presets) p.onclick=()=>{$('price').value=p.dataset.price;refresh()};
+display();
+</script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # Технический аудит Kazna 0.55.1
 
+Исторический снимок до исправлений. [Результаты повторной проверки 13 декабря](stability-0.55.1.md).
+
 12 декабря 2026 года · Windows 11 x64 · ветка `codex/kazna-0551-stability` · проверяемая версия программы `2acaacc75deddfdb4f2de9284489984aaa4770aa` · [опубликованная 0.55.0](https://github.com/Xoma1818/p-treasury-releases/releases/tag/v0.55.0).
 
 **Решение по результатам проверки — отложить выпуск.** Найден один критический дефект P0 и 13 существенных P1. Самая опасная ситуация касается единственной перенесённой копии. После запуска примера Kazna может заменить её демонстрационными данными. Это воспроизведено в окне Windows и в ядре. Пользовательские файлы не затронуты.
@@ -117,7 +119,7 @@ cargo test --locked --offline -p budget-core --test full_audit_data --test full_
 $env:AUDIT_STRICT="1"
 node node_modules/vitest/vitest.mjs run src/lib/fullAudit.test.ts
 Remove-Item Env:AUDIT_STRICT
-node --test --test-concurrency=1 e2e/audit-vault-demo.mjs e2e/audit-budget-rates.mjs
+node --test --test-concurrency=1 e2e/audit-vault-demo.test.mjs e2e/audit-budget-rates.test.mjs
 ```
 
 ## Порядок исправления и повторной приёмки
