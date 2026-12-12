@@ -4,10 +4,11 @@ import { addDays, formatDate } from "./dates";
 import { AGGREGATE_STALE_MS } from "./queryPolicy";
 import { currentBudgetGeneration } from "./uiPrefs";
 
-type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" };
+type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" | "opening" };
 
 export interface PurchasePreview {
   before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };
+  accountForecast?: import("./accountForecast").AccountForecast;
   salaryTitle: string | null;
   inflows: PurchaseItem[];
   amount: number | null;
@@ -25,6 +26,7 @@ export function samePurchasePlan(a: PurchasePreview, b: PurchasePreview) {
   return a.salaryTitle === b.salaryTitle
     && a.beforeShortfall === b.beforeShortfall
     && a.beforeShortfallDate === b.beforeShortfallDate
+    && JSON.stringify(a.accountForecast) === JSON.stringify(b.accountForecast)
     && JSON.stringify(a.before) === JSON.stringify(b.before)
     && JSON.stringify(a.inflows) === JSON.stringify(b.inflows);
 }

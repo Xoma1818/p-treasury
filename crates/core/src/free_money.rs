@@ -11,8 +11,10 @@ use serde::Serialize;
 use crate::forecast::{self, Item};
 use crate::{accounts, currencies, goals, time, Error, Result};
 
+mod by_account;
 mod purchase;
-pub use purchase::{preview_purchase, PurchasePreview};
+pub use by_account::{AccountForecast, TransferTrial};
+pub use purchase::{account_forecast, preview_purchase, PurchasePreview};
 
 /// Дальше этого ближайший доход не ищем: без него считаем до конца месяца.
 pub const LOOK_AHEAD_DAYS: i64 = 62;
@@ -81,7 +83,7 @@ pub fn until_income(conn: &rusqlite::Connection, today: &str) -> Result<FreeMone
         Some(i) => i.date.clone(),
         None => after_month(conn, today)?,
     };
-    Ok(summarize(conn, plan, until, income, items)?.0)
+    Ok(summarize(conn, plan, until, income, items)?.free)
 }
 
 #[derive(Clone, Copy)]
@@ -124,6 +126,12 @@ fn amount(value: i128) -> Result<i64> {
     i64::try_from(value).map_err(|_| Error::Validation("Сумма вне допустимого диапазона".into()))
 }
 
+struct Summary {
+    free: FreeMoney,
+    inflows: Vec<Item>,
+    snapshots: Vec<by_account::Snapshot>,
+}
+
 /// Одинаковые счета, резервы и правила для обоих горизонтов. Крупные суммы
 /// складываем с запасом, чтобы переполнение не изменило знак остатка.
 fn summarize(
@@ -132,7 +140,7 @@ fn summarize(
     until: String,
     income: Option<Item>,
     items: Vec<Item>,
-) -> Result<(FreeMoney, Vec<Item>)> {
+) -> Result<Summary> {
     let Plan {
         today,
         base,
@@ -160,6 +168,7 @@ fn summarize(
     let mut liquid = 0i128;
     let mut reserves = Vec::new();
     let mut reserved_total = 0i128;
+    let mut snapshots = Vec::new();
     let goals = goals::list(conn, today)?;
     for a in accounts {
         let conv = |v: i64| currencies::convert(conn, v, &a.currency_code, &base, today);
@@ -167,17 +176,18 @@ fn summarize(
             Horizon::Income => accounts::balance(conn, &a.id, Some(today))?,
             Horizon::Salary => accounts::historical_balance(conn, &a.id, today)?,
         };
-        let Some(bal) = conv(balance)? else {
-            if !missing.contains(&a.currency_code) {
-                missing.push(a.currency_code.clone());
-            }
-            continue;
-        };
-        liquid += i128::from(bal);
+        let bal = conv(balance)?;
+        if let Some(bal) = bal {
+            liquid += i128::from(bal);
+        } else if !missing.contains(&a.currency_code) {
+            missing.push(a.currency_code.clone());
+        }
+        let mut reserved = 0i128;
         for g in goals
             .iter()
             .filter(|g| g.reserve && g.account_id.as_deref() == Some(&a.id) && g.saved > 0)
         {
+            reserved += i128::from(g.saved);
             let Some(v) = conv(g.saved)? else { continue };
             reserved_total += i128::from(v);
             reserves.push(ReservePart {
@@ -185,6 +195,14 @@ fn summarize(
                 name: g.name.clone(),
                 account: a.name.clone(),
                 amount: v,
+            });
+        }
+        // Даже без курса к основной валюте остаток в валюте счёта известен.
+        if matches!(horizon, Horizon::Salary) {
+            snapshots.push(by_account::Snapshot {
+                account: a,
+                balance,
+                reserved,
             });
         }
     }
@@ -209,7 +227,11 @@ fn summarize(
         per_day: if free > 0 { free / days } else { 0 },
         missing_rates: missing,
     };
-    Ok((summary, inflows))
+    Ok(Summary {
+        free: summary,
+        inflows,
+        snapshots,
+    })
 }
 
 #[cfg(test)]
@@ -276,6 +298,184 @@ mod tests {
             [id],
         )
         .unwrap();
+    }
+
+    fn line<'a>(plan: &'a AccountForecast, id: &str) -> &'a by_account::AccountLine {
+        plan.accounts.iter().find(|a| a.id == id).unwrap()
+    }
+
+    fn trial(from: &str, to: &str, amount: i64) -> TransferTrial {
+        TransferTrial {
+            from_account_id: from.into(),
+            to_account_id: to.into(),
+            currency_code: "RUB".into(),
+            amount,
+        }
+    }
+
+    #[test]
+    fn trial_can_resolve_a_card_gap_or_move_it_to_the_source() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let a = acc(c, "Карта А", "debit", 200_000);
+        let b = acc(c, "Карта Б", "debit", 800_000);
+        planned(c, "expense", "2026-11-02", &a, 350_000);
+        planned(c, "income", "2026-11-05", &a, 1_000_000);
+        planned(c, "expense", "2026-11-05", &b, 9_000_000);
+        let day = "2026-11-01";
+        let changes = c.total_changes();
+        let p = preview_purchase(c, day, None, None).unwrap();
+        assert_eq!(p.account_forecast, account_forecast(c, day, None).unwrap());
+        assert_eq!((p.before_shortfall, p.before.free), (0, 650_000));
+        let check = |amount| account_forecast(c, day, Some(&trial(&b, &a, amount))).unwrap();
+        let plan = check(150_000);
+        assert_eq!(plan.until, "2026-11-05");
+        let first = line(&plan, &a).before.shortfall.as_ref().unwrap();
+        assert_eq!((first.date.as_str(), first.gap), ("2026-11-02", 150_000));
+        assert_eq!(first.payments[0].title, "Аренда");
+        assert_eq!(first.payments[0].amount, 350_000);
+        let after = plan.trial.unwrap();
+        assert_eq!((after.to.minimum, after.from.minimum), (0, 650_000));
+        assert_eq!(after.to.closing + after.from.closing, plan.free);
+        assert_eq!(check(149_999).trial.unwrap().to.needed, 1);
+        assert_eq!(c.total_changes(), changes);
+
+        planned(c, "expense", "2026-11-03", &b, 700_000);
+        let plan = check(150_000);
+        assert_eq!(line(&plan, &b).before.available, 100_000);
+        let after = plan.trial.unwrap();
+        assert!(after.to.shortfall.is_none());
+        let moved = after.from.shortfall.unwrap();
+        assert_eq!((moved.date.as_str(), moved.gap), ("2026-11-03", 50_000));
+    }
+
+    #[test]
+    fn reserves_first_shortfall_and_lowest_balance_are_distinct() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let a = acc(c, "Карта", "debit", 100_000);
+        let goal = goals::create(
+            c,
+            &GoalInput {
+                name: "Резерв".into(),
+                target: 200_000,
+                currency_code: "RUB".into(),
+                account_id: Some(a.clone()),
+                deadline: None,
+                reserve: true,
+            },
+        )
+        .unwrap();
+        goals::deposit(c, &goal, "2026-10-31", 20_000).unwrap();
+        planned(c, "expense", "2026-11-02", &a, 90_000);
+        planned(c, "expense", "2026-11-03", &a, 8_000);
+        planned(c, "expense", "2026-11-03", &a, 4_000);
+        planned(c, "expense", "2026-11-04", &a, 3_000);
+        let plan = account_forecast(c, "2026-11-01", None).unwrap();
+        let before = &line(&plan, &a).before;
+        let reserve = before.reserve_risk.as_ref().unwrap();
+        let first = before.shortfall.as_ref().unwrap();
+        assert_eq!((reserve.date.as_str(), reserve.gap), ("2026-11-02", 10_000));
+        assert_eq!((first.date.as_str(), first.gap), ("2026-11-03", 2_000));
+        assert_eq!(first.payments.len(), 2);
+        assert_eq!(before.minimum_date, "2026-11-04");
+        assert_eq!((before.minimum, before.needed), (-5_000, 25_000));
+    }
+
+    #[test]
+    fn unassigned_payment_stays_separate_and_snoozed_payment_moves_to_its_day() {
+        use crate::reminders::{self, Key, ReminderInput};
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let a = acc(c, "Карта", "debit", 40_000);
+        let remind = |account_id, start: &str, amount| {
+            let input = ReminderInput {
+                title: "Занятия".into(),
+                start_at: start.into(),
+                repeat: "once".into(),
+                amount: Some(amount),
+                account_id,
+                ..Default::default()
+            };
+            Key {
+                source: "reminder".into(),
+                ref_id: reminders::create(c, &input).unwrap(),
+                scheduled_at: input.start_at,
+            }
+        };
+        remind(None, "2026-11-02T09:00", 9_000);
+        let key = remind(Some(a.clone()), "2026-10-27T09:00", 42_000);
+        reminders::snooze(c, &key, "2026-11-03T11:00").unwrap();
+        let plan = account_forecast(c, "2026-11-01", None).unwrap();
+        assert_eq!(plan.unassigned.len(), 1);
+        assert_eq!(plan.unassigned[0].amount, -9_000);
+        let before = &line(&plan, &a).before;
+        assert_eq!(before.shortfall.as_ref().unwrap().date, "2026-11-03");
+        assert_eq!((before.closing, plan.free), (-2_000, -11_000));
+        reminders::complete(c, &key, None).unwrap();
+        let after = account_forecast(c, "2026-11-01", None).unwrap();
+        assert_eq!(line(&after, &a).before.closing, 40_000);
+    }
+
+    #[test]
+    fn snoozed_payment_moved_to_an_earlier_day_stays_in_both_forecasts_once() {
+        use crate::reminders::{self, Key, ReminderInput};
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let card = acc(c, "Карта", "debit", 10_000);
+        let input = ReminderInput {
+            title: "Занятия".into(),
+            start_at: "2026-11-10T09:00".into(),
+            repeat: "once".into(),
+            amount: Some(15_000),
+            account_id: Some(card.clone()),
+            ..Default::default()
+        };
+        let key = Key {
+            source: "reminder".into(),
+            ref_id: reminders::create(c, &input).unwrap(),
+            scheduled_at: input.start_at,
+        };
+        reminders::edit_occurrence(c, &key, None, Some("2026-11-08T09:00")).unwrap();
+        reminders::snooze(c, &key, "2026-11-12T11:00").unwrap();
+        for day in ["2026-11-09", "2026-11-11", "2026-11-12"] {
+            let p = preview_purchase(c, day, None, None).unwrap();
+            assert_eq!(p.before.payments.len(), 1);
+            assert_eq!(p.before_shortfall_date.as_deref(), Some("2026-11-12"));
+            let before = &line(&p.account_forecast, &card).before;
+            let risk = before.shortfall.as_ref().unwrap();
+            assert_eq!((risk.date.as_str(), risk.gap), ("2026-11-12", 5_000));
+            assert_eq!((p.before.free, before.closing), (-5_000, -5_000));
+            assert_eq!(until_income(c, day).unwrap().free, -5_000);
+        }
+        reminders::complete(c, &key, None).unwrap();
+        let after = account_forecast(c, "2026-11-12", None).unwrap();
+        assert_eq!(line(&after, &card).before.closing, 10_000);
+    }
+
+    #[test]
+    fn trial_requires_distinct_included_accounts_in_the_declared_currency() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let a = acc(c, "Карта", "debit", 100_000);
+        let b = acc(c, "Вклад", "savings", 100_000);
+        let check = |t| account_forecast(c, "2026-11-01", Some(&t));
+        assert!(check(trial(&a, &b, 1)).is_ok());
+        assert!(check(trial(&a, &a, 1)).is_err());
+        assert!(check(trial(&a, &b, 0)).is_err());
+        assert!(check(trial(&a, &b, 1 << 53)).is_err());
+        assert!(check(trial(&a, "missing", 1)).is_err());
+        forecast::set_excluded_accounts(c, std::slice::from_ref(&b)).unwrap();
+        assert!(check(trial(&a, &b, 1)).is_err());
+        forecast::set_excluded_accounts(c, &[]).unwrap();
+        c.execute("UPDATE accounts SET currency_code='USD' WHERE id=?1", [&b])
+            .unwrap();
+        assert!(check(trial(&a, &b, 1)).is_err());
+        let plan = account_forecast(c, "2026-11-01", None).unwrap();
+        assert_eq!(plan.missing_rates, ["USD"]);
+        assert_eq!(line(&plan, &b).before.start, 100_000);
     }
 
     #[test]
@@ -350,6 +550,47 @@ mod tests {
     }
 
     #[test]
+    fn future_opening_funds_later_payments_once_but_not_a_transfer_today() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let card = acc(c, "Зарплата", "debit", 100_000);
+        c.execute("UPDATE accounts SET opening_date = '2026-11-02'", [])
+            .unwrap();
+        let other = acc(c, "Другая карта", "debit", 0);
+        cleared(c, "expense", "2026-11-03", &card, 40_000);
+        let changes = c.total_changes();
+        let now = preview_purchase(c, "2026-11-01", None, None).unwrap();
+        let a = line(&now.account_forecast, &card);
+        assert!(!a.open);
+        assert_eq!(now.before.until, "2026-12-01");
+        assert_eq!(now.inflows.len(), 1);
+        assert_eq!(now.inflows[0].kind, "opening");
+        assert_eq!(now.inflows[0].date, "2026-11-02");
+        assert_eq!((a.before.start, a.before.available), (0, 0));
+        assert!(a.before.shortfall.is_none());
+        assert_eq!((a.before.closing, now.before.free), (60_000, 60_000));
+        assert_eq!(now.before_shortfall, 0);
+        assert_eq!(
+            a.before.closing,
+            accounts::historical_balance(c, &card, "2026-11-03").unwrap()
+        );
+        let transfer = trial(&card, &other, 1);
+        assert!(account_forecast(c, "2026-11-01", Some(&transfer)).is_err());
+        let later = preview_purchase(c, "2026-11-02", None, None).unwrap();
+        assert!(later.inflows.is_empty());
+        assert_eq!(later.before.free, 60_000);
+        assert_eq!(line(&later.account_forecast, &card).before.closing, 60_000);
+        assert_eq!(c.total_changes(), changes);
+
+        // День зарплаты уже вне окна прогноза, включая открытие счёта в этот день.
+        planned(c, "income", "2026-11-02", &other, 300_000);
+        let short = account_forecast(c, "2026-11-01", None).unwrap();
+        assert_eq!(short.until, "2026-11-02");
+        assert_eq!((short.free, line(&short, &card).before.closing), (0, 0));
+    }
+
+    #[test]
     fn future_cleared_payment_and_salary_are_counted_once_without_changing_forecast() {
         use crate::reminders::{self, Key, ReminderInput};
         let db = Storage::open_in_memory().unwrap();
@@ -366,6 +607,7 @@ mod tests {
             assert_eq!(p.before.payments.len(), 1);
             assert_eq!(p.before.payments[0].kind, "cleared");
             assert_eq!(p.before.payments_total, 90_000);
+            assert_eq!(p.account_forecast.accounts[0].before.closing, 10_000);
             assert_eq!((p.after_free, p.shortfall), (-40_000, 40_000));
             assert_eq!(p.shortfall_date.as_deref(), Some("2026-11-02"));
         };
@@ -423,6 +665,14 @@ mod tests {
         let internal = preview();
         assert_eq!((internal.before.free, internal.shortfall), (100_000, 0));
         assert!(internal.inflows.is_empty() && internal.before.payments.is_empty());
+        assert_eq!(
+            line(&internal.account_forecast, &card).before.closing,
+            30_000
+        );
+        assert_eq!(
+            line(&internal.account_forecast, &cash).before.closing,
+            70_000
+        );
         forecast::set_excluded_accounts(c, &[cash]).unwrap();
         let outside = preview();
         assert!(outside.salary_title.is_none());
@@ -569,6 +819,8 @@ mod tests {
         let p = preview_purchase(c, "2026-11-12", Some(5_000), Some("RUB")).unwrap();
         assert!(p.salary_title.is_none());
         assert_eq!(p.before.until, "2026-11-15");
+        assert_eq!(p.account_forecast.until, p.before.until);
+        assert_eq!(p.account_forecast.accounts[0].before.closing, -1_000);
         assert_eq!(p.before.days, 3);
         assert_eq!((p.before.free, p.after_free), (-1_000, -6_000));
         assert_eq!((p.before.per_day, p.after_per_day), (0, 0));

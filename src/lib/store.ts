@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { BalanceOrigin } from "./balanceChange";
 import type { CategoryKind, CompareBy, ComparePeriods, QuickFilter, ReminderPaymentCreation, ReportFilter, ReportPeriodKind, SavedView, Subscription, Txn, TxnType } from "./api";
 import type { SectionId } from "./sections";
 import { rememberSection, startSection } from "./fine";
@@ -84,7 +85,9 @@ interface UiState {
   clearHomeEditorRequest: () => void;
   /** Переход в «Операции» с фильтром (из Главной, Счетов, Категорий). */
   txnFilter: TxnJump | null;
-  showTransactions: (f: TxnJump, reportOrigin?: ReportContext) => void;
+  showTransactions: (f: TxnJump, reportOrigin?: ReportContext, balanceOrigin?: BalanceOrigin) => void;
+  balanceOrigin: BalanceOrigin | null;
+  returnToBalance: () => void;
   reportOrigin: ReportContext | null;
   returnToReport: () => void;
   operationReview: boolean;
@@ -133,7 +136,13 @@ export const useUi = create<UiState>((set, get) => ({
   })),
   clearHomeEditorRequest: () => set({ homeEditorRequested: false }),
   txnFilter: null,
-  showTransactions: (txnFilter, reportOrigin) => set({ txnFilter, section: "transactions", operationReview: false, reportOrigin: reportOrigin ?? null }),
+  showTransactions: (txnFilter, reportOrigin, balanceOrigin) => set({
+    txnFilter, section: "transactions", operationReview: false,
+    reportOrigin: reportOrigin ?? null, balanceOrigin: balanceOrigin ?? null,
+  }),
+  balanceOrigin: null,
+  returnToBalance: () => set(s => s.balanceOrigin && s.section === "transactions"
+    ? { section: s.balanceOrigin.section } : {}),
   reportOrigin: null,
   returnToReport: () => set((s) => s.reportOrigin && s.section === "transactions" ? { section: "reports" } : {}),
   operationReview: false,
@@ -167,6 +176,10 @@ export const useUi = create<UiState>((set, get) => ({
 
 // Г12: «Экран при запуске — где закончили» помнит последний раздел, как бы в него ни пришли.
 useUi.subscribe((s, prev) => {
+  if (s.balanceOrigin && (s.visit !== prev.visit || s.operationReview ||
+      (s.section !== "transactions" && s.section !== s.balanceOrigin.section))) {
+    useUi.setState({ balanceOrigin: null });
+  }
   if (s.section === prev.section) return;
   rememberSection(s.section);
   if (s.section !== "home" && s.homeEditorRequested) s.clearHomeEditorRequest();

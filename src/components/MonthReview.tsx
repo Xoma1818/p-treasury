@@ -7,6 +7,7 @@ import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
+import { BalanceChangeLink, restoredBalance } from "./BalanceChange";
 
 /** 0.29: «Итоги месяца» — что получилось, прогноз против факта, что осталось
  *  проверить, и отметка «Месяц завершён». */
@@ -14,7 +15,7 @@ export function MonthReviewDialog({ month, onClose }: { month: string; onClose: 
   const q = useQuery({ queryKey: ["monthReview", month], queryFn: () => api.monthReview(month) });
   const currencies = useCurrencies().data ?? [];
   const { showTransactions, go } = useUi();
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(() => restoredBalance()?.reviewNote ?? null);
   const close = useAction(() => api.closeMonth(month, (note ?? r?.note ?? "").trim() || null));
   const reopen = useAction(() => api.reopenMonth(month));
   const r = q.data;
@@ -42,7 +43,7 @@ export function MonthReviewDialog({ month, onClose }: { month: string; onClose: 
                 <td className="num" data-testid="review-expense">{m(r.expense)}</td>
               </tr>
               <tr className="total">
-                <td>{r.saved >= 0 ? "Отложено" : "Потрачено больше, чем пришло"}</td>
+                <td>Доходы минус расходы</td>
                 <td className="num" data-testid="review-saved">
                   {m(r.saved, true)}
                   {r.savingsRate !== null && <span className="muted"> · {r.savingsRate} %</span>}
@@ -50,6 +51,8 @@ export function MonthReviewDialog({ month, onClose }: { month: string; onClose: 
               </tr>
             </tbody>
           </table>
+
+          <BalanceChangeLink from={r.start} to={r.end} reviewMonth={month} reviewNote={note} />
 
           <h3>Прогноз и факт</h3>
           {r.forecast ? (
@@ -164,13 +167,14 @@ function verdict(diff: number, planned: number): string {
 /** Карточка на Главной в первые дни нового месяца: «Подвести итоги октября». */
 export function MonthReviewBanner() {
   const q = useQuery({ queryKey: ["suggestedMonthReview"], queryFn: api.suggestedMonthReview });
-  const [open, setOpen] = useState(false);
-  const month = q.data;
+  const [returnMonth] = useState(() => restoredBalance()?.reviewMonth);
+  const [open, setOpen] = useState(!!returnMonth);
+  const month = (open && returnMonth) || q.data;
   if (!month) return null;
   return (
     <>
       <div className="card banner" data-testid="month-review-banner">
-        <span>Месяц закончился: посмотрите, сколько отложено и как сработал прогноз.</span>
+        <span>Месяц закончился. Посмотрите, как изменился остаток и сбылся ли прогноз.</span>
         <button className="btn primary" onClick={() => setOpen(true)}>
           Итоги {monthGenitive(month)}
         </button>

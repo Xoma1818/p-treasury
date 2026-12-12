@@ -556,6 +556,7 @@ pub fn clear(conn: &mut Connection) -> Result<()> {
         "transactions",
         "debts",
         "recurring_rules",
+        "habit_goal",
         "categories",
         "accounts",
         "account_groups",
@@ -648,8 +649,12 @@ mod tests {
             "второй раз нельзя"
         );
 
+        let category = cat(db.conn(), "Общепит", "expense").unwrap();
+        let day = "2026-10-20";
+        crate::habits::goal::start(db.conn_mut(), &category, day, 0, day).unwrap();
         clear(db.conn_mut()).unwrap();
         let c = db.conn();
+        assert!(crate::habits::goal::view(c, None, day).unwrap().is_none());
         assert!(!onboarding::is_done(c).unwrap() && !is_demo(c).unwrap());
         assert!(accounts::list(c, true).unwrap().is_empty());
         let left: i64 = c

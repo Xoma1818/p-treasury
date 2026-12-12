@@ -10,6 +10,8 @@ use serde::Serialize;
 use crate::error::invalid;
 use crate::{budgets, checks, currencies, reports, subscriptions, time, Result};
 
+pub mod goal;
+
 #[cfg(test)]
 mod tests;
 
@@ -176,6 +178,7 @@ struct Receipt {
 struct PeriodData {
     categories: BTreeMap<String, Category>,
     receipts: BTreeMap<String, Receipt>,
+    goal_accounts: BTreeSet<String>,
 }
 
 fn collect(
@@ -184,26 +187,32 @@ fn collect(
     to: &str,
     base: &str,
     missing: &mut BTreeSet<String>,
+    goal_category: Option<&str>,
 ) -> Result<PeriodData> {
     // У обычной покупки и первой доли part = 0, дата равна дате списания.
     // Исходная сумма из transactions нужна лишь для этого первого появления.
     let mut stmt = conn.prepare(
         "SELECT t.date, t.amount, a.currency_code, COALESCE(c.parent_id, c.id),
                 COALESCE(p.name, c.name), t.id, t.split_id, t.payee, t.part,
-                t.spread_months IS NOT NULL, t.debt_id IS NOT NULL, tx.refund, tx.amount
+                t.spread_months IS NOT NULL, t.debt_id IS NOT NULL, tx.refund, tx.amount, t.account_id
            FROM txn_by_month t JOIN transactions tx ON tx.id = t.id
            JOIN accounts a ON a.id = t.account_id
            JOIN categories c ON c.id = t.category_id
            LEFT JOIN categories p ON p.id = c.parent_id
-          WHERE t.status = 'cleared' AND t.type = 'expense' AND t.date BETWEEN ?1 AND ?2",
+          WHERE t.status = 'cleared' AND t.type = 'expense' AND t.date BETWEEN ?1 AND ?2
+            AND (?3 IS NULL OR COALESCE(c.parent_id, c.id) = ?3)",
     )?;
-    let mut rows = stmt.query(params![from, to])?;
+    let mut rows = stmt.query(params![from, to, goal_category])?;
     let mut data = PeriodData::default();
+    let mut rates = currencies::PeriodRates::new(base);
     while let Some(row) = rows.next()? {
+        if goal_category.is_some() {
+            data.goal_accounts.insert(row.get(13)?);
+        }
         let date: String = row.get(0)?;
         let amount: i64 = row.get(1)?;
         let currency: String = row.get(2)?;
-        let Some(value) = currencies::convert(conn, amount, &currency, base, &date)? else {
+        let Some(value) = rates.convert(conn, amount, &currency, &date)? else {
             missing.insert(currency);
             continue;
         };
@@ -226,7 +235,7 @@ fn collect(
         }
         let original: i64 = row.get(12)?;
         let paid = if spread {
-            let Some(v) = currencies::convert(conn, original, &currency, base, &date)? else {
+            let Some(v) = rates.convert(conn, original, &currency, &date)? else {
                 missing.insert(currency);
                 continue;
             };
@@ -445,8 +454,8 @@ pub fn report(
     }
     money(i128::from(limit))?;
     let mut missing = BTreeSet::new();
-    let mut previous = collect(conn, &prev_from, &prev_to, &base, &mut missing)?;
-    let mut current = collect(conn, from, to, &base, &mut missing)?;
+    let mut previous = collect(conn, &prev_from, &prev_to, &base, &mut missing, None)?;
+    let mut current = collect(conn, from, to, &base, &mut missing, None)?;
     let has_history = !previous.categories.is_empty();
     let small = sample(current.receipts.values().filter(|r| r.amount <= limit))?;
     let payday = payday(conn, from, to, &current)?;

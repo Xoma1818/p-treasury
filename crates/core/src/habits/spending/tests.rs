@@ -53,6 +53,265 @@ fn november(c: &Connection) -> HabitsReport {
 }
 
 #[test]
+fn goal_uses_two_full_windows_and_explains_the_average_check() {
+    let (mut db, card) = setup();
+    let c = db.conn();
+    let id = category(c, "Общепит");
+    for day in [4, 5, 6, 8, 11, 12, 21, 31] {
+        record(
+            c,
+            &card,
+            &format!("2026-10-{day:02}"),
+            "Обеды",
+            30_000,
+            "Кафе",
+        );
+    }
+    let start = "2026-11-01";
+    let prev = goal::view(c, Some(&id), start).unwrap().unwrap();
+    assert_eq!(
+        (prev.prev_from.as_str(), prev.prev_to.as_str()),
+        ("2026-10-04", "2026-10-31")
+    );
+    assert_eq!((prev.state, prev.previous.count), ("preview", 8));
+    assert!(goal::view(c, None, start).unwrap().is_none());
+    for target in [-1, 8, 9] {
+        assert!(goal::start(db.conn_mut(), &id, start, target, start).is_err());
+    }
+    assert!(goal::start(db.conn_mut(), &id, start, 6, "2026-11-02").is_err());
+    goal::start(db.conn_mut(), &id, start, 6, start).unwrap();
+    assert!(goal::start(db.conn_mut(), &id, start, 3, start).is_err());
+    let c = db.conn();
+    for day in [1, 3, 5, 14, 21, 28, 29] {
+        record(
+            c,
+            &card,
+            &format!("2026-11-{day:02}"),
+            "Обеды",
+            35_000,
+            "Кафе",
+        );
+    }
+    let active = goal::view(c, None, "2026-11-28").unwrap().unwrap();
+    assert_eq!(
+        (active.days, active.state, active.met),
+        (28, "active", None)
+    );
+    let changes = c.total_changes();
+    let g = goal::view(c, None, "2026-11-29").unwrap().unwrap();
+    assert_eq!(
+        (g.state, g.current.count, g.met),
+        ("finished", 6, Some(true))
+    );
+    assert_eq!(
+        (g.previous.purchases, g.current.purchases),
+        (240_000, 210_000)
+    );
+    assert_eq!(
+        (g.previous.average, g.current.average),
+        (Some(30_000), Some(35_000))
+    );
+    assert_eq!(
+        (g.expected, g.expected_saving),
+        (Some(180_000), Some(60_000))
+    );
+    assert_eq!(g.average_effect, Some(30_000));
+    assert_eq!(g.expense_change, Some(-30_000));
+    assert_eq!(c.total_changes(), changes);
+    assert_eq!(accounts::balance(c, &card, None).unwrap(), -485_000);
+}
+
+#[test]
+fn goal_does_not_claim_success_on_an_empty_or_partial_statement() {
+    let (mut db, card) = setup();
+    let c = db.conn();
+    let id = category(c, "Общепит");
+    let start = "2026-11-01";
+    let now = "2026-11-29";
+    record(c, &card, "2026-10-04", "Обеды", 9_000, "Кафе");
+    record(c, &card, "2026-10-31", "Обеды", 8_000, "Кафе");
+    goal::start(db.conn_mut(), &id, start, 0, start).unwrap();
+    let c = db.conn();
+    let other = accounts::create(c, &input("Карта 2", "debit", "RUB", 0)).unwrap();
+    record(c, &other, "2026-11-28", "Магазины", 8_000, "Кафе");
+    record(c, &card, "2026-11-30", "Магазины", 8_000, "Кафе");
+    let incomplete = goal::view(c, None, now).unwrap().unwrap();
+    assert_eq!(incomplete.current.count, 0);
+    assert_eq!(incomplete.coverage[0].last.as_deref(), Some("2026-10-31"));
+    assert_eq!(incomplete.met, None);
+    assert_eq!(incomplete.expense_change, None);
+    record(c, &card, "2026-11-28", "Магазины", 8_000, "Магазин");
+    assert_eq!(goal::view(c, None, now).unwrap().unwrap().met, Some(true));
+    let usd = accounts::create(c, &input("USD", "debit", "USD", 0)).unwrap();
+    record(c, &usd, "2026-11-27", "Магазины", 200, "Магазин");
+    assert_eq!(goal::view(c, None, now).unwrap().unwrap().met, Some(true));
+    record(c, &usd, "2026-11-27", "Обеды", 200, "Кафе");
+    let no_rate = goal::view(c, None, now).unwrap().unwrap();
+    assert_eq!(no_rate.missing_rates, ["USD"]);
+    assert_eq!(no_rate.met, None);
+    assert_eq!(no_rate.expected_saving, None);
+}
+
+#[test]
+fn goal_keeps_statement_coverage_separate_from_manual_activity() {
+    for linked in [false, true] {
+        let (mut db, card) = setup();
+        let c = db.conn();
+        let id = category(c, "Общепит");
+        c.execute(
+            "INSERT INTO import_batches(id,created_at,origin,file_name,bank)
+             VALUES ('source','2026-11-01','manual','sample',?1)",
+            [linked.then_some("Сбер")],
+        )
+        .unwrap();
+        let mark = |c: &Connection, txn: &str, date: &str| {
+            if linked {
+                c.execute(
+                    "INSERT INTO import_links(transaction_id,account_id,import_id,kind,bank_date,bank_amount,auto)
+                     SELECT id,account_id,'source',type,?2,amount,1 FROM transactions WHERE id=?1",
+                    [txn, date],
+                )
+            } else {
+                c.execute("UPDATE transactions SET import_id='source' WHERE id=?1", [txn])
+            }
+            .unwrap();
+        };
+        for day in ["2026-10-04", "2026-10-31"] {
+            let txn = record(c, &card, day, "Обеды", 9_000, "Кафе");
+            mark(c, &txn, day);
+        }
+        goal::start(db.conn_mut(), &id, "2026-11-01", 0, "2026-11-01").unwrap();
+        let c = db.conn();
+        let last = record(
+            c,
+            &card,
+            "2026-11-28",
+            "Заработная плата",
+            20_000,
+            "Выплата",
+        );
+        let outcome = || goal::view(c, None, "2026-11-29").unwrap().unwrap();
+        let pending = outcome();
+        assert!(pending.coverage[0].bank && pending.coverage[0].previous_covered);
+        assert_eq!(pending.coverage[0].last.as_deref(), Some("2026-10-31"));
+        assert_eq!(pending.met, None);
+        if linked {
+            mark(c, &last, "2026-11-27");
+            assert_eq!(outcome().coverage[0].last.as_deref(), Some("2026-11-27"));
+            assert_eq!(outcome().met, None);
+            let other = record(c, &card, "2026-11-28", "Магазины", 1_000, "Магазин");
+            mark(c, &other, "2026-11-28");
+        } else {
+            mark(c, &last, "2026-11-28");
+        }
+        assert_eq!(outcome().met, Some(true));
+    }
+}
+
+#[test]
+fn goal_counts_a_split_once_and_keeps_refunds_separate() {
+    let (mut db, card) = setup();
+    let c = db.conn();
+    let id = category(c, "Питание");
+    record(c, &card, "2026-10-04", "Магазины", 100_000, "Магазин");
+    record(c, &card, "2026-10-31", "Рынки", 80_000, "Магазин");
+    let start = "2026-11-01";
+    goal::start(db.conn_mut(), &id, start, 1, start).unwrap();
+    let c = db.conn();
+    receipts::create_in(
+        c,
+        &ReceiptInput {
+            date: "2026-11-02".into(),
+            account_id: card.clone(),
+            payee: Some("Магазин".into()),
+            note: None,
+            total: 40_000,
+            parts: ["Магазины", "Рынки"]
+                .map(|cat| PartInput {
+                    category_id: category(c, cat),
+                    amount: 20_000,
+                    note: None,
+                })
+                .to_vec(),
+            event_id: None,
+            tags: vec![],
+        },
+    )
+    .unwrap();
+    let ignored = record(c, &card, "2026-11-03", "Магазины", 999, "Исключено");
+    transactions::set_spending_excluded(c, &ignored, true).unwrap();
+    let spread = record(c, &card, "2026-11-10", "Магазины", 30_000, "Запас");
+    transactions::set_spread(c, &spread, Some(3)).unwrap();
+    let purchase = record(c, &card, "2026-11-25", "Магазины", 5_000, "Магазин");
+    refunds::create(
+        c,
+        &RefundInput {
+            of: purchase,
+            date: "2026-11-28".into(),
+            amount: 2_500,
+            account_id: None,
+            in_purchase_month: true,
+            note: None,
+        },
+    )
+    .unwrap();
+    let outcome = goal::view(c, None, "2026-11-29").unwrap().unwrap();
+    assert_eq!(outcome.met, Some(false));
+    let s = outcome.current;
+    assert_eq!((s.count, s.purchases, s.average), (3, 75_000, Some(25_000)));
+    assert_eq!(
+        (s.refunds, s.allocation_adjustment, s.total),
+        (2_500, -20_000, 52_500)
+    );
+}
+
+#[test]
+fn stop_cancel_and_undo_goal_do_not_change_payments() {
+    let (mut db, card) = setup();
+    let c = db.conn();
+    let category = category(c, "Общепит");
+    record(c, &card, "2026-10-31", "Обеды", 8_000, "Кафе");
+    let day = "2026-11-01";
+    let mut journal = crate::undo::Journal::default();
+    journal
+        .record(db.conn_mut(), "Цель", |c| {
+            goal::start(c, &category, day, 0, day)
+        })
+        .unwrap();
+    let active = goal::view(db.conn(), None, day).unwrap().unwrap();
+    let id = active.id.unwrap();
+    assert!(goal::finish(db.conn_mut(), "устарело", true, day).is_err());
+    journal
+        .record(db.conn_mut(), "Завершить", |c| {
+            goal::finish(c, &id, false, "2026-11-07")
+        })
+        .unwrap();
+    let c = db.conn();
+    let stopped = goal::view(c, None, "2026-12-01").unwrap().unwrap();
+    assert_eq!(
+        (stopped.state, stopped.days, stopped.met),
+        ("stopped", 7, None)
+    );
+    journal.undo(c).unwrap();
+    assert_eq!(goal::view(c, None, day).unwrap().unwrap().state, "active");
+    journal.undo(c).unwrap();
+    assert!(goal::view(c, None, day).unwrap().is_none());
+    journal.redo(c).unwrap();
+    journal
+        .record(db.conn_mut(), "Убрать", |c| {
+            goal::finish(c, &id, true, day)
+        })
+        .unwrap();
+    let c = db.conn();
+    assert!(goal::view(c, None, day).unwrap().is_none());
+    journal.undo(c).unwrap();
+    assert_eq!(goal::view(c, None, day).unwrap().unwrap().id, Some(id));
+    categories::set_archived(c, &category, true).unwrap();
+    assert!(!goal::view(c, None, day).unwrap().unwrap().available);
+    assert_eq!(accounts::balance(c, &card, None).unwrap(), -8_000);
+}
+
+#[test]
 fn growth_threshold_is_applied_before_rounding_the_two_averages() {
     let (db, card) = setup();
     let c = db.conn();

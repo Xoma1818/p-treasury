@@ -1150,6 +1150,7 @@ fn add_rows(
     mut contributions: Option<&mut Contributions>,
 ) -> Result<i64> {
     let mut count = 0;
+    let mut rates = crate::currencies::PeriodRates::new(&out.base_currency);
     for row in rows {
         let (kind, date, amount, cur, id) = row?;
         count += 1;
@@ -1160,7 +1161,7 @@ fn add_rows(
             .as_deref_mut()
             .zip(id)
             .map(|(m, id)| m.entry(id).or_default());
-        let converted = crate::currencies::convert(conn, amount, &cur, &out.base_currency, &date)?;
+        let converted = rates.convert(conn, amount, &cur, &date)?;
         out.record_day(&date, kind == "expense", converted)?;
         match converted {
             Some(v) => {
@@ -1325,14 +1326,30 @@ pub(crate) fn sum_with_contributions(
     mut contributions: Option<&mut Contributions>,
     daily: bool,
 ) -> Result<Sums> {
-    let trace = contributions.is_some();
     let mut out = filtered_sums(conn, f, contributions.as_deref_mut(), daily)?;
     if !include_own_transfers || (!f.types.is_empty() && !f.types.iter().any(|t| t == "transfer")) {
         return Ok(out);
     }
+    let selected = f
+        .account_id
+        .as_ref()
+        .map(|id| serde_json::json!([id]).to_string());
+    add_transfer_sums(conn, f, selected, &mut out, contributions)?;
+    Ok(out)
+}
+
+/// Оборот учитывает только стороны перевода, попавшие в выборку.
+pub(crate) fn add_transfer_sums(
+    conn: &Connection,
+    f: &Filter,
+    selected: Option<String>,
+    out: &mut Sums,
+    contributions: Option<&mut Contributions>,
+) -> Result<()> {
+    let trace = contributions.is_some();
     let (where_sql, mut args) = where_clause(conn, f)?;
     let scope = args.len() + 1;
-    args.push(f.account_id.clone().map_or(Value::Null, Value::Text));
+    args.push(selected.map_or(Value::Null, Value::Text));
     let mut stmt = conn.prepare(&format!(
         "WITH moves AS (
              SELECT t.id, t.type, t.date, t.account_id, t.to_account_id, t.amount, t.to_amount,
@@ -1346,21 +1363,21 @@ pub(crate) fn sum_with_contributions(
                AND t.debt_id IS NULL AND a.type <> 'debt' AND {where_sql}
          )
          SELECT CASE WHEN type='income' THEN 'income' ELSE 'expense' END, date, amount, src_currency, id FROM moves
-         WHERE (?{scope} IS NULL OR account_id = ?{scope})
+         WHERE (?{scope} IS NULL OR account_id IN (SELECT value FROM json_each(?{scope})))
            AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.account_id AND o.included=0)
          UNION ALL
          SELECT 'income', date, to_amount, dest_currency, id FROM moves
-         WHERE type='transfer' AND (?{scope} IS NULL OR to_account_id = ?{scope})
+         WHERE type='transfer' AND (?{scope} IS NULL OR to_account_id IN (SELECT value FROM json_each(?{scope})))
            AND NOT EXISTS (SELECT 1 FROM operation_inclusion o WHERE o.transaction_id=moves.id AND o.account_id=moves.to_account_id AND o.included=0)"
     ))?;
     // Один перевод даёт до двух сумм, но уже входит в count как одна запись.
     add_rows(
         conn,
-        &mut out,
+        out,
         stmt.query_map(params_from_iter(args.iter()), |r| sum_row(r, trace))?,
         contributions,
     )?;
-    Ok(out)
+    Ok(())
 }
 
 /// Функция `kz_lower` для поиска без учёта регистра по-русски.

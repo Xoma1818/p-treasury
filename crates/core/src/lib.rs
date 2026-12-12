@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod assets;
 pub mod auto_import;
 pub mod backups;
+pub mod balance_change;
 pub mod bank_analytics;
 pub mod bank_import;
 pub mod bank_inclusion;

@@ -2509,6 +2509,15 @@ export const api = {
   refundInfo: (of: string, except?: string | null) => invoke<RefundInfo>("refund_info", { of, except: except ?? null }),
   createRefund: (input: RefundInput) => invoke<string>("create_refund", { input }),
   updateRefund: (id: string, input: RefundInput) => invoke<void>("update_refund", { id, input }),
+  balanceChange: (from: string, to: string, accountIds: string[] | null, view?: import("./balanceChange").BalanceView) =>
+    invoke<import("./balanceChange").BalanceChange>("balance_change", { from, to, accountIds, view }),
+  accountForecast: (trial: import("./accountForecast").TransferTrial | null = null) =>
+    invoke<import("./accountForecast").AccountForecast>("account_forecast", { trial }),
+  habitGoal: (categoryId?: string) =>
+    invoke<import("./habitGoal").HabitGoal | null>("habit_goal", { categoryId: categoryId ?? null }),
+  startHabitGoal: (categoryId: string, start: string, target: number) =>
+    invoke<void>("start_habit_goal", { categoryId, start, target }),
+  finishHabitGoal: (id: string, cancel: boolean) => invoke<void>("finish_habit_goal", { id, cancel }),
   monthReview: (month: string) => invoke<MonthReview>("month_review", { month }),
   suggestedMonthReview: () => invoke<string | null>("suggested_month_review"),
   closeMonth: (month: string, note: string | null) => invoke<void>("close_month", { month, note }),

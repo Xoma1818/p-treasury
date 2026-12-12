@@ -1,0 +1,23 @@
+.habit-goal-start, .habit-goal-actions, .habit-goal-history, .habit-goal-form label { margin-block-start: 14px; }
+.habit-goal-actions, .habit-goal-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.habit-goal-actions { gap: 16px; }
+.habit-goal-name { font-weight: 600; }
+.habit-goal-history summary { cursor: pointer; color: var(--accent); }
+.habit-goal-history p { font-size: 13px; }
+.habit-goal-form { margin-block: 10px 20px; }
+.habit-goal-progress {
+  display: grid;
+  gap: 7px;
+  margin-block-start: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.habit-goal-progress progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
+}

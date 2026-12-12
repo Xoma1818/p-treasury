@@ -46,7 +46,7 @@ function journalPeriod(from?: string, to?: string) {
 export function Transactions() {
   const accounts = useAccounts(true).data ?? [];
   const categories = useCategories(true).data ?? [];
-  const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport } = useUi();
+  const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport, balanceOrigin, returnToBalance } = useUi();
   const reviewOpen = useUi((s) => s.operationReview);
   const [from, to] = monthBounds(today());
   const [f, setF] = useState<JournalFilter>(() => readJournalFilter(txnFilter ?? { dateFrom: from, dateTo: to }));
@@ -337,6 +337,9 @@ export function Transactions() {
   return (
     <section className="screen wide txn-screen">
       {reportOrigin && <button type="button" className="link" autoFocus data-testid="back-to-report" onClick={returnToReport}>Вернуться к отчёту</button>}
+      {balanceOrigin && <button type="button" className="link" autoFocus data-testid="back-to-balance" onClick={returnToBalance}>
+        Вернуться к изменению остатка
+      </button>}
       <div className="screen-head txn-screen-head">
         <ScreenTitle id="transactions" />
         <div className="txn-actions">
