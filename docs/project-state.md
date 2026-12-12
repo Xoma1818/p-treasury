@@ -8,7 +8,7 @@
 
 Для 0.53.0 открыт [черновик PR №168](https://github.com/Xoma1818/p-treasury/pull/168) из ветки `codex/statement-reconciliation`. [Проверки GitHub](https://github.com/Xoma1818/p-treasury/pull/168/checks) прошли на `4396a6e4`. Слияние отложено по решению OTTO. Для отчёта об обновлении на 0.52.0 остаётся отдельный [PR №167](https://github.com/Xoma1818/p-treasury/pull/167).
 
-Четыре следующих блока собраны в локальной ветке `codex/kazna-roadmap` от `4396a6e4`. Рабочая версия 0.54.0, код `fa3cedd74a5c`, схема 43. Координатор — Codex. [Общий отчёт со снимками](testing/roadmap-0.54.0.md). Следующий шаг — по поручению OTTO отправить ветку, открыть отдельный черновик PR и дождаться проверок GitHub. Пока №168 открыт, сравнивать с его веткой, чтобы отделить изменения 0.54.0. Обе версии ещё не выпущены.
+Версия 0.54.0 в ветке `codex/kazna-roadmap` основана на `4396a6e4` из №168. Код `fa3cedd74a5c`, схема 43. Координатор — Codex. [Общий отчёт со снимками](testing/roadmap-0.54.0.md) и [проверки GitHub по ветке](https://github.com/Xoma1818/p-treasury/actions?query=branch%3Acodex%2Fkazna-roadmap). Пока №168 открыт, [сравнение изменений 0.54.0](https://github.com/Xoma1818/p-treasury/compare/codex/statement-reconciliation...codex/kazna-roadmap) ведём относительно его ветки. После слияния №168 нужно проверить базовую ветку и состав изменений 0.54.0 перед повторной проверкой относительно main. Слияние обеих версий отложено по решению OTTO.
 
 ## Три последних задания
 
