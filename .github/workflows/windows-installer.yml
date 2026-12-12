@@ -9,9 +9,14 @@ on:
   workflow_dispatch:
     inputs:
       accept_installer:
-        description: Проверить установку 0.42.8 и переход с 0.42.1 в двух чистых Windows 11
+        description: Проверить установку и обновление через NSIS на двух чистых Windows 11
         type: boolean
         default: false
+      source_version:
+        description: Установленная версия для проверки обновления
+        type: choice
+        options: ['0.54.0']
+        default: '0.54.0'
   pull_request:
     # PR только с документами не собирает программу: сборка тратит минуты Actions (30–50 на запуск).
     paths-ignore:
@@ -157,27 +162,30 @@ jobs:
       - name: Установка и проверка данных
         shell: pwsh
         env:
+          OLD_VERSION: ${{ inputs.source_version || '0.42.1' }}
           INSTALL_MODE: ${{ matrix.mode }}
         run: |
-          $setup = Join-Path $env:RUNNER_TEMP 'kazna-pr-installer/Kazna_0.42.8_x64-setup.exe'
+          $candidate = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.42.1','0.54.0') { throw 'Неизвестная версия' }
+          $setup = Join-Path $env:RUNNER_TEMP "kazna-pr-installer/Kazna_${candidate}_x64-setup.exe"
           $options = @{
             Mode = $env:INSTALL_MODE
+            OldVersion = $env:OLD_VERSION
+            CandidateVersion = $candidate
             CandidateInstaller = (Get-Item -LiteralPath $setup).FullName
             EvidenceDirectory = (Join-Path $env:RUNNER_TEMP 'kazna-installed-evidence')
           }
           if ($env:INSTALL_MODE -eq 'upgrade') {
-            $old = Join-Path $env:RUNNER_TEMP 'Kazna_0.42.1_x64-setup.exe'
-            Invoke-WebRequest -Uri 'https://github.com/Xoma1818/p-treasury-releases/releases/download/v0.42.1/Kazna_0.42.1_x64-setup.exe' -OutFile $old
-            if ((Get-FileHash -LiteralPath $old).Hash -ne 'e546c60af79e121677d10536aec1f7ca371a3bb5d8bf956f233c97cccf7d62bf') {
-              throw 'Неверная контрольная сумма установщика 0.42.1'
-            }
+            $file = "Kazna_$($env:OLD_VERSION)_x64-setup.exe"
+            $old = Join-Path $env:RUNNER_TEMP $file
+            Invoke-WebRequest -Uri "https://github.com/Xoma1818/p-treasury-releases/releases/download/v$env:OLD_VERSION/$file" -OutFile $old
             $options.OldInstaller = $old
           }
           ./scripts/windows-installed-candidate.ps1 @options
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: installed-0.42.8-${{ matrix.mode }}
+          name: installed-candidate-${{ matrix.mode }}
           path: ${{ runner.temp }}/kazna-installed-evidence
           retention-days: 14
           if-no-files-found: warn

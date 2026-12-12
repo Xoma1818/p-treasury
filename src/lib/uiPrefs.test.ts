@@ -2,6 +2,35 @@ import { expect, it, vi } from "vitest";
 import { api } from "./api";
 import { afterUiPrefsSaved, currentBudgetGeneration, withBudgetWrite } from "./uiPrefs";
 
+it("завершает сохранение цели до смены бюджета с тем же ID категории", async () => {
+  const first = currentBudgetGeneration()!;
+  const writes: [string, string, number][] = [];
+  let budget = "A";
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => { resume = resolve; });
+  const save = vi.spyOn(api, "startHabitGoal").mockImplementation(async (id, _day, target) => {
+    await paused;
+    writes.push([budget, id, target]);
+  });
+  const submit = (generation: number, target: number) =>
+    withBudgetWrite(generation, () => api.startHabitGoal("food", "2026-12-12", target));
+  try {
+    const request = submit(first, 2);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const switching = afterUiPrefsSaved(async () => { budget = "B"; });
+    expect(currentBudgetGeneration()).toBeNull();
+    await expect(submit(first, 1)).rejects.toThrow("Открыт другой бюджет");
+    resume();
+    await Promise.all([request, switching]);
+    await expect(submit(first, 1)).rejects.toThrow("Открыт другой бюджет");
+    await submit(currentBudgetGeneration()!, 1);
+    expect(writes).toEqual([["A", "food", 2], ["B", "food", 1]]);
+  } finally {
+    resume();
+    save.mockRestore();
+  }
+});
+
 it("дожидается записи раскладки перед сменой бюджета и отсекает прежний черновик", async () => {
   const generation = currentBudgetGeneration()!;
   let finish!: () => void;

@@ -72,3 +72,19 @@ it("отличает новую примерку от изменения исх�
   expect(sameForecast(plan, unknown)).toBe(false);
   expect(sameForecast(plan, { ...plan, accounts: [b, { ...a, reserved: 10 }] })).toBe(false);
 });
+
+// Воспроизведение Р06. После исправления снять условие запуска.
+it.runIf(import.meta.env.VITE_AUDIT_055 === "1")("заголовок предупреждает о риске обеих карт по порядку дат", () => {
+  const risk = (start: number, date: string, amount: number): Projection => ({
+    start, minimum: -25_000, minimumDate: date, closing: -25_000, available: 0,
+    needed: 25_000, reserveRisk: null,
+    shortfall: { date, gap: 25_000, payments: [{ title: "Занятия", amount }] },
+  });
+  const trial = {
+    from: risk(675_000, "2026-11-04", 700_000),
+    to: risk(325_000, "2026-11-02", 350_000),
+  };
+  const html = render(createElement(TrialResult, { plan, from: b, to: a, trial }), false);
+  const heading = html.match(/<strong[^>]*>(.*?)<\/strong>/)?.[1];
+  expect(heading).toMatch(/Первая карта.*Вторая карта/);
+});
