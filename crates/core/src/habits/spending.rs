@@ -204,6 +204,7 @@ fn collect(
     )?;
     let mut rows = stmt.query(params![from, to, goal_category])?;
     let mut data = PeriodData::default();
+    let mut rates = currencies::PeriodRates::new(base);
     while let Some(row) = rows.next()? {
         if goal_category.is_some() {
             data.goal_accounts.insert(row.get(13)?);
@@ -211,7 +212,7 @@ fn collect(
         let date: String = row.get(0)?;
         let amount: i64 = row.get(1)?;
         let currency: String = row.get(2)?;
-        let Some(value) = currencies::convert(conn, amount, &currency, base, &date)? else {
+        let Some(value) = rates.convert(conn, amount, &currency, &date)? else {
             missing.insert(currency);
             continue;
         };
@@ -234,7 +235,7 @@ fn collect(
         }
         let original: i64 = row.get(12)?;
         let paid = if spread {
-            let Some(v) = currencies::convert(conn, original, &currency, base, &date)? else {
+            let Some(v) = rates.convert(conn, original, &currency, &date)? else {
                 missing.insert(currency);
                 continue;
             };
