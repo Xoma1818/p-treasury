@@ -22,6 +22,7 @@ import { BudgetBar } from "../components/BudgetBar";
 import { LookMark, useCategoryMap } from "../components/CategoryMark";
 import { lookOf } from "../lib/categoryLook";
 import { MonthReviewDialog } from "../components/MonthReview";
+import { restoredBalance } from "../components/BalanceChange";
 import { BudgetCoverDialog } from "../components/BudgetCoverDialog";
 import "./budgetOverview.css";
 
@@ -29,11 +30,11 @@ import "./budgetOverview.css";
 export function Budget() {
   const modules = useModules();
   const current = useMonthOf(today()).data?.month;
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(() => restoredBalance()?.reviewMonth ?? null);
   const month = picked ?? current;
   const budget = useBudget(month);
   const b = budget.data;
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState(() => !!restoredBalance()?.reviewMonth);
   const [mode, setMode] = useState<"month" | "year">("month");
 
   return (
@@ -80,7 +81,7 @@ export function Budget() {
           </div>
         )}
         {mode === "month" && month && (
-          <button className="btn" data-testid="month-review-open" onClick={() => setReview(true)} title="Сколько отложено, прогноз и факт, «Месяц завершён»">
+          <button className="btn" data-testid="month-review-open" onClick={() => setReview(true)} title="Доходы и расходы, изменение остатка, прогноз и факт, «Месяц завершён»">
             Итоги месяца
           </button>
         )}

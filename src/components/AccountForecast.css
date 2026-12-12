@@ -1,0 +1,103 @@
+.purchase-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.purchase-actions .account-warning {
+  flex: 1 1 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-forecast,
+.forecast-trial,
+.forecast-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.account-forecast :is(p, dl, h3, ul, dd, .actions) {
+  margin: 0;
+}
+
+.forecast-accounts,
+.forecast-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 10px;
+}
+
+.forecast-account,
+.forecast-unassigned {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--fill);
+  min-width: 0;
+}
+
+.forecast-account h3,
+.forecast-unassigned h3 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+}
+
+.forecast-stats > div,
+.forecast-risk li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 3px 8px;
+  padding-block: 3px;
+}
+
+.forecast-stats dt {
+  font-size: .86rem;
+  color: var(--muted);
+}
+
+.forecast-stats dd {
+  font-weight: 600;
+}
+
+.account-forecast .money {
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.forecast-risk {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding-top: 8px;
+  font-size: .9rem;
+}
+
+.forecast-trial {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.forecast-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.forecast-fields :is(.field, .amount-field, input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.forecast-trial .actions {
+  flex-wrap: wrap;
+}
+
+.forecast-trial [role="status"]:empty {
+  display: none;
+}

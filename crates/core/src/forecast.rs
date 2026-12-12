@@ -349,16 +349,23 @@ pub(crate) struct ScheduledItem {
     pub category_id: Option<String>,
     pub ordinary_income: bool,
     kind: &'static str,
-    currency: String,
-    amount: i64,
+    pub account_id: Option<String>,
+    pub currency: String,
+    pub amount: i64,
     /// Второй счёт внутреннего перевода. Доступные деньги меняет только
     /// разница между зачислением и списанием в основной валюте.
-    credit: Option<(String, i64)>,
+    pub credit: Option<ScheduledCredit>,
+}
+
+pub(crate) struct ScheduledCredit {
+    pub account_id: String,
+    pub currency: String,
+    pub amount: i64,
 }
 
 impl ScheduledItem {
     pub(crate) fn convert(
-        self,
+        &self,
         conn: &Connection,
         base: &str,
         today: &str,
@@ -366,12 +373,14 @@ impl ScheduledItem {
     ) -> Result<Option<Item>> {
         let Some(mut amount) = currencies::convert(conn, self.amount, &self.currency, base, today)?
         else {
-            add_missing(missing, self.currency);
+            add_missing(missing, self.currency.clone());
             return Ok(None);
         };
-        if let Some((currency, value)) = self.credit {
-            let Some(incoming) = currencies::convert(conn, value, &currency, base, today)? else {
-                add_missing(missing, currency);
+        if let Some(credit) = &self.credit {
+            let Some(incoming) =
+                currencies::convert(conn, credit.amount, &credit.currency, base, today)?
+            else {
+                add_missing(missing, credit.currency.clone());
                 return Ok(None);
             };
             // Списание отрицательно, зачисление положительно.
@@ -381,8 +390,8 @@ impl ScheduledItem {
             }
         }
         Ok(Some(Item {
-            date: self.date,
-            title: self.title,
+            date: self.date.clone(),
+            title: self.title.clone(),
             kind: self.kind.into(),
             amount,
         }))
@@ -470,6 +479,7 @@ pub(crate) fn scheduled_items(
         items.push(ScheduledItem {
             date,
             title: o.title,
+            account_id: o.account_id,
             kind: "reminder",
             currency: o.amount_currency,
             amount: if income { a } else { -a },
@@ -500,6 +510,7 @@ pub(crate) fn scheduled_items(
             date: due,
             title,
             kind: "debt",
+            account_id: None,
             currency: cur,
             amount: sign * payment,
             category_id: None,
@@ -526,6 +537,7 @@ pub(crate) fn scheduled_items(
            (t.status = 'planned' AND t.type IN ('income', 'expense')
              AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1)
            OR (?3 AND t.status = 'cleared' AND t.date > ?1)
+           OR (?3 AND t.status = 'planned' AND t.type = 'transfer')
          )",
     )?;
     let include_cleared = matches!(scope, ScheduleScope::Purchase(_));
@@ -535,26 +547,36 @@ pub(crate) fn scheduled_items(
         let source = scope.includes(&account);
         let destination = row
             .get::<_, Option<String>>(9)?
-            .is_some_and(|id| scope.includes(&id));
-        if !source && !destination {
+            .filter(|id| scope.includes(id));
+        if !source && destination.is_none() {
             continue;
         }
         let kind: String = row.get(0)?;
         let value: i64 = row.get(2)?;
-        let (currency, amount, credit) = match (source, destination) {
-            (true, true) => (row.get(3)?, -value, Some((row.get(11)?, row.get(10)?))),
-            (false, true) => (row.get(11)?, row.get(10)?, None),
+        let (account_id, currency, amount, credit) = match (source, destination) {
+            (true, Some(id)) => (
+                account,
+                row.get(3)?,
+                -value,
+                Some(ScheduledCredit {
+                    account_id: id,
+                    currency: row.get(11)?,
+                    amount: row.get(10)?,
+                }),
+            ),
+            (false, Some(id)) => (id, row.get(11)?, row.get(10)?, None),
             _ => {
                 let signed = match kind.as_str() {
                     "income" | "adjustment" => value,
                     _ => -value,
                 };
-                (row.get(3)?, signed, None)
+                (account, row.get(3)?, signed, None)
             }
         };
         items.push(ScheduledItem {
             date: row.get(1)?,
             title: row.get(4)?,
+            account_id: Some(account_id),
             kind: if row.get(8)? { "cleared" } else { "planned" },
             currency,
             amount,

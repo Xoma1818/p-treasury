@@ -2799,6 +2799,59 @@ pub fn report_habits(
 }
 
 #[tauri::command(async)]
+pub fn balance_change(
+    state: State<AppState>,
+    from: String,
+    to: String,
+    account_ids: Option<Vec<String>>,
+) -> CmdResult<budget_core::balance_change::Explanation> {
+    with_db(&state, |db| {
+        budget_core::balance_change::explain(db.conn(), &from, &to, account_ids.as_deref())
+    })
+}
+
+#[tauri::command(async)]
+pub fn account_forecast(
+    state: State<AppState>,
+    trial: Option<budget_core::free_money::TransferTrial>,
+) -> CmdResult<budget_core::free_money::AccountForecast> {
+    with_db(&state, |db| {
+        budget_core::free_money::account_forecast(db.conn(), &time::today_local(), trial.as_ref())
+    })
+}
+
+#[tauri::command(async)]
+pub fn habit_goal(
+    state: State<AppState>,
+    category_id: Option<String>,
+) -> CmdResult<Option<habits::goal::HabitGoal>> {
+    with_db(&state, |db| {
+        habits::goal::view(db.conn(), category_id.as_deref(), &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
+pub fn start_habit_goal(
+    state: State<AppState>,
+    category_id: String,
+    start: String,
+    target: i64,
+) -> CmdResult<()> {
+    with_undo(&state, "Цель на четыре недели", |c| {
+        habits::goal::start(c, &category_id, &start, target, &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
+pub fn finish_habit_goal(state: State<AppState>, id: String, cancel: bool) -> CmdResult<()> {
+    with_undo(
+        &state,
+        "Завершение цели по привычке",
+        |c| habits::goal::finish(c, &id, cancel, &time::today_local()),
+    )
+}
+
+#[tauri::command(async)]
 pub fn preview_purchase(
     state: State<AppState>,
     amount: Option<i64>,

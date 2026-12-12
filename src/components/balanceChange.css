@@ -1,0 +1,82 @@
+.balance-change-link {
+  display: block;
+  width: fit-content;
+  grid-column: 1 / -1;
+  margin-top: 6px;
+  justify-self: start;
+}
+.balance-change {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+}
+.balance-change h3, .balance-change p { margin: 0; }
+.balance-change h3 { margin-top: 4px; font-size: 1rem; }
+.change-dates, .change-scope, .change-drill {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.change-dates { align-items: flex-end; }
+.change-dates label { display: grid; gap: 4px; font-size: .85rem; color: var(--muted); }
+.change-dates .link { margin-block: 8px; }
+.change-scope .chip-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.change-totals, .change-accounts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.change-totals > section, .change-accounts > section {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  padding: 14px;
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.change-totals > section:last-child { background: var(--accent-soft); }
+.change-totals strong { font: 650 1.4rem/1.35 var(--font-display); margin-bottom: 4px; }
+.change-totals .money, .change-item .money, .change-accounts .money { white-space: normal; }
+.change-accounts > section { font-size: .92rem; }
+.change-accounts b { margin-bottom: 4px; }
+.change-totals section > div, .change-accounts section > div, .change-item > button, .change-details > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.change-item {
+  border-block-end: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.change-item > button {
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  background: none;
+  padding: 6px 0 12px;
+  border: 0;
+}
+.change-item > button:hover { color: var(--accent); }
+.change-item > button > span:first-child::before {
+  content: "▸";
+  display: inline-block;
+  color: var(--accent);
+  margin-right: 7px;
+}
+.change-item > button[aria-expanded=true] > span:first-child::before { transform: rotate(90deg); }
+.change-details { display: grid; gap: 6px; padding: 0 0 12px 18px; }
+.change-details > p { color: var(--muted); }
+.change-drill { display: inline-flex; gap: 4px; justify-self: start; }
+@container (max-width: 570px) {
+  .change-totals, .change-accounts { grid-template-columns: 1fr; }
+}

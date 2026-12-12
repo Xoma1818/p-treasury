@@ -2,12 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Calculator } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type Currency } from "../lib/api";
+import { firstRisk, incompleteForecast } from "../lib/accountForecast";
 import { formatDate } from "../lib/dates";
 import { useFine } from "../lib/fine";
 import { formatMoney, parseAmount } from "../lib/money";
 import { freeBalanceQuery, freePeriod, samePurchasePlan, type PurchasePreview } from "../lib/purchase";
 import { useCurrencies, useSettings } from "../lib/queries";
 import { AmountInput, Field } from "./Fields";
+import { AccountForecastControl } from "./AccountForecast";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney } from "./Money";
@@ -42,9 +44,12 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
         : settings && settings.hide_amounts !== "1" && beforeShortfallDate && (
           <p className="hint warn">{formatDate(beforeShortfallDate)} не хватит <BaseMoney amount={beforeShortfall} currencyCode={free.baseCurrency} wholeUnits={false} />.</p>
         )}
-      <button type="button" className="btn small purchase-open" data-testid="home-purchase" onClick={onPurchase} aria-haspopup="dialog">
-        <Calculator size={16} aria-hidden="true" /> Хватит на покупку?
-      </button>
+      <div className="purchase-actions">
+        <button type="button" className="btn small purchase-open" data-testid="home-purchase" onClick={onPurchase} aria-haspopup="dialog">
+          <Calculator size={16} aria-hidden="true" /> Хватит на покупку?
+        </button>
+        {plan.data.accountForecast && <AccountForecastControl plan={plan.data.accountForecast} refreshing={plan.isFetching} />}
+      </div>
     </div>
   );
 }
@@ -138,13 +143,20 @@ export function PurchaseResult({ preview, currency }: { preview: PurchasePreview
     return <p className="hint warn" data-testid="purchase-missing">Недостаточно данных. Добавьте курс для {before.missingRates.join(", ")} и повторите проверку.</p>;
   }
   const gap = (date: string | null, value: number) => date ? <>{money(value)} <small>{formatDate(date)}</small></> : "Нет";
+  const accounts = preview.accountForecast;
+  const uncertain = accounts && incompleteForecast(accounts);
+  const risk = accounts && firstRisk(accounts.accounts);
   return (
     <div className="purchase-result" data-testid="purchase-result">
       <strong className={shortfallDate ? "warn" : "plus"} data-testid="purchase-verdict">
         {shortfallDate
           ? `${formatDate(shortfallDate)} не хватит ${money(shortfall)}`
-          : "На покупку и запланированные платежи хватит"}
+          : uncertain || risk
+            ? "Общей суммы достаточно. Проверьте счета перед покупкой."
+            : "На покупку и запланированные платежи хватит"}
       </strong>
+      {uncertain && <p className="hint warn">Прогноз по отдельным счетам неполный.</p>}
+      {risk && <p className="hint warn">Даже без покупки есть риск по счёту «{risk.account.name}». Откройте «По счетам» на Главной.</p>}
       <p className="hint">Расчёт {freePeriod(preview)} с учётом резервов и ожидаемых поступлений.</p>
       <table>
         <thead><tr><th scope="col">Показатель</th><th scope="col">До покупки</th><th scope="col">После покупки</th></tr></thead>

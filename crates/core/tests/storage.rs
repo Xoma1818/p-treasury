@@ -57,6 +57,62 @@ fn reopening_is_idempotent() {
 }
 
 #[test]
+fn habit_goal_upgrade_preserves_043_data_and_can_restore_old_copy() {
+    use budget_core::{accounts, habits::goal, settings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("budget.db");
+    let options = opts(dir.path());
+    let (card, old_settings) = {
+        let old = Storage::open_with(&path, &options, &MIGRATIONS[..43]).unwrap();
+        let card = insert_account(&old);
+        old.conn()
+            .execute_batch(
+                "INSERT INTO categories(id,name,kind,created_at,updated_at)
+             VALUES ('snacks','Перекусы','expense','','')",
+            )
+            .unwrap();
+        old.conn().execute(
+            "INSERT INTO transactions(id,type,date,account_id,amount,category_id,created_at,updated_at)
+             VALUES ('snack','expense','2026-10-20',?1,4567,'snacks','','')",
+            [&card],
+        ).unwrap();
+        old.conn().execute(
+            "INSERT INTO transfer_rules(id, revision, account_id, currency_code, income, category, payee, own)
+             VALUES ('rule','r',?1,'RUB',1,'Переводы','Моя карта',1)",
+            [&card],
+        ).unwrap();
+        (card, settings::all(old.conn()).unwrap())
+    };
+    let today = "2026-11-01";
+    let verify = |storage: &Storage| {
+        let c = storage.conn();
+        assert_eq!(accounts::balance(c, &card, None).unwrap(), 1_230_000);
+        assert_eq!(settings::all(c).unwrap(), old_settings);
+        assert_eq!(
+            c.query_row("SELECT own FROM transfer_rules WHERE id='rule'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1
+        );
+    };
+    let mut db = Storage::open(&path, &options).unwrap();
+    let backup = db.pre_migration_backup().unwrap().to_path_buf();
+    verify(&db);
+    assert!(goal::view(db.conn(), None, today).unwrap().is_none());
+    goal::start(db.conn_mut(), "snacks", today, 0, today).unwrap();
+    drop(db);
+    let mut db = Storage::open(&path, &options).unwrap();
+    verify(&db);
+    let goal = goal::view(db.conn(), None, today).unwrap().unwrap();
+    assert_eq!((goal.target, goal.previous.count), (Some(0), 1));
+    db.restore_from(&backup, &options).unwrap();
+    verify(&db);
+    assert!(goal::view(db.conn(), None, today).unwrap().is_none());
+}
+
+#[test]
 fn transfer_rules_upgrade_keeps_existing_answers_manual() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("budget.db");
@@ -1261,5 +1317,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(41), "statement_repairs");
     assert_eq!(at(42), "statement_review");
     assert_eq!(at(43), "transfer_rules");
-    assert_eq!(LATEST_VERSION, 43);
+    assert_eq!(at(44), "habit_goal");
+    assert_eq!(LATEST_VERSION, 44);
 }

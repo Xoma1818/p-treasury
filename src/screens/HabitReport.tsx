@@ -2,6 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { CategoryMark } from "../components/CategoryMark";
 import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
+import { HabitGoalDialog, HabitGoalPanel } from "../components/HabitGoal";
+import { HabitAmountTable } from "../components/HabitGoalTable";
 import { plural } from "../components/Dashboard";
 import { BaseMoney as M, Money } from "../components/Money";
 import { api, SUB_PERIODS, type Period } from "../lib/api";
@@ -30,12 +32,16 @@ export function HabitReport({ period, kind, options = {}, update, openOperations
   const now = today();
   const future = period.start > now;
   const fewer = options.fewerVisits ?? 2;
+  const [goalCategory, setGoalCategory] = useState<string | null>(null);
+  const goal = useQuery({
+    queryKey: ["habits", "goal", now],
+    queryFn: () => api.habitGoal(),
+  });
   const query = useQuery({
     queryKey: ["habits", "report", kind, period.start, period.end, now, fewer, options.smallLimit],
     queryFn: () => api.reportHabits(kind, period.start, period.end, fewer, options.smallLimit),
     enabled: !future,
   });
-  if (future) return <p className="muted reports-status">Этот период ещё не начался. Выберите более ранние даты.</p>;
   const r = query.data;
   const category = r?.categories.find(c => c.categoryId === options.categoryId) ?? r?.categories[0];
   const compare = r?.hasHistory === true && !r.missingRates.length;
@@ -45,7 +51,11 @@ export function HabitReport({ period, kind, options = {}, update, openOperations
   const select = (categoryId: string) => update({ ...options, categoryId });
   return (
     <section className="habit-report" data-testid="report-habits" aria-label="Привычки">
-      <ChartStatus query={query} loading="Считаем чеки и сравниваем периоды…" />
+      {goal.error && <p className="error" role="alert">Не удалось загрузить цель. {String(goal.error)}</p>}
+      {goal.data && <HabitGoalPanel key={goal.data.id} goal={goal.data} openOperations={openOperations} />}
+      {goalCategory && <HabitGoalDialog categoryId={goalCategory} now={now} fewer={fewer} onClose={() => setGoalCategory(null)} />}
+      {future ? <p className="muted reports-status">Этот период ещё не начался. Выберите более ранние даты.</p>
+        : <ChartStatus query={query} loading="Считаем чеки и сравниваем периоды…" />}
       {r && <MissingChartRates rates={r.missingRates} />}
       {r && !category && <p className="muted reports-status">
         {r.missingRates.length ? "Пока нет расходов с известным курсом." : "В обоих периодах нет расходов."}
@@ -83,6 +93,8 @@ export function HabitReport({ period, kind, options = {}, update, openOperations
                   {category.annualSaving != null && <> Если повторять каждый месяц, за год выйдет около <strong><M amount={category.annualSaving} /></strong>.</>}
                 </p>
               )}
+              {goal.data === null && <button type="button" className="btn small habit-goal-start" data-testid="habit-goal-open"
+                onClick={() => setGoalCategory(category.categoryId)}>Поставить цель на 4 недели</button>}
             </div>
           </div>
           {savings.length > 0 && (
@@ -145,26 +157,9 @@ function Change({ data, category, compare, openOperations }: {
         categoryId: category.categoryId, counted: true, types: ["expense"],
       }, source)}><M amount={before ? a.total : b.total} /></button>;
   };
-  const hasExtras = a.refunds || b.refunds || a.interest || b.interest || a.allocationAdjustment || b.allocationAdjustment;
   return (
     <div>
-      <table className="habit-comparison">
-        <thead><tr><th scope="col">Показатель</th>{compare && <th scope="col">Было</th>}<th scope="col">Стало</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Расходы</th>{compare && <td>{total(true)}</td>}<td>{total(false)}</td></tr>
-          <tr><th scope="row">Чеков</th>{compare && <td>{a.count}</td>}<td>{b.count}</td></tr>
-          <tr><th scope="row">Средний чек</th>
-            {compare && <td>{a.average == null ? "—" : <M amount={a.average} />}</td>}
-            <td>{b.average == null ? "—" : <M amount={b.average} />}</td>
-          </tr>
-          {!!hasExtras && <>
-            <tr><th scope="row">Покупки</th>{compare && <td><M amount={a.purchases} /></td>}<td><M amount={b.purchases} /></td></tr>
-            {(!!a.refunds || !!b.refunds) && <tr><th scope="row">Возвраты</th>{compare && <td><M amount={-a.refunds} /></td>}<td><M amount={-b.refunds} /></td></tr>}
-            {(!!a.allocationAdjustment || !!b.allocationAdjustment) && <tr><th scope="row">Распределение</th>{compare && <td><M amount={a.allocationAdjustment} signed /></td>}<td><M amount={b.allocationAdjustment} signed /></td></tr>}
-            {(!!a.interest || !!b.interest) && <tr><th scope="row">Проценты</th>{compare && <td><M amount={a.interest} /></td>}<td><M amount={b.interest} /></td></tr>}
-          </>}
-        </tbody>
-      </table>
+      <HabitAmountTable previous={compare ? a : undefined} current={b} total={total} currency={data.baseCurrency} />
       {compare && <p data-testid="habit-change">
         {diff === 0 ? "Расходы не изменились." : <>Потратили на <strong><M amount={Math.abs(diff)} /></strong> {diff > 0 ? "больше" : "меньше"}.</>}
         {frequencyEffect != null && checkEffect != null ? <>

@@ -8,7 +8,9 @@ use regex::Regex;
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{after_month, summarize, FreeMoney, Horizon, Plan};
+use super::{
+    after_month, by_account, summarize, AccountForecast, FreeMoney, Horizon, Plan, TransferTrial,
+};
 use crate::error::invalid;
 use crate::forecast::{self, Item, ScheduleScope};
 use crate::Result;
@@ -17,6 +19,7 @@ use crate::Result;
 #[serde(rename_all = "camelCase")]
 pub struct PurchasePreview {
     pub before: FreeMoney,
+    pub account_forecast: AccountForecast,
     /// Название сохраняется даже без курса зарплаты. Сама зарплата не входит в итог.
     pub salary_title: Option<String>,
     pub inflows: Vec<Item>,
@@ -75,7 +78,7 @@ fn minimum<'a>(before: &'a FreeMoney, inflows: &'a [Item]) -> (i128, &'a str) {
 // Суммы уходят через JSON в Number. Проверяем также разность двух допустимых сумм.
 const MAX_EXACT: i128 = (1 << 53) - 1;
 
-fn exact(value: i128) -> Result<i64> {
+pub(super) fn exact(value: i128) -> Result<i64> {
     if !(-MAX_EXACT..=MAX_EXACT).contains(&value) {
         return invalid("Сумма слишком велика для точного расчёта");
     }
@@ -89,6 +92,25 @@ pub fn preview_purchase(
     today: &str,
     amount: Option<i64>,
     base_currency: Option<&str>,
+) -> Result<PurchasePreview> {
+    evaluate(conn, today, amount, base_currency, None)
+}
+
+/// Та же выборка, что на Главной. Перевод только для расчёта, без проводок.
+pub fn account_forecast(
+    conn: &Connection,
+    today: &str,
+    trial: Option<&TransferTrial>,
+) -> Result<AccountForecast> {
+    Ok(evaluate(conn, today, None, None, trial)?.account_forecast)
+}
+
+fn evaluate(
+    conn: &Connection,
+    today: &str,
+    amount: Option<i64>,
+    base_currency: Option<&str>,
+    trial: Option<&TransferTrial>,
 ) -> Result<PurchasePreview> {
     let mut plan = Plan::new(conn, today, Horizon::Salary)?;
     if amount.is_some_and(|value| value <= 0) {
@@ -124,12 +146,15 @@ pub fn preview_purchase(
         None => (after_month(conn, today)?, None, None),
     };
     let mut items = Vec::new();
-    for entry in schedule.into_iter().take_while(|i| i.date < until) {
+    schedule.truncate(schedule.partition_point(|i| i.date < until));
+    for entry in &schedule {
         if let Some(item) = entry.convert(conn, &plan.base, today, &mut plan.missing)? {
             items.push(item);
         }
     }
-    let (before, inflows) = summarize(conn, plan, until, income, items)?;
+    let summary = summarize(conn, plan, until, income, items)?;
+    let before = summary.free;
+    let inflows = summary.inflows;
     for value in [
         before.liquid,
         before.inflow_total,
@@ -146,6 +171,13 @@ pub fn preview_purchase(
     Ok(PurchasePreview {
         amount,
         salary_title,
+        account_forecast: by_account::calculate(
+            conn,
+            &before,
+            summary.snapshots,
+            &schedule,
+            trial,
+        )?,
         after_free,
         after_per_day: after_free.max(0) / before.days,
         shortfall: exact((price - lowest).max(0))?,

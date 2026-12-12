@@ -37,6 +37,7 @@ import { BudgetBar } from "../components/BudgetBar";
 import { ChecksCard, NetWorthSpark, UnusualCard } from "../components/QuickWins";
 import { ExplainDialog, type ExplainKind } from "../components/Explain";
 import { MonthReviewBanner } from "../components/MonthReview";
+import { BalanceChangeLink, restoredBalance } from "../components/BalanceChange";
 import { AddMenu } from "../components/AddMenu";
 import { FiguresCard } from "../components/Figures";
 import { useFine } from "../lib/fine";
@@ -96,8 +97,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const includeOwnTransfers = settings?.home_show_transfer_turnover === "1";
   const bankMode = settings?.home_bank_mode === "1";
   const bankWithoutTransfers = settings?.home_bank_without_transfers === "1";
-  const [bankAccount, setBankAccount] = useState("");
-  const [bankDates, setBankDates] = useState<{ from: string; to: string } | null>(null);
+  const [bankAccount, setBankAccount] = useState(() => restoredBalance()?.bank?.accountId ?? "");
+  const [bankDates, setBankDates] = useState<{ from: string; to: string } | null>(() => restoredBalance()?.bank ?? null);
   const client = useQueryClient();
   const bankOptions = useMutation({
     mutationFn: ({ key, on }: { key: "home_bank_mode" | "home_bank_without_transfers"; on: boolean }) =>
@@ -241,6 +242,9 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
           <Sparkline values={spark.balance} area />
         </div>
       )}
+      {!editing && (bankMode ? bankScope && <BalanceChangeLink from={bankFrom} to={bankTo}
+        bank={{ accountId: bankAccount, from: bankFrom, to: bankTo }} /> :
+        tileFrom && tileTo && <BalanceChangeLink from={tileFrom} to={tileTo} />)}
     </div>
   );
   const freeBalance = <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
