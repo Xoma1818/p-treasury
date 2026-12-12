@@ -25,6 +25,16 @@ impl TransferSettings {
             .map_err(|_| Error::Validation("Проверьте настройки переводов в «Операциях»".into()))
     }
 
+    pub(super) fn excludes_as(&self, amount: i64, payee: &str, own: Option<bool>) -> bool {
+        match (own, amount < 0) {
+            (None, _) => self.excludes(amount, payee),
+            (Some(true), true) => !self.to_own_bank,
+            (Some(true), false) => !self.from_own_bank,
+            (Some(false), true) => !self.to_people,
+            (Some(false), false) => !self.from_people,
+        }
+    }
+
     /// Используем исходное описание стороны выписки. Имя в журнале могло быть
     /// изменено правилом, а на разных сторонах перевода банк пишет разный текст.
     pub(super) fn excludes(&self, amount: i64, payee: &str) -> bool {

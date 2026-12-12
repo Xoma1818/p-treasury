@@ -271,6 +271,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                     if let Some((bank, ops)) = &bank {
                         bank_import::remember(&tx, *bank, ops, &parsed, None)?;
                     }
+                    let complete = extra.all_movements_valid(&parsed);
                     let saved = csv_import::save_rows(
                         &tx,
                         import_log::Origin::Folder,
@@ -282,6 +283,12 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                     );
                     match saved {
                         Ok(s) => {
+                            crate::reconciliation::record_import(
+                                &tx,
+                                &s,
+                                &extra.planned_accounts,
+                                complete,
+                            )?;
                             tx.commit()?;
                             res.added = s.added;
                             res.linked = s.linked;

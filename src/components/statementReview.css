@@ -1,0 +1,26 @@
+.statement-review-actions {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 6px 20px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+}
+.home-period .statement-review-actions { margin: 0; }
+.statement-review-actions .link { display: inline-flex; gap: 6px; align-items: center; min-height: 28px; }
+.transfer-questions { display: grid; gap: 12px; }
+.transfer-questions p { margin: 0 0 4px; }
+.transfer-questions .tabs { justify-self: start; flex-wrap: wrap; }
+.transfer-questions .tabs .tab { flex: 1 0 auto; white-space: nowrap; }
+.transfer-questions section {
+  background: var(--fill);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+.transfer-questions h3 { margin: 4px 0; font-size: 1.05rem; }
+.transfer-questions .money { font-size: 1.35rem; font-weight: 600; }
+.transfer-questions fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.transfer-questions legend { font-weight: 600; margin-bottom: 6px; }
+.transfer-questions label { display: flex; gap: 8px; align-items: center; min-height: 36px; cursor: pointer; }
+.transfer-questions input[type="radio"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }

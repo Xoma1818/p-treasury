@@ -8,6 +8,7 @@ import { FormAmountsToggle, useFormAmounts } from "../components/FormAmounts";
 import { ErrorText, Modal } from "../components/Modal";
 import { Money } from "../components/Money";
 import { ReconcileAccount } from "../components/ReconcileAccount";
+import { StatementReconciliation } from "../components/StatementReconciliation";
 import { ACCOUNT_TYPES, api, INVEST_KINDS, type Account, type AccountGroup, type AccountInput, type AccountType, type InvestKind } from "../lib/api";
 import type { CategoryColor } from "../lib/categoryLook";
 import { accountLook, LookMark } from "../components/CategoryMark";
@@ -31,6 +32,7 @@ export function Accounts() {
   const groups = useQuery({ queryKey: ["accountGroups"], queryFn: () => api.listAccountGroups(today()) }).data ?? [];
   const [editing, setEditing] = useState<Account | "new" | null>(null);
   const [adjusting, setAdjusting] = useState<Account | null>(null);
+  const [reconciling, setReconciling] = useState(false);
   const reconciliationAccount = useUi((s) => s.reconciliationAccount);
   useEffect(() => {
     if (!reconciliationAccount || !accountQuery.data) return;
@@ -160,6 +162,8 @@ export function Accounts() {
       <div className="screen-head">
         <ScreenTitle id="accounts" />
         <div className="btn-group secondary-screen-actions">
+          {accounts.some(a => !a.archived) && <button className="btn" onClick={() => setReconciling(true)}
+            data-testid="accounts-reconcile">Сверить счета</button>}
           <button className="btn" onClick={() => setGroupsOpen(true)} data-testid="account-groups-open">
             Группы
           </button>
@@ -202,6 +206,8 @@ export function Accounts() {
       <AssetsCard />
       {editing && <AccountForm account={editing === "new" ? null : editing} groups={groups} onClose={() => setEditing(null)} />}
       {adjusting && <ReconcileAccount account={adjusting} onClose={() => setAdjusting(null)} />}
+      {reconciling && <StatementReconciliation sources={accounts.filter(a => !a.archived).map(account => ({ account, date: today() }))}
+        importId={null} onClose={() => setReconciling(false)} />}
       {valuing && invest && <ValueForm accounts={invest.accounts} accountId={valuing} onClose={() => setValuing(null)} />}
       {groupsOpen && <GroupsForm groups={groups} onClose={() => setGroupsOpen(false)} />}
     </section>

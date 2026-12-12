@@ -59,6 +59,8 @@ impl Origin {
 #[serde(rename_all = "camelCase")]
 pub struct Saved {
     pub import_id: String,
+    /// Только счета исходных строк, без вычисленного назначения перевода.
+    pub statement_accounts: Vec<StatementDate>,
     pub restored_accounts: usize,
     pub added: usize,
     /// Строки, сами связанные с уже записанными операциями.
@@ -73,6 +75,14 @@ pub struct Saved {
     pub analytics_rows: usize,
     #[serde(skip)]
     pub(crate) statement_ids: Vec<(usize, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementDate {
+    pub account_id: String,
+    /// Последняя видимая операция счёта. День сверки можно изменить.
+    pub date: String,
 }
 
 /// Запись, с которой можно связать строку выписки: одна операция или

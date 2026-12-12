@@ -1,0 +1,106 @@
+.modal.wide:has(> .statement-check) { width: 58rem; }
+
+.statement-check {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.statement-check p,
+.statement-check dl,
+.statement-check dd { margin: 0; }
+
+.statement-account {
+  display: grid;
+  min-inline-size: 0;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 16px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(125deg, var(--accent-soft), transparent 68%);
+}
+
+.statement-account legend {
+  max-width: 100%;
+  padding: 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.statement-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  align-items: start;
+  gap: 10px 14px;
+}
+
+.statement-inputs > div {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  gap: 5px;
+}
+
+.statement-inputs input { max-width: 100%; }
+.statement-inputs strong { padding-top: 6px; }
+
+.statement-opening {
+  display: grid;
+  gap: 10px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  padding: 12px;
+}
+
+.statement-math summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.statement-math > :is(dl, p, button) { margin-top: 8px; }
+
+.statement-math dl {
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.statement-math dl > div,
+.statement-movements > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 4px 0;
+  gap: 4px 12px;
+}
+
+.statement-movements > div {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.statement-inputs strong,
+.statement-math dd,
+.statement-movements { font-variant-numeric: tabular-nums; }
+
+.statement-check-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border);
+}
+
+.statement-check-actions [role="status"] {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.statement-check-actions .btn {
+  white-space: normal;
+  max-width: 100%;
+}

@@ -15,6 +15,7 @@ use budget_core::accounts::{self, Account, AccountInput, Totals};
 use budget_core::assets::{self, Asset, AssetInput};
 use budget_core::auto_import::{self, ScanResult};
 use budget_core::backups::{self, BackupInfo};
+use budget_core::bank_analytics::{self, clarification};
 use budget_core::budget_alerts;
 use budget_core::budget_groups;
 use budget_core::budgets::{self, Budget, FillMode, Period};
@@ -482,6 +483,54 @@ pub fn adjust_balance(
 ) -> CmdResult<Option<String>> {
     with_undo(&state, "Сверка баланса", |c| {
         accounts::adjust_balance(c, &id, actual_balance, &date, note.as_deref())
+    })
+}
+
+#[tauri::command(async)]
+pub fn statement_preview(
+    state: State<AppState>,
+    input: reconciliation::StatementInput,
+) -> CmdResult<Vec<reconciliation::StatementRow>> {
+    with_db(&state, |db| {
+        reconciliation::statement_preview(db.conn_mut(), input)
+    })
+}
+
+#[tauri::command(async)]
+pub fn complete_statement(
+    state: State<AppState>,
+    input: reconciliation::StatementInput,
+) -> CmdResult<()> {
+    with_undo(&state, "Сверка счетов", |c| {
+        reconciliation::complete_statement(c, input)
+    })
+}
+
+#[tauri::command(async)]
+pub fn compare_totals(
+    state: State<AppState>,
+    input: bank_analytics::ComparisonInput,
+) -> CmdResult<bank_analytics::Comparison> {
+    with_db(&state, |db| bank_analytics::compare(db.conn_mut(), input))
+}
+
+#[tauri::command(async)]
+pub fn unclear_transfers(
+    state: State<AppState>,
+    scope: clarification::Scope,
+) -> CmdResult<Vec<clarification::Candidate>> {
+    with_db(&state, |db| clarification::list(db.conn_mut(), scope))
+}
+
+#[tauri::command(async)]
+pub fn clarify_transfer(
+    state: State<AppState>,
+    id: String,
+    revision: String,
+    own: Option<bool>,
+) -> CmdResult<()> {
+    with_undo(&state, "Уточнение перевода", |c| {
+        clarification::apply(c, &id, &revision, own)
     })
 }
 
