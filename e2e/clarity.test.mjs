@@ -5,7 +5,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { start, stop, openSection, openSettings, onboard, click, choose, fill, save, setDate, waitText, waitCount, money } from "./app.mjs";
+import { start, stop, openSection, openSettings, onboard, click, clickControl, choose, fill, save, setDate, waitText, waitCount } from "./app.mjs";
 
 const fixtures = join(import.meta.dirname, "..", "crates/core/testdata");
 const dialog = '//*[@role="dialog"]';
@@ -114,17 +114,19 @@ test("история импорта: счётчики и отмена импор
 
 test("«Как посчитано»: расходы месяца раскладываются по категориям ровно в итог плитки", async () => {
   await openSection(browser, "Главная");
-  await recordHomeExpense(await localDay(), "500", "Рынки", "Питание");
-  const tile = await browser.$('[data-testid="explain-expense"]');
-  await waitText(browser, '[data-testid="explain-expense"]', /\d/);
-  const shown = (await tile.getText()).trim();
-  await tile.click();
-  // Сумма разбора совпадает с суммой на плитке.
-  await waitText(browser, '[data-testid="explain-total"]', money(shown));
+  const day = await localDay();
+  await recordHomeExpense(day, "500", "Рынки", "Питание");
+  // В октябре 2026 года в этом бюджете уже есть три ручные записи на 3 453,77 ₽.
+  const expected = day.startsWith("2026-10-") ? /^\s*3\s953,77\s₽\s*$/ : /^\s*500\s₽\s*$/;
+  const tile = '[data-testid="explain-expense"]';
+  await waitText(browser, tile, expected);
+  // После сохранения у нижнего края окна кнопку может закрывать «Отменить».
+  await clickControl(browser, await browser.$(tile), "Расходы месяца на Главной");
+  await waitText(browser, '[data-testid="explain-total"]', expected);
   await waitText(browser, '[data-testid="explain"]', /Питание/);
   await browser.keys("Escape");
 
-  await (await browser.$('[data-testid="explain-balance"]')).click();
+  await clickControl(browser, await browser.$('[data-testid="explain-balance"]'), "Общий баланс");
   await waitText(browser, '[data-testid="explain-row"]', /Карта/);
   await browser.keys("Escape");
 });
@@ -154,7 +156,7 @@ test("«Состояние данных» и курсы в «Как посчит
   await waitText(browser, '[data-testid="data-status-row"][data-key="backup"]', /Копия/);
 
   // «Как посчитано» у баланса называет курс, которым пересчитан долларовый счёт.
-  await (await browser.$('[data-testid="explain-balance"]')).click();
+  await clickControl(browser, await browser.$('[data-testid="explain-balance"]'), "Общий баланс");
   await waitText(browser, '[data-testid="explain-rates"]', /1 \$ = [\d\s,]+ ₽/);
   await browser.keys("Escape");
 
