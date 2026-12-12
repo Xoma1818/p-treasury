@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { start, stop, waitText, chooseLike } from "./app.mjs";
@@ -57,7 +57,8 @@ test("быстрый ввод очищает черновик, статус и �
   await draft("покупка 640", a, b);
   await browser.switchToWindow(main);
   // Сбой восстановления и повторный вызов прежнего окна сохраняют черновик.
-  await assert.rejects(invoke("restore_backup", { path: join(dir, "нет.ptreasury") }));
+  const previewA = await invoke("inspect_backup", { path: backupA });
+  await assert.rejects(invoke("restore_backup", { path: join(dir, "нет.ptreasury"), fileDigest: previewA.fileDigest }));
   assert.equal(await quick(), windowA);
   assert.equal(await browser.$(field).getValue(), "покупка 640");
   // Успешная замена при открытом черновике: новый WebView и новые счета.
@@ -76,7 +77,18 @@ test("быстрый ввод очищает черновик, статус и �
   await invoke("hide_quick", { saved: false });
   await browser.switchToWindow(main);
   const pathB = (await invoke("app_info")).dbPath;
-  await invoke("restore_backup", { path: backupA });
+  // В двух копиях одинаковые счётчики. Подмена по исходному пути должна
+  // отклоняться обеими командами, сохраняя открытый бюджет и окно ввода.
+  const replaced = join(dir, "заменённая.ptreasury");
+  copyFileSync(backupB, replaced);
+  const backup = await invoke("inspect_backup", { path: replaced });
+  const transfer = await invoke("vault_inspect", { path: replaced });
+  copyFileSync(backupA, replaced);
+  await assert.rejects(invoke("restore_backup", { path: replaced, fileDigest: backup.fileDigest }), /изменился после просмотра/);
+  await assert.rejects(invoke("vault_transfer", { found: transfer }), /изменился после просмотра/);
+  assert.deepEqual((await invoke("list_accounts", { includeArchived: false })).map(item => item.name), [b]);
+  assert.ok((await browser.getWindowHandles()).includes(windowB));
+  await invoke("restore_backup", { path: backupA, fileDigest: previewA.fileDigest });
   assert.equal((await invoke("app_info")).dbPath, pathB);
   const restored = await assertCleared(windowB);
   await draft("другая покупка 300", a, b);

@@ -6,11 +6,12 @@
 //! выбран.
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
-use std::time::UNIX_EPOCH;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::bank_import;
 use crate::{csv_import, import_log, time, Error, Result};
@@ -20,8 +21,10 @@ use crate::{csv_import, import_log, time, Error, Result};
 const NO_ACCOUNT: &str = "не выбран счёт: загрузите эту выписку один раз через «Импорт операций»";
 const NEEDS_ROUNDING_BROKER: &str = "выберите брокерский счёт для округлений в «Импорте операций»";
 const NEEDS_REVIEW: &str = "есть возможные совпадения: откройте выписку через «Импорт операций»";
+const FILE_CHANGED: &str = "файл изменился или недоступен. Повторим при следующей проверке папки";
+pub const LEGACY_REVIEW: &str = "Проверьте файл вручную через «Загрузить выписку». Не удалось подтвердить, что все строки уже загружены. Автоматически ничего не добавлено.";
 
-/// Чужой файл: не выписка и не шаблон. Больше не читается.
+/// Чужой файл: не выписка и не шаблон. Больше не разбирается.
 const NOT_OURS: &str = "чужой файл";
 /// Прежние отметки чужого файла: до 0.30 и до новой выгрузки Т-Банка
 /// «Operations …» (столбец «Сумма в валюте счёта»). Такие файлы смотрим ещё раз.
@@ -47,56 +50,81 @@ pub struct ScanResult {
     pub added: usize,
 }
 
-/// Первая строка похожа на шаблон операций: есть «Дата», «Тип», «Счёт», «Сумма».
-/// Так узнаётся и CSV, и Excel, в том числе выгрузка операций самой программы.
-fn looks_like_template(path: &Path) -> bool {
-    use std::io::Read;
-    let is_csv = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
-    let first: Vec<String> = if is_csv {
-        // Хватает начала файла: в «Загрузках» бывают файлы на сотни мегабайт.
-        let mut bytes = Vec::new();
-        let Ok(file) = fs::File::open(path) else {
-            return false;
-        };
-        if file.take(4096).read_to_end(&mut bytes).is_err() {
-            return false;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let line = text
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim_start_matches('\u{feff}')
-            .to_lowercase();
-        line.split([';', ','])
-            .map(|h| h.trim().trim_matches('"').to_string())
-            .collect()
-    } else if path
-        .extension()
-        .is_some_and(|e| ["xlsx", "xls"].iter().any(|x| e.eq_ignore_ascii_case(x)))
-    {
-        match csv_import::read_table(path) {
-            Ok(rows) => rows
-                .into_iter()
-                .next()
-                .unwrap_or_default()
-                .iter()
-                .map(|h| h.trim().to_lowercase())
-                .collect(),
-            Err(_) => return false,
-        }
-    } else {
-        return false;
-    };
+fn template_header(first: &[String]) -> bool {
     ["дата", "тип", "счёт", "сумма"]
         .iter()
-        .all(|h| first.iter().any(|c| c == h))
+        .all(|h| first.iter().any(|c| c.trim().to_lowercase() == *h))
 }
 
-/// Разобрать новые файлы папки `dir`. Чужие файлы запоминаются и больше не
-/// читаются, но в итог не попадают.
+fn csv_template(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let first: Vec<_> = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('\u{feff}')
+        .split([';', ','])
+        .map(|h| h.trim().trim_matches('"').to_string())
+        .collect();
+    template_header(&first)
+}
+
+/// В папке загрузок бывают большие посторонние файлы. Сверх ограничения
+/// банковского разбора по-прежнему читаем только возможные шаблоны.
+fn snapshot(path: &Path) -> io::Result<Option<(Vec<u8>, String)>> {
+    let mut file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let mut bytes = Vec::new();
+    if meta.len() > bank_import::MAX_FILE {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            return Ok(None);
+        }
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+        {
+            file.by_ref().take(4096).read_to_end(&mut bytes)?;
+            if !csv_template(&bytes) {
+                return Ok(None);
+            }
+        }
+    }
+    file.read_to_end(&mut bytes)?;
+    // Воспроизводим старый ключ 0.55.0 по тому же открытому файлу.
+    let legacy = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_default();
+    Ok(Some((bytes, legacy)))
+}
+
+fn template_rows(path: &Path, bytes: &[u8]) -> Option<Result<Vec<Vec<String>>>> {
+    let ext = path.extension()?;
+    if ext.eq_ignore_ascii_case("csv") {
+        return csv_template(bytes).then(|| csv_import::read_table(path, bytes));
+    }
+    if ext.eq_ignore_ascii_case("pdf") {
+        return None;
+    }
+    let rows = csv_import::read_table(path, bytes).ok()?;
+    template_header(rows.first()?).then_some(Ok(rows))
+}
+
+/// Повторное чтение с диска обнаруживает в том числе замену по тому же пути.
+fn unchanged(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    Ok(hash.finalize()[..] == *expected)
+}
+
+/// Разобрать новые файлы папки `dir`. Неизменные файлы сверяем по содержимому,
+/// повторный разбор нужен только для незавершённых загрузок.
 pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
     let mut out = ScanResult::default();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -116,25 +144,6 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
         .collect();
     files.sort();
     for path in files {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        let size = meta.len() as i64;
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_default();
-        let key = path.to_string_lossy().to_string();
-        let seen: Option<(Option<String>, bool)> = conn
-            .query_row(
-                "SELECT error,rounding_checked FROM import_files WHERE path = ?1 AND size = ?2 AND modified = ?3",
-                params![key, size, modified],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let mut previous_statement = None;
         let mut res = FileResult {
             name: path
                 .file_name()
@@ -142,9 +151,35 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                 .unwrap_or_default(),
             ..Default::default()
         };
+        let (bytes, legacy) = match snapshot(&path) {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => continue,
+            Err(error) => {
+                res.error = Some(format!(
+                    "не удалось прочитать файл: {error}. Повторим при следующей проверке папки"
+                ));
+                out.files.push(res);
+                continue;
+            }
+        };
+        let size = bytes.len() as i64;
+        let digest = Sha256::digest(&bytes);
+        let modified = format!("sha256:{digest:x}");
+        let key = path.to_string_lossy().to_string();
+        let seen: Option<(bool, Option<String>, bool)> = conn
+            .query_row(
+                "SELECT modified = ?4, error, rounding_checked FROM import_files
+                 WHERE path = ?1 AND size = ?2 AND modified IN (?3, ?4)
+                 ORDER BY modified = ?3 DESC LIMIT 1",
+                params![key, size, modified, legacy],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let mut previous_statement = None;
         let retry = match seen.as_ref() {
             None => None,
-            Some((Some(e), _))
+            Some((true, _, _)) => None,
+            Some((_, Some(e), _))
                 if matches!(
                     e.as_str(),
                     NO_ACCOUNT | bank_import::NEED_TRANSFER_CHOICE | NEEDS_ROUNDING_BROKER
@@ -154,13 +189,13 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
             }
             // Отмечен до того, как программа научилась читать Excel по
             // шаблону и новую выгрузку Т-Банка: смотрим ещё раз, один раз.
-            Some((Some(e), _)) if OLD_NOT_OURS.contains(&e.as_str()) => None,
-            Some((None, false)) => {
+            Some((_, Some(e), _)) if OLD_NOT_OURS.contains(&e.as_str()) => None,
+            Some((_, None, false)) => {
                 if !path
                     .extension()
                     .is_some_and(|x| x.eq_ignore_ascii_case("pdf"))
                 {
-                    match bank_import::read(&path) {
+                    match bank_import::read_bytes(&path, &bytes) {
                         Ok(statement) => {
                             previous_statement = statement.filter(|(bank, ops)| {
                                 *bank == bank_import::Bank::Tbank
@@ -182,43 +217,57 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
             }
             Some(_) => continue,
         };
-        let template = looks_like_template(&path);
-        let parsed = if template {
-            csv_import::parse(conn, &path).map(|(p, refunds)| {
-                Some((
-                    None,
-                    p,
-                    csv_import::Extra {
-                        refunds,
-                        ..Default::default()
-                    },
-                ))
-            })
+        let parsed = if matches!(seen, Some((true, Some(_), _))) {
+            // Сохраняем состояние незавершённой загрузки или чужого файла.
+            Ok(None)
+        } else if let Some(rows) = template_rows(&path, &bytes) {
+            rows.and_then(|rows| csv_import::parse_table(conn, rows))
+                .map(|(p, extra)| Some((None, p, extra)))
         } else {
-            match previous_statement
-                .map_or_else(|| bank_import::read(&path), |found| Ok(Some(found)))
-            {
+            match previous_statement.map_or_else(
+                || bank_import::read_bytes(&path, &bytes),
+                |found| Ok(Some(found)),
+            ) {
                 Ok(Some((bank, ops))) => bank_import::to_parsed(conn, bank, &ops, None, None)
                     .map(|(p, extra)| Some((Some((bank, ops)), p, extra))),
-                Err(Error::Io(error)) => {
-                    res.error = Some(format!(
-                        "не удалось прочитать файл: {error}. Повторим при следующей проверке папки"
-                    ));
-                    out.files.push(res);
-                    continue;
-                }
                 // Успешно прочитали файл, но среди поддерживаемых выписок его нет.
                 Ok(None) | Err(_) => Ok(None),
             }
         };
+        drop(bytes);
+        if !unchanged(&path, &digest).unwrap_or(false) {
+            res.error = Some(FILE_CHANGED.into());
+            out.files.push(res);
+            continue;
+        }
+        if let Some((true, error, _)) = &seen {
+            // До 0.55.1 размер и секунда могли совпасть у разных файлов.
+            // Отмена оставляла ту же отметку, поэтому даже новые строки
+            // только показываем для ручной проверки, без записи в журнал.
+            let confirmed = matches!(&parsed, Ok(Some((_, rows, _))) if !rows.is_empty()
+                && rows.iter().all(|p| p.row.duplicate && p.row.error.is_none()
+                    && p.input.is_none() && p.rounding.is_none() && p.bank_legs.is_empty()));
+            conn.execute(
+                "UPDATE import_files SET modified=?3, rounding_checked=rounding_checked OR ?5
+                 WHERE path=?1 AND size=?2 AND modified=?4",
+                params![key, size, modified, legacy, error.is_none()],
+            )?;
+            if error.is_none() && !confirmed {
+                res.error = Some(LEGACY_REVIEW.into());
+                out.files.push(res);
+            }
+            continue;
+        }
         let known = !matches!(parsed, Ok(None));
+        // Отметка файла, справочники и журнал фиксируются вместе.
+        let mut file_tx = conn.transaction()?;
         match parsed {
             // Файл по шаблону: повторы и возвраты разобраны при чтении.
-            Ok(Some((None, parsed, extra))) => {
+            Ok(Some((None, mut parsed, extra))) => {
                 res.skipped = parsed.iter().filter(|p| p.input.is_none()).count();
-                let tx = conn.transaction()?;
+                csv_import::create_categories(&file_tx, &mut parsed, &extra.categories)?;
                 let s = csv_import::save_rows(
-                    &tx,
+                    &file_tx,
                     import_log::Origin::Folder,
                     &res.name,
                     None,
@@ -226,7 +275,6 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                     &extra.refunds,
                     res.skipped,
                 )?;
-                tx.commit()?;
                 res.added = s.added;
                 res.linked = s.linked;
                 res.suggested = s.suggested;
@@ -265,7 +313,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                 // повтор, только если таких операций записано не меньше N.
                 res.skipped = parsed.iter().filter(|p| p.input.is_none()).count();
                 if has_work {
-                    let tx = conn.transaction()?;
+                    let mut tx = file_tx.savepoint()?;
                     bank_import::create_accounts(&tx, &extra.planned_accounts)?;
                     csv_import::create_categories(&tx, &mut parsed, &extra.categories)?;
                     if let Some((bank, ops)) = &bank {
@@ -310,7 +358,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
             Ok(None) => {}
             Err(e) => res.error = Some(e.to_string()),
         }
-        conn.execute(
+        file_tx.execute(
             "INSERT OR REPLACE INTO import_files (path, size, modified, imported_at, added, skipped, error,rounding_checked)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,1)",
             params![
@@ -327,6 +375,7 @@ pub fn scan(conn: &mut Connection, dir: &Path) -> Result<ScanResult> {
                 }
             ],
         )?;
+        file_tx.commit()?;
         if known {
             out.added += res.added;
             out.files.push(res);
@@ -340,6 +389,18 @@ mod tests {
     use super::*;
     use crate::accounts::{self, AccountInput};
     use crate::storage::Storage;
+
+    #[test]
+    fn snapshot_and_digest_detect_replacement_during_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operations.csv");
+        fs::write(&path, "Дата;Сумма\n01.10.2026;100").unwrap();
+        let (bytes, _) = snapshot(&path).unwrap().unwrap();
+        let digest = Sha256::digest(&bytes);
+        assert!(unchanged(&path, &digest).unwrap());
+        fs::write(&path, "Дата;Сумма\n02.10.2026;100").unwrap();
+        assert!(!unchanged(&path, &digest).unwrap());
+    }
 
     #[test]
     fn imports_new_template_files_once_and_skips_duplicates() {

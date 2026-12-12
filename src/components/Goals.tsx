@@ -3,10 +3,12 @@ import { useState } from "react";
 import { api, type Goal, type GoalFunding } from "../lib/api";
 import { formatDate, monthGenitive, today } from "../lib/dates";
 import { parseAmount } from "../lib/money";
-import { useAccounts, useCurrencies, useSettings } from "../lib/queries";
+import { useAccounts, useSettings } from "../lib/queries";
 import { useAction } from "../lib/useAction";
 import { Ring } from "./Dashboard";
 import { AccountSelect, AmountInput, amountText, Field } from "./Fields";
+import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
+import { CurrencyWarning, useFormCurrency } from "./FormCurrency";
 import { Hint } from "./Hint";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney, Money } from "./Money";
@@ -133,23 +135,25 @@ export function GoalsCard() {
 }
 
 function GoalForm({ goal, onClose }: { goal: Goal | null; onClose: () => void }) {
-  const base = useSettings().data?.base_currency ?? "RUB";
-  const currencies = useCurrencies().data ?? [];
-  const accounts = (useAccounts().data ?? []).filter((a) => a.type !== "credit");
+  const privacy = useFormAmounts(goal?.id ?? "new-goal");
+  const base = useSettings().data?.base_currency;
+  const accountQuery = useAccounts();
+  const accounts = (accountQuery.data ?? []).filter((a) => a.type !== "credit");
   const [name, setName] = useState(goal?.name ?? "");
   const [accountId, setAccountId] = useState(goal?.accountId ?? "");
   const account = accounts.find((a) => a.id === accountId);
-  const [currency, setCurrency] = useState(goal?.currencyCode ?? base);
-  const code = account?.currencyCode ?? currency;
-  const minor = currencies.find((c) => c.code === code)?.minorUnits ?? 2;
-  const [target, setTarget] = useState(amountText(goal?.target ?? null, minor));
+  const [currency, setCurrency] = useState(goal?.currencyCode);
+  const code = account?.currencyCode ?? currency ?? base ?? "";
+  const { currencies, selected, minor, parse } = useFormCurrency(code, goal);
+  const canSave = minor != null && (!accountId || !!accountQuery.data);
+  const [target, setTarget] = useState(amountText(goal?.target, goal?.minorUnits));
   const [deadline, setDeadline] = useState(goal?.deadline ?? "");
   // Резерв — только на быстрых счетах: деньги лежат вместе с остальными.
   const canReserve = !!account && RESERVE_TYPES.includes(account.type);
   const [reserve, setReserve] = useState(goal?.reserve ?? false);
   const canChooseFunding = !accountId || (canReserve && reserve);
   const [fundingMode, setFundingMode] = useState<GoalFunding["mode"]>(goal?.fundingMode ?? "off");
-  const [monthlyAmount, setMonthlyAmount] = useState(amountText(goal?.monthlyAmount ?? null, minor));
+  const [monthlyAmount, setMonthlyAmount] = useState(amountText(goal?.monthlyAmount, goal?.minorUnits));
   const [share, setShare] = useState(goal?.shareBp != null ? String(goal.shareBp / 100).replace(".", ",") : "");
   const save = useAction(
     async (t: number, funding: GoalFunding) => {
@@ -165,11 +169,12 @@ function GoalForm({ goal, onClose }: { goal: Goal | null; onClose: () => void })
   );
   const remove = useAction(() => api.deleteGoal(goal!.id), onClose);
   const submit = () => {
-    const t = parseAmount(target, minor);
+    if (!canSave) return;
+    const t = parse(target, goal?.target);
     if (t === null || t <= 0) return save.setError("Укажите, сколько накопить");
     const mode = canChooseFunding ? fundingMode : "off";
     if (mode === "monthly") {
-      const amount = parseAmount(monthlyAmount, minor);
+      const amount = parse(monthlyAmount, goal?.monthlyAmount);
       if (amount == null || amount <= 0) return save.setError("Укажите, сколько откладывать в месяц");
       save.run(t, { mode, amount });
     } else {
@@ -182,12 +187,16 @@ function GoalForm({ goal, onClose }: { goal: Goal | null; onClose: () => void })
         <Field label="На что копите">
           {(id) => <input id={id} name="goalName" placeholder="Например, «Отпуск»" value={name} onChange={(e) => setName(e.target.value)} autoFocus />}
         </Field>
+        {!selected && <CurrencyWarning code={code} />}
+        {accountId && accountQuery.isError && <button type="button" className="link" onClick={() => void accountQuery.refetch()}>Повторить загрузку счетов</button>}
+        <FormAmountsToggle privacy={privacy} />
         <div className="row">
-          <Field label="Сколько нужно">{(id) => <AmountInput id={id} name="goalTarget" value={target} onChange={setTarget} minorUnits={minor} />}</Field>
+          <Field label="Сколько нужно">{(id) => <AmountInput id={id} name="goalTarget" value={target} onChange={setTarget} minorUnits={minor} concealed={privacy.concealed} disabled={minor == null} />}</Field>
           {!account && (
             <Field label="Валюта">
               {(id) => (
-                <select id={id} name="goalCurrency" value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                <select id={id} name="goalCurrency" value={code} onChange={(e) => setCurrency(e.target.value)}>
+                  {!selected && <option value={code}>{code || "Выберите валюту"}</option>}
                   {currencies.map((c) => (
                     <option key={c.code} value={c.code}>
                       {c.code} {c.symbol}
@@ -235,7 +244,7 @@ function GoalForm({ goal, onClose }: { goal: Goal | null; onClose: () => void })
             </Field>
             {fundingMode === "monthly" && (
               <Field label="Сколько в месяц">
-                {(id) => <AmountInput id={id} name="goalMonthlyAmount" value={monthlyAmount} onChange={setMonthlyAmount} minorUnits={minor} />}
+                {(id) => <AmountInput id={id} name="goalMonthlyAmount" value={monthlyAmount} onChange={setMonthlyAmount} minorUnits={minor} concealed={privacy.concealed} disabled={minor == null} />}
               </Field>
             )}
           </>
@@ -251,7 +260,7 @@ function GoalForm({ goal, onClose }: { goal: Goal | null; onClose: () => void })
           <button type="button" className="btn" onClick={onClose}>
             Отмена
           </button>
-          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy}>
+          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy || !canSave}>
             Сохранить
           </button>
         </div>
@@ -261,6 +270,7 @@ function GoalForm({ goal, onClose }: { goal: Goal | null; onClose: () => void })
 }
 
 function DepositForm({ goal, onClose }: { goal: Goal; onClose: () => void }) {
+  const privacy = useFormAmounts(goal.id);
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(today());
   const [take, setTake] = useState(!goal.accountId && goal.status === "reached");
@@ -281,8 +291,9 @@ function DepositForm({ goal, onClose }: { goal: Goal; onClose: () => void }) {
             Взять из цели
           </button>
         </div>
+        <FormAmountsToggle privacy={privacy} />
         <div className="row">
-          <Field label={`Сумма, ${goal.currencySymbol}`}>{(id) => <AmountInput id={id} name="amount" value={amount} onChange={setAmount} minorUnits={goal.minorUnits} autoFocus />}</Field>
+          <Field label={`Сумма, ${goal.currencySymbol}`}>{(id) => <AmountInput id={id} name="amount" value={amount} onChange={setAmount} minorUnits={goal.minorUnits} autoFocus concealed={privacy.concealed} />}</Field>
           <Field label="Дата">{(id) => <input id={id} name="date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />}</Field>
         </div>
         <p className="muted">

@@ -1,4 +1,4 @@
-// Отдельный отрицательный сценарий PL-3. Ответ учебного сервера приходит после смены файла.
+// PL-3. Ответ учебного сервера приходит после смены файла.
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -11,7 +11,7 @@ test("Ответ о курсах для бюджета А не меняет бю
   const dir = await mkdtemp(join(tmpdir(), "kazna-rates-audit-"));
   let pending;
   const server = createServer((req, res) => {
-    if (req.url.includes("18/10/2026") || decodeURIComponent(req.url).includes("18/10/2026")) {
+    if (decodeURIComponent(req.url).includes("18/10/2026")) {
       pending = res;
     } else res.writeHead(503).end();
   });
@@ -52,4 +52,5 @@ test("Ответ о курсах для бюджета А не меняет бю
   assert.ok(Array.isArray(after));
   t.diagnostic(`Ответ ${status}. Курсов в Б до ответа ${before.length}, после ${after.length}`);
   assert.deepEqual(after, before);
+  assert.equal(status, "отклонён");
 });

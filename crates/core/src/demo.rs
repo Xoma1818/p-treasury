@@ -569,7 +569,8 @@ pub fn clear(conn: &mut Connection) -> Result<()> {
     settings::set(&tx, "demo_data", "0")?;
     crate::invest::set_plan(&tx, "", 0)?;
     tx.execute(
-        "UPDATE settings SET value = '' WHERE key = 'last_backup_at'",
+        "DELETE FROM settings WHERE key IN ('last_backup_at', 'vault_owner', 'vault_synced_at',
+          'vault_error', 'backup_verified_info', 'backup_verify_error', 'backup_verify_failed_at')",
         [],
     )?;
     tx.commit()?;
@@ -652,8 +653,10 @@ mod tests {
         let category = cat(db.conn(), "Общепит", "expense").unwrap();
         let day = "2026-10-20";
         crate::habits::goal::start(db.conn_mut(), &category, day, 0, day).unwrap();
+        settings::set(db.conn(), "vault_synced_at", "2026-10-20T01:00:00Z").unwrap();
         clear(db.conn_mut()).unwrap();
         let c = db.conn();
+        assert_eq!(settings::get(c, "vault_synced_at").unwrap(), None);
         assert!(crate::habits::goal::view(c, None, day).unwrap().is_none());
         assert!(!onboarding::is_done(c).unwrap() && !is_demo(c).unwrap());
         assert!(accounts::list(c, true).unwrap().is_empty());

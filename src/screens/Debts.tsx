@@ -19,7 +19,8 @@ import { ChangesList, History, HolidayForm, PlannedBlock, RateChangeForm, RowAmo
 import { ExportDialog, savedText } from "./debts/ExportDialog";
 import "./secondaryScreens.css";
 
-type View = { kind: "list" } | { kind: "detail"; id: string } | { kind: "plan"; example: boolean };
+type DebtOrigin = { id: string; scheduleId?: string };
+type View = { kind: "list"; focus?: DebtOrigin } | ({ kind: "detail" } & DebtOrigin) | { kind: "plan"; example: boolean };
 
 const STATUS: Record<ScheduleRow["status"], string> = { pending: "ожидается", paid: "оплачен", partial: "оплачен частично" };
 
@@ -34,14 +35,14 @@ export function Debts() {
 
   return (
     <section className="screen wide secondary-screen">
-      {view.kind === "list" && <DebtList open={(id) => setView({ kind: "detail", id })} onNew={() => setView({ kind: "plan", example: false })} onCalc={() => setView({ kind: "plan", example: true })} />}
-      {view.kind === "detail" && <DebtView id={view.id} back={() => setView({ kind: "list" })} payNow={jump?.id === view.id && jump.pay} />}
+      {view.kind === "list" && <DebtList focus={view.focus} open={(id, scheduleId) => setView({ kind: "detail", id, scheduleId })} onNew={() => setView({ kind: "plan", example: false })} onCalc={() => setView({ kind: "plan", example: true })} />}
+      {view.kind === "detail" && <DebtView id={view.id} back={() => setView({ kind: "list", focus: view })} payNow={jump?.id === view.id && jump.pay} />}
       {view.kind === "plan" && <LoanPlanner key={String(view.example)} example={view.example} back={() => setView({ kind: "list" })} onCreated={(id) => setView({ kind: "detail", id })} />}
     </section>
   );
 }
 
-function DebtList({ open, onNew, onCalc }: { open: (id: string) => void; onNew: () => void; onCalc: () => void }) {
+function DebtList({ open, onNew, onCalc, focus }: { open: (id: string, scheduleId?: string) => void; onNew: () => void; onCalc: () => void; focus?: DebtOrigin }) {
   const debts = useQuery({ queryKey: ["debts"], queryFn: api.listDebts });
   const summary = useQuery({ queryKey: ["debtSummary"], queryFn: api.debtSummary });
   const s = summary.data;
@@ -50,6 +51,7 @@ function DebtList({ open, onNew, onCalc }: { open: (id: string) => void; onNew: 
     <Money amount={amount} symbol={base.symbol} currencyCode={base.code} minorUnits={base.minorUnits} signed={signed} />
   );
   const list = debts.data ?? [];
+  const upcomingFocus = s?.upcoming.find(u => u.scheduleId === focus?.scheduleId);
 
   return (
     <>
@@ -104,9 +106,12 @@ function DebtList({ open, onNew, onCalc }: { open: (id: string) => void; onNew: 
           {s && s.upcoming.length === 0 && <p className="muted">Платежей по графику нет.</p>}
           <ul className="account-list">
             {s?.upcoming.map((u) => (
-              <li key={u.scheduleId} className={u.overdue ? "clickable over" : "clickable"} onClick={() => open(u.debtId)}>
+              <li key={u.scheduleId} className={u.overdue ? "clickable over" : "clickable"} onClick={() => open(u.debtId, u.scheduleId)}>
                 <span>
-                  <span className="main">{formatDate(u.dueDate)}</span> · {u.counterparty}
+                  <button type="button" className="link" autoFocus={upcomingFocus === u}
+                    aria-label={`Открыть долг «${u.counterparty}», платёж ${formatDate(u.dueDate)}`}>
+                    <span className="main">{formatDate(u.dueDate)}</span> · {u.counterparty}
+                  </button>
                   {u.overdue && <span className="badge over">просрочен</span>}
                 </span>
                 <Money amount={u.payment} symbol={u.currencySymbol} currencyCode={u.currencyCode} minorUnits={u.minorUnits} />
@@ -126,7 +131,10 @@ function DebtList({ open, onNew, onCalc }: { open: (id: string) => void; onNew: 
                 {list.map((d) => (
                   <tr key={d.id} className={d.status === "closed" ? "clickable archived" : "clickable"} data-testid="debt-row" data-name={d.counterparty} onClick={() => open(d.id)}>
                     <td>
-                      <div className="main">{d.counterparty}</div>
+                      <div className="main">
+                        <button type="button" className="link" autoFocus={!upcomingFocus && focus?.id === d.id}
+                          aria-label={`Открыть долг «${d.counterparty}»`}>{d.counterparty}</button>
+                      </div>
                       <div className="sub">
                         {d.direction === "lent" ? "Я дал" : "Я взял"} · {d.rateBp ? rateShort(d.rateBp, d.ratePeriod) : "без процентов"} · {REPAYMENTS[d.repaymentType].split(" (")[0].toLowerCase()}
                       </div>
@@ -256,7 +264,12 @@ function DebtView({ id, back, payNow }: { id: string; back: () => void; payNow?:
   const remove = useAction(() => api.deleteDebt(id), back);
   const removePayment = useAction((pid: string) => api.deleteDebtPayment(pid));
   const d = detail.data;
-  if (detail.error) return <p className="error">{String(detail.error)}</p>;
+  if (detail.error) return (
+    <>
+      <button className="link back" onClick={back} autoFocus><ChevronLeft size={16} /> Все долги</button>
+      <ErrorText error={String(detail.error)} />
+    </>
+  );
   if (!d) return null;
   const c = d.card;
   const m = (v: number) => <Money amount={v} symbol={c.currencySymbol} currencyCode={c.currencyCode} minorUnits={c.minorUnits} />;
@@ -267,7 +280,7 @@ function DebtView({ id, back, payNow }: { id: string; back: () => void; payNow?:
 
   return (
     <>
-      <button className="link back" onClick={back}>
+      <button className="link back" onClick={back} autoFocus={!dialog}>
         <ChevronLeft size={16} /> Все долги
       </button>
       <div className="screen-head">

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use budget_core::vault::{self, Found, Status};
-use budget_core::{backups, onboarding, settings, storage::Storage, time};
+use budget_core::{backups, onboarding, settings, time};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -17,15 +17,6 @@ mod footprint;
 pub use footprint::StorageFootprint;
 
 type CmdResult<T> = Result<T, String>;
-
-/// Название бюджета для имени копии: «Мой бюджет» или имя из списка файлов.
-fn budget_name(state: &AppState, db: &Storage) -> String {
-    crate::files::list(&state.data_dir, db.path())
-        .into_iter()
-        .find(|f| f.current && !f.main)
-        .map(|f| vault::safe_name(&f.name))
-        .unwrap_or_else(|| vault::MAIN_NAME.into())
-}
 
 /// Обновить папку для открытого бюджета. Ничего не делает, пока не пройден
 /// первый запуск (на новом компьютере сначала предлагаем перенос) и если папка
@@ -37,7 +28,7 @@ fn budget_name(state: &AppState, db: &Storage) -> String {
 pub fn sync(state: &AppState, only_if_due: bool) {
     static RUNNING: Mutex<()> = Mutex::new(());
     let Ok(_running) = RUNNING.lock() else { return };
-    let (copy, dir, name, origin) = {
+    let (copy, dir, name, origin, generation) = {
         let guard = state.lock_db();
         let Ok(db) = guard.as_ref() else { return };
         let c = db.conn();
@@ -50,9 +41,21 @@ pub fn sync(state: &AppState, only_if_due: bool) {
         let Ok(Some(dir)) = vault::dir(c, &state.vault_default) else {
             return;
         };
-        let name = budget_name(state, db);
+        let name = match crate::files::vault_name(&state.data_dir, db.path()) {
+            Ok(name) => name,
+            Err(error) => {
+                let _ = vault::record(c, &Err(budget_core::Error::Validation(error)));
+                return;
+            }
+        };
         match vault::sync_copy(c, &dir, &name) {
-            Ok(copy) => (copy, dir, name, db.path().to_path_buf()),
+            Ok(copy) => (
+                copy,
+                dir,
+                name,
+                db.path().to_path_buf(),
+                state.budget_generation.load(Ordering::SeqCst),
+            ),
             Err(e) => {
                 eprintln!("папка сохранности не обновлена: {e}");
                 let _ = vault::record(c, &Err(e));
@@ -72,7 +75,14 @@ pub fn sync(state: &AppState, only_if_due: bool) {
     // Пока строился Excel и шла проверка, могли открыть другой файл бюджета:
     // его статус не трогаем (сверяем файл базы, а не имя — имена бывают одинаковые).
     if let Ok(db) = guard.as_ref() {
-        if db.path() == origin {
+        if db.path() == origin
+            && generation == state.budget_generation.load(Ordering::SeqCst)
+            && vault::dir(db.conn(), &state.vault_default)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&dir)
+        {
             let _ = vault::record(db.conn(), &report);
             let _ = backups::record_verify_for(db, &origin, &verified);
         }
@@ -84,7 +94,7 @@ pub fn sync(state: &AppState, only_if_due: bool) {
 #[tauri::command(async)]
 pub fn verify_backup(state: State<AppState>, path: Option<String>) -> CmdResult<Status> {
     // Бюджет, для которого проверяем: итог запишется только в него.
-    let (file, origin) = {
+    let (file, origin, generation) = {
         let guard = state.lock_db();
         let db = guard.as_ref().map_err(|e| e.clone())?;
         let file = match path.filter(|p| !p.trim().is_empty()) {
@@ -93,10 +103,18 @@ pub fn verify_backup(state: State<AppState>, path: Option<String>) -> CmdResult<
                 let dir = vault::dir(db.conn(), &state.vault_default)
                     .map_err(|e| e.to_string())?
                     .ok_or("папка сохранности выключена: выберите файл копии")?;
-                dir.join(format!("{}.{}", budget_name(&state, db), vault::EXT))
+                dir.join(format!(
+                    "{}.{}",
+                    crate::files::vault_name(&state.data_dir, db.path())?,
+                    vault::EXT
+                ))
             }
         };
-        (file, db.path().to_path_buf())
+        (
+            file,
+            db.path().to_path_buf(),
+            state.budget_generation.load(Ordering::SeqCst),
+        )
     };
     let result = if file.exists() {
         backups::verify(&file)
@@ -109,7 +127,9 @@ pub fn verify_backup(state: State<AppState>, path: Option<String>) -> CmdResult<
     {
         let guard = state.lock_db();
         let db = guard.as_ref().map_err(|e| e.clone())?;
-        if !backups::record_verify_for(db, &origin, &result).map_err(|e| e.to_string())? {
+        if generation != state.budget_generation.load(Ordering::SeqCst)
+            || !backups::record_verify_for(db, &origin, &result).map_err(|e| e.to_string())?
+        {
             return Err(
                 "пока шла проверка, открыли другой бюджет: итог не записан, проверьте ещё раз"
                     .into(),
@@ -278,26 +298,24 @@ pub fn vault_scan(app: AppHandle, state: State<AppState>, dirs: Option<Vec<Strin
 }
 
 #[tauri::command(async)]
-pub fn vault_inspect(path: String) -> CmdResult<Found> {
-    vault::inspect_file(Path::new(&path)).map_err(|e| e.to_string())
+pub fn vault_inspect(path: String) -> CmdResult<backups::Reviewed<Found>> {
+    vault::review_file(Path::new(&path)).map_err(|e| e.to_string())
 }
 
 /// Перенести данные из найденной копии или «Всех данных». Текущие данные
 /// сохраняются страховочной копией. Возвращает путь к страховке.
 #[tauri::command(async)]
-pub fn vault_transfer(app: AppHandle, state: State<AppState>, found: Found) -> CmdResult<String> {
+pub fn vault_transfer(
+    app: AppHandle,
+    state: State<AppState>,
+    found: backups::Reviewed<Found>,
+) -> CmdResult<String> {
     let opts = state.open_options();
     let safety = crate::quick_window::during_replacement(&app, &state, || {
         let mut guard = state.lock_db();
         let safety = state.replace_data(&mut guard, |slot| {
             let db = slot.as_mut().map_err(|e| e.clone())?;
-            let path = Path::new(&found.path);
-            if found.kind == "excel" {
-                vault::restore_excel(db, path, &opts)
-            } else {
-                db.restore_from(path, &opts)
-            }
-            .map_err(|e| e.to_string())
+            vault::restore_reviewed(db, &found, &opts).map_err(|e| e.to_string())
         })?;
         let db = guard.as_mut().map_err(|e| e.clone())?;
         let c = db.conn();

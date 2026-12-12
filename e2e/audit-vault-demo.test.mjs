@@ -1,6 +1,7 @@
-// Отдельный отрицательный сценарий PL-1. Только учебные папки.
+// PL-1. Только учебные папки.
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readFile, readdir } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
@@ -32,14 +33,8 @@ test("Первый запуск с найденной копией и просм
   await waitText(browser, '[data-testid="transfer-offer"]', /Найдены сохранённые данные[\s\S]*операций\s*1\b/);
   await click(browser, "Посмотреть на примере");
   await browser.$('//main//h1[normalize-space()="Главная"]').waitForDisplayed({ timeout: 10000 });
-  // Дождаться как минимум одного прохода ежедневного планировщика (около 20 секунд).
-  await browser.pause(32000);
+  // Дождаться реальной записи, иначе выключенный планировщик дал бы ложный успех.
+  await browser.waitUntil(() => existsSync(join(vault, "Пример", name)), { timeout: 45000 });
   const after = await readFile(target);
-  if (!after.equals(before)) {
-    const history = join(vault, "Копии");
-    const files = await readdir(history);
-    const original = await Promise.all(files.map(async file => (await readFile(join(history, file))).equals(before)));
-    t.diagnostic(`Записей в истории ${files.length}, побайтовых копий исходного файла ${original.filter(Boolean).length}`);
-  }
   assert.ok(after.equals(before), "Демо изменило найденную копию без согласия на замену");
 });

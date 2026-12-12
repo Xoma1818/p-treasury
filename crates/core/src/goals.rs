@@ -162,38 +162,49 @@ pub fn create(conn: &Connection, input: &GoalInput) -> Result<String> {
 }
 
 pub fn update(conn: &Connection, id: &str, input: &GoalInput) -> Result<()> {
+    update_fields(conn, id, input, false)
+}
+
+fn update_fields(
+    conn: &Connection,
+    id: &str,
+    input: &GoalInput,
+    replace_funding: bool,
+) -> Result<()> {
     let (name, account, deadline) = check(conn, input)?;
-    let old: Option<(Option<String>, bool)> = conn
+    let old: Option<(Option<String>, bool, String, bool)> = conn
         .query_row(
-            "SELECT account_id, reserve FROM goals WHERE id = ?1",
+            "SELECT account_id, reserve, currency_code, monthly_amount IS NOT NULL FROM goals WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((old_account, old_reserve)) = old else {
+    let Some((old_account, old_reserve, old_currency, monthly)) = old else {
         return Err(Error::NotFound("цель"));
     };
+    if old_currency != input.currency_code {
+        let history: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM goal_deposits WHERE goal_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if history {
+            return invalid("у цели есть история пополнений, поэтому валюту изменить нельзя");
+        }
+        if monthly && !replace_funding && (account.is_none() || input.reserve) {
+            return invalid("укажите сумму ежемесячного пополнения в новой валюте цели");
+        }
+    }
     // Резерв без счёта (счёт удалили) считается обычной целью с отметками.
     let old_reserve = old_reserve && old_account.is_some();
-    if old_reserve != input.reserve || (input.reserve && old_account != account) {
-        let saved = deposits_sum(conn, id)?;
-        if saved != 0 {
-            if old_reserve && !input.reserve && account.is_some() {
-                return invalid(
-                    "сначала возьмите отложенное из резерва: у цели со счётом отметок не бывает",
-                );
-            }
-            if let (true, Some(acc)) = (input.reserve, &account) {
-                // Эта цель пока не входит в резервы счёта. Учитываем и
-                // запланированные отметки остальных целей.
-                let free = accounts::balance(conn, acc, Some(&time::today_local()))?
-                    - reserved_at(conn, acc, None)?;
-                if saved > free {
-                    return invalid(
-                        "на счёте не осталось столько свободных денег для этого резерва",
-                    );
-                }
-            }
+    if old_reserve && !input.reserve && account.is_some() && deposits_sum(conn, id)? != 0 {
+        return invalid(
+            "сначала возьмите отложенное из резерва: у цели со счётом отметок не бывает",
+        );
+    }
+    if input.reserve && (!old_reserve || old_account != account) {
+        if let Some(acc) = &account {
+            check_reserve(conn, acc, id, None)?;
         }
     }
     let n = conn.execute(
@@ -223,6 +234,18 @@ pub fn deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Res
     if amount == 0 {
         return invalid("введите сумму пополнения");
     }
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    add_deposit(conn, goal_id, date, amount)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn add_deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Result<()> {
     let row: Option<(Option<String>, bool)> = conn
         .query_row(
             "SELECT account_id, reserve FROM goals WHERE id = ?1",
@@ -233,13 +256,7 @@ pub fn deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Res
     match row {
         None => return Err(Error::NotFound("цель")),
         Some((Some(acc), true)) if amount > 0 => {
-            // Будущее изъятие не освобождает деньги сегодня. Уже назначенные
-            // пополнения также нельзя покрывать теми же деньгами дважды.
-            let reserved = reserved_at(conn, &acc, Some(date))?.max(reserved_at(conn, &acc, None)?);
-            let balance = accounts::balance(conn, &acc, Some(date))?;
-            if i128::from(amount) + i128::from(reserved) > i128::from(balance) {
-                return invalid("на счёте не осталось столько свободных денег");
-            }
+            check_reserve(conn, &acc, goal_id, Some((date, amount)))?;
         }
         Some((Some(_), false)) => {
             return invalid("цель привязана к счёту: пополняйте сам счёт переводом")
@@ -275,6 +292,58 @@ pub fn deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Res
     Ok(())
 }
 
+/// При пополнении добавляется одна отметка, при переносе цели — вся её история.
+/// Сверяем конец каждого дня с движениями по счёту или резервам. Дни, на которые
+/// правка не влияет, не блокируют её из-за прежнего дефицита на счёте.
+fn check_reserve(
+    conn: &Connection,
+    account: &str,
+    goal: &str,
+    deposit: Option<(&str, i64)>,
+) -> Result<()> {
+    let opening: i64 = conn.query_row(
+        "SELECT opening_balance FROM accounts WHERE id = ?1",
+        [account],
+        |r| r.get(0),
+    )?;
+    // Как в accounts::balance, начальный остаток учитывается и до даты открытия.
+    let mut stmt = conn.prepare(
+        "WITH changes(day, cash, held, added) AS (
+             SELECT date, CASE WHEN type IN ('income','adjustment') THEN amount ELSE -amount END, 0, 0
+             FROM transactions WHERE account_id = ?1 AND status = 'cleared'
+             UNION ALL
+             SELECT date, to_amount, 0, 0 FROM transactions
+             WHERE to_account_id = ?1 AND type = 'transfer' AND status = 'cleared'
+             UNION ALL
+             SELECT d.date, 0, d.amount, 0 FROM goal_deposits d JOIN goals g ON g.id = d.goal_id
+             WHERE g.account_id = ?1 AND g.reserve = 1 AND g.archived = 0
+             UNION ALL
+             SELECT date, 0, 0, amount FROM goal_deposits WHERE goal_id = ?2 AND ?3 IS NULL
+             UNION ALL
+             SELECT ?3, 0, 0, ?4 WHERE ?3 IS NOT NULL
+         )
+         SELECT day, sum(cash), sum(held), sum(added) FROM changes GROUP BY day ORDER BY day",
+    )?;
+    let mut rows = stmt.query(params![
+        account,
+        goal,
+        deposit.map(|d| d.0),
+        deposit.map(|d| d.1)
+    ])?;
+    let (mut free, mut added) = (i128::from(opening), 0i128);
+    while let Some(row) = rows.next()? {
+        free += i128::from(row.get::<_, i64>(1)?) - i128::from(row.get::<_, i64>(2)?);
+        added += i128::from(row.get::<_, i64>(3)?);
+        if added > 0 && added > free {
+            let day: String = row.get(0)?;
+            return invalid(format!(
+                "к концу дня {day} на счёте не хватит денег для резерва"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn deposits_sum(conn: &Connection, goal_id: &str) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(sum(amount), 0) FROM goal_deposits WHERE goal_id = ?1",
@@ -285,15 +354,10 @@ fn deposits_sum(conn: &Connection, goal_id: &str) -> Result<i64> {
 
 /// Сколько отложено в резервы на счёте к сегодняшней дате (в валюте счёта).
 pub fn reserved_on(conn: &Connection, account_id: &str) -> Result<i64> {
-    reserved_at(conn, account_id, Some(&time::today_local()))
-}
-
-fn reserved_at(conn: &Connection, account_id: &str, date: Option<&str>) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(sum(d.amount), 0) FROM goal_deposits d JOIN goals g ON g.id = d.goal_id
-         WHERE g.reserve = 1 AND g.archived = 0 AND g.account_id = ?1
-           AND (?2 IS NULL OR d.date <= ?2)",
-        params![account_id, date],
+         WHERE g.reserve = 1 AND g.archived = 0 AND g.account_id = ?1 AND d.date <= ?2",
+        params![account_id, time::today_local()],
         |r| r.get(0),
     )?)
 }
@@ -584,7 +648,7 @@ pub fn save_with_options(
     let tx = conn.transaction()?;
     let id = match id {
         Some(id) => {
-            update(&tx, id, input)?;
+            update_fields(&tx, id, input, funding.is_some())?;
             id.to_string()
         }
         None => create(&tx, input)?,

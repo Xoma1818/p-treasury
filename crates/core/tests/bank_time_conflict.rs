@@ -68,7 +68,9 @@ fn time_change_requires_review_and_skip_keeps_stamp_decision_and_rounding() {
     assert_eq!(row["timeConflict"]["existingStamp"], "2026-10-04T10:59:59");
     assert_eq!(row["timeConflict"]["incomingStamp"], "2026-10-04T11:00:00");
     assert_eq!(row["timeConflict"]["payee"], "Кофейня");
+    let unchanged = db.conn().total_changes();
     assert!(csv_import::import(db.conn_mut(), &file, true, None).is_err());
+    assert_eq!(db.conn().total_changes(), unchanged);
     let link = Decision::Link {
         transaction_id: old.clone(),
     };

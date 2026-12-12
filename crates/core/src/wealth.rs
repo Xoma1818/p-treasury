@@ -21,7 +21,7 @@ pub struct Cushion {
     pub base_symbol: String,
     /// Наличные, карты и вклады «в общем балансе» в основной валюте.
     pub liquid: i64,
-    /// Средние расходы в месяц; `None`, если прошлых месяцев с расходами нет.
+    /// Средние расходы в месяц. Суммы меньше минимальной единицы валюты не показываем.
     pub avg_monthly_expense: Option<i64>,
     /// На сколько месяцев хватит денег, в десятых (42 = 4,2 месяца).
     pub months_tenths: Option<i64>,
@@ -82,7 +82,7 @@ pub fn cushion(conn: &Connection, today: &str) -> Result<Cushion> {
             counted += 1;
         }
     }
-    let avg = (counted > 0 && total > 0).then(|| total / counted);
+    let avg = (counted > 0 && total >= counted).then(|| total / counted);
     let goal_months = settings::get(conn, "cushion_goal_months")?
         .and_then(|v| v.parse().ok())
         .unwrap_or(6);

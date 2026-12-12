@@ -230,14 +230,6 @@ fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::Reserve
     reserved
 }
 
-fn read_text(path: &Path) -> Result<String> {
-    let bytes = fs::read(path)?;
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-    String::from_utf8(bytes.to_vec()).map_err(|_| {
-        Error::Validation("файл не в кодировке UTF-8: сохраните его как «CSV UTF-8»".into())
-    })
-}
-
 /// Таблица Excel (`.xlsx`, `.xls`, `.ods`): лист, где в первой строке есть
 /// «Дата», «Тип», «Счёт», «Сумма» (иначе первый лист). Даты — `ДД.ММ.ГГГГ`,
 /// числа — с точкой, как их понимает разбор суммы.
@@ -249,9 +241,9 @@ fn is_book(path: &Path) -> bool {
     })
 }
 
-fn book_rows(path: &Path) -> Result<Vec<Vec<String>>> {
-    use calamine::{open_workbook_auto, Data, Reader};
-    let mut book = open_workbook_auto(path)
+fn book_rows(bytes: &[u8]) -> Result<Vec<Vec<String>>> {
+    use calamine::{open_workbook_auto_from_rs, Data, Reader};
+    let mut book = open_workbook_auto_from_rs(std::io::Cursor::new(bytes))
         .map_err(|e| Error::Validation(format!("не удалось открыть Excel: {e}")))?;
     let cell = |d: &Data| match d {
         Data::DateTime(dt) => {
@@ -294,11 +286,14 @@ fn book_rows(path: &Path) -> Result<Vec<Vec<String>>> {
 }
 
 /// Строки файла по шаблону операций: CSV (`;` или `,`) или Excel.
-pub(crate) fn read_table(path: &Path) -> Result<Vec<Vec<String>>> {
+pub(crate) fn read_table(path: &Path, bytes: &[u8]) -> Result<Vec<Vec<String>>> {
     if is_book(path) {
-        return book_rows(path);
+        return book_rows(bytes);
     }
-    let text = read_text(path)?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        Error::Validation("файл не в кодировке UTF-8: сохраните его как «CSV UTF-8»".into())
+    })?;
     let first = text.lines().next().unwrap_or("");
     let delimiter = if first.matches(';').count() >= first.matches(',').count() {
         b';'
@@ -540,14 +535,6 @@ pub(crate) fn lookup(conn: &Connection) -> Result<Lookup> {
     })
 }
 
-/// Разбор CSV; строки с неизвестной категорией без похожей попадут в
-/// загрузку только после `create_categories` (сразу — в `parse`).
-pub(crate) fn parse(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>, Refunds)> {
-    let (mut parsed, extra) = parse_full(conn, path)?;
-    create_categories(conn, &mut parsed, &extra.categories)?;
-    Ok((parsed, extra.refunds))
-}
-
 /// Создать недостающие категории и проставить их строкам (`(номер строки в
 /// `parsed`, категория)`). Одинаковые имена создаются один раз.
 pub(crate) fn create_categories(
@@ -613,7 +600,14 @@ pub(crate) fn create_categories(
 
 /// Разбор без записи в базу: строки и категории, которые нужно создать.
 pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>, Extra)> {
-    let mut table = read_table(path)?.into_iter();
+    parse_table(conn, read_table(path, &fs::read(path)?)?)
+}
+
+pub(crate) fn parse_table(
+    conn: &Connection,
+    rows: Vec<Vec<String>>,
+) -> Result<(Vec<Parsed>, Extra)> {
+    let mut table = rows.into_iter();
     let headers: Vec<String> = table
         .next()
         .unwrap_or_default()
@@ -1902,6 +1896,17 @@ fn apply_parsed(
         return invalid(format!(
             "в файле строк с ошибками: {errors}; исправьте их или загрузите только правильные"
         ));
+    }
+    // Не меняем даже временно счета и категории, пока не решены все
+    // расхождения времени. Это важно и при загрузке «без строк с ошибками».
+    if parsed.iter().any(|p| {
+        p.row.time_conflict.is_some()
+            && !matches!(
+                decisions.get(&p.row.line),
+                Some(BankImportDecision::Add | BankImportDecision::Skip)
+            )
+    }) {
+        return invalid(crate::import_log::BANK_REVIEW_REQUIRED);
     }
     // Если после ручного ответа в выписке остались только повторы, не
     // создаём новую историю импорта и не переписываем исходное время.

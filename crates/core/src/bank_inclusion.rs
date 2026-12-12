@@ -26,6 +26,8 @@ pub fn set(
     if accounts.is_empty() {
         return crate::error::invalid("у операции нет стороны на выбранном счёте");
     }
+    // В старой базе после смены типа могли остаться правила удалённой стороны.
+    discard_obsolete(&tx, &anchor)?;
     for account in accounts {
         match included {
             Some(value) => tx.execute(
@@ -41,6 +43,19 @@ pub fn set(
         };
     }
     tx.commit()?;
+    Ok(())
+}
+
+/// При смене типа сохраняем выбор оставшихся счетов и сторон исходной выписки.
+pub(crate) fn discard_obsolete(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM operation_inclusion AS o WHERE o.transaction_id = ?1
+         AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?1
+                         AND (o.account_id = t.account_id OR o.account_id = t.to_account_id))
+         AND NOT EXISTS (SELECT 1 FROM bank_leg_versions b
+                         WHERE b.transaction_id = ?1 AND b.account_id = o.account_id)",
+        [id],
+    )?;
     Ok(())
 }
 
@@ -107,20 +122,21 @@ pub(crate) fn change_accounts(conn: &Connection, id: &str, moves: &[(&str, &str)
                 "На новом счёте у этой операции другой выбор учёта по выписке. В журнале выберите «Все счета», нажмите «По умолчанию» у операции и повторите изменение.",
             );
         }
-        if let Some(included) = included {
-            rules.push((from, to, included));
-        }
+        rules.push((from, to, included));
     }
     // У освобождённого счёта может остаться исходная сторона выписки.
     // Её решение сохраняется и при последующем возврате на этот счёт.
-    for &(from, _, _) in &rules {
+    // На новом счёте также могло остаться старое ручное правило. Даже перенос
+    // выбора «По умолчанию» должен заменить его, не затрагивая выписку.
+    for &(from, to, _) in &rules {
         conn.execute(
-            "DELETE FROM operation_inclusion WHERE transaction_id=?1 AND account_id=?2
-             AND NOT EXISTS (SELECT 1 FROM bank_leg_versions b WHERE b.transaction_id=?1 AND b.account_id=?2)",
-            params![id, from],
+            "DELETE FROM operation_inclusion AS o WHERE o.transaction_id=?1 AND o.account_id IN (?2,?3)
+             AND NOT EXISTS (SELECT 1 FROM bank_leg_versions b WHERE b.transaction_id=?1 AND b.account_id=o.account_id)",
+            params![id, from, to],
         )?;
     }
     for (_, to, included) in rules {
+        let Some(included) = included else { continue };
         conn.execute(
             "INSERT INTO operation_inclusion(transaction_id,account_id,included) VALUES (?1,?2,?3)
              ON CONFLICT(transaction_id,account_id) DO NOTHING",

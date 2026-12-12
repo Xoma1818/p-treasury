@@ -77,7 +77,7 @@ pub(crate) struct Op {
 
 /// Крупнее не разбираем: выписка за год — десятки килобайт, а в «Загрузках»
 /// бывают большие PDF, которые не выписки.
-const MAX_FILE: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 8 * 1024 * 1024;
 
 fn ext(path: &Path) -> String {
     path.extension()
@@ -90,17 +90,24 @@ pub(crate) fn read(path: &Path) -> Result<Option<(Bank, Vec<Op>)>> {
     if fs::metadata(path)?.len() > MAX_FILE {
         return Ok(None);
     }
+    read_bytes(path, &fs::read(path)?)
+}
+
+pub(crate) fn read_bytes(path: &Path, bytes: &[u8]) -> Result<Option<(Bank, Vec<Op>)>> {
+    if bytes.len() as u64 > MAX_FILE {
+        return Ok(None);
+    }
     match ext(path).as_str() {
         "csv" => {
-            let text = decode(&fs::read(path)?);
+            let text = decode(bytes);
             Ok(tbank_header(text.lines().next().unwrap_or(""))
                 .then(|| tbank_csv(&text))
                 .transpose()?
                 .map(|ops| (Bank::Tbank, ops)))
         }
-        "xlsx" | "xls" => Ok(tbank_xlsx(path)?.map(|ops| (Bank::Tbank, ops))),
+        "xlsx" | "xls" => Ok(tbank_xlsx(bytes)?.map(|ops| (Bank::Tbank, ops))),
         "pdf" => {
-            let lines = pdf_lines(&fs::read(path)?)?;
+            let lines = pdf_lines(bytes)?;
             Ok(sber_pdf(&lines).map(|ops| (Bank::Sber, ops)))
         }
         _ => Ok(None),
@@ -250,12 +257,9 @@ fn tbank_csv(text: &str) -> Result<Vec<Op>> {
     tbank_rows(rows, 1)
 }
 
-fn tbank_xlsx(path: &Path) -> Result<Option<Vec<Op>>> {
+fn tbank_xlsx(bytes: &[u8]) -> Result<Option<Vec<Op>>> {
     use calamine::{open_workbook_auto_from_rs, Data, Reader};
-    // Временный отказ доступа должен дойти до автосканирования отдельно от
-    // успешно прочитанного файла постороннего формата.
-    let bytes = fs::read(path)?;
-    let Ok(mut book) = open_workbook_auto_from_rs(std::io::Cursor::new(bytes.as_slice())) else {
+    let Ok(mut book) = open_workbook_auto_from_rs(std::io::Cursor::new(bytes)) else {
         return Ok(None);
     };
     let Some(Ok(range)) = book.worksheet_range_at(0) else {
@@ -448,8 +452,7 @@ pub(crate) fn sber_pdf(lines: &[Line]) -> Option<Vec<Op>> {
     for line in lines {
         let text = line.text();
         if let Some(c) = first.captures(&text) {
-            let sum = c[4].to_string();
-            let signed = sum.starts_with(['+', '-', '−']);
+            let sum = &c[4];
             let income = if account_mode {
                 !sum.starts_with(['-', '−'])
             } else {
@@ -461,7 +464,7 @@ pub(crate) fn sber_pdf(lines: &[Line]) -> Option<Vec<Op>> {
                 rounded_total: None,
                 date: crate::csv_import::parse_date(&c[1]).unwrap_or_default(),
                 source_stamp: None,
-                amount: if signed { sum[1..].to_string() } else { sum },
+                amount: sum.strip_prefix(['+', '-', '−']).unwrap_or(sum).to_owned(),
                 income,
                 currency: None,
                 category: c[3].to_string(),
@@ -2633,10 +2636,18 @@ fn mark_repeats(
             let Some(input) = row.input.as_ref() else {
                 continue;
             };
-            if matches.is_empty() || input.kind != "expense" || row.row.transfer_group.is_some() {
+            if input.kind != "expense" || row.row.transfer_group.is_some() {
                 continue;
             }
-            row.row.time_conflict = shifted_purchase(conn, input, op, matches, &seen, times)?;
+            row.row.time_conflict = shifted_purchase(
+                conn,
+                input,
+                op,
+                matches,
+                &seen,
+                times,
+                row.row.unpaired_own_transfer,
+            )?;
         }
     }
     extra.categories.retain(|(i, _)| parsed[*i].input.is_some());
@@ -2653,7 +2664,9 @@ fn shifted_purchase(
     matches: &[RepeatMatch],
     seen: &HashMap<String, HashSet<RepeatSource>>,
     times: &StatementTimes,
+    unpaired_own: bool,
 ) -> Result<Option<crate::csv_import::TimeConflict>> {
+    use chrono::Timelike;
     let (Some(stamp), Some(stored)) = (&op.source_stamp, times.stamps.get(&input.account_id))
     else {
         return Ok(None);
@@ -2661,8 +2674,22 @@ fn shifted_purchase(
     let Some(incoming) = stamp.parse::<chrono::NaiveDateTime>().ok() else {
         return Ok(None);
     };
+    // Соседний день участвует только в ручном выборе. Точные совпадения
+    // самой выписки уже распределены, в том числе у строк ниже по списку.
+    let adjacent = match incoming.num_seconds_from_midnight() {
+        0 => incoming.date().pred_opt(),
+        86_399 => incoming.date().succ_opt(),
+        _ => None,
+    };
+    let neighbours = if let Some(date) = adjacent {
+        let mut other = input.clone();
+        other.date = date.to_string();
+        existing_sources(conn, &other, Some(&op.payee), Some(unpaired_own))?
+    } else {
+        Vec::new()
+    };
     let mut previous = Vec::new();
-    for candidate in matches {
+    for candidate in matches.iter().chain(&neighbours) {
         let source = &candidate.source;
         if !candidate.exact
             || source.deleted
@@ -2692,7 +2719,7 @@ fn shifted_purchase(
                 params![
                     anchor,
                     input.account_id,
-                    input.date,
+                    at.date().to_string(),
                     -input.amount,
                     op.category,
                     op.in_analytics,
@@ -2728,6 +2755,36 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("testdata")
             .join(name)
+    }
+
+    #[test]
+    fn sber_signs_set_direction_without_changing_the_amount() {
+        for (title, unsigned_income) in [("карте", false), ("платёжному счёту", true)]
+        {
+            let line = |text| Line {
+                x: 0.0,
+                parts: vec![(0.0, text)],
+            };
+            let mut lines = vec![line(format!("Сбер. Выписка по {title}"))];
+            for sign in ["−", "-", "+", ""] {
+                lines.push(line(format!("20.10.2026 10:30 Кафе {sign}42,50 100,00")));
+                lines.push(line("20.10.2026 Кофейня".to_string()));
+            }
+            let ops = sber_pdf(&lines).unwrap();
+            let actual: Vec<_> = ops
+                .iter()
+                .map(|op| (op.income, op.amount.as_str()))
+                .collect();
+            assert_eq!(
+                actual,
+                [
+                    (false, "42,50"),
+                    (false, "42,50"),
+                    (true, "42,50"),
+                    (unsigned_income, "42,50")
+                ]
+            );
+        }
     }
 
     #[test]

@@ -45,7 +45,9 @@ export function FxGain({ period }: { period: Period }) {
                   title="Показать операции счёта за период"
                   onClick={() => showTransactions({ accountId: a.accountId, dateFrom: period.start, dateTo: period.end })}
                 >
-                  <td className="main">{a.name}</td>
+                  <td className="main">
+                    <button type="button" className="link" aria-label={`Открыть операции счёта «${a.name}» за период`}>{a.name}</button>
+                  </td>
                   <td className="num">
                     <Money amount={a.endBalance} symbol={a.currencySymbol} minorUnits={a.minorUnits} />
                   </td>

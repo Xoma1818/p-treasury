@@ -24,6 +24,9 @@ pub struct PeriodSummary {
     pub missing_rates: Vec<String>,
     #[serde(skip)]
     pub(crate) missing_income_rate: bool,
+    /// Уже вычтено из расходов по курсу на дату учёта возврата.
+    #[serde(skip)]
+    pub(crate) refunds: i64,
 }
 
 pub fn period_summary(conn: &Connection, from: &str, to: &str) -> Result<PeriodSummary> {
@@ -57,7 +60,15 @@ pub fn period_summary(conn: &Connection, from: &str, to: &str) -> Result<PeriodS
         };
         match kind.as_str() {
             "income" => out.income += v,
-            "expense" => out.expense += v,
+            "expense" => {
+                out.expense += v;
+                // В txn_by_month только возвраты дают отрицательный расход.
+                if v < 0 {
+                    out.refunds = out.refunds.checked_sub(v).ok_or_else(|| {
+                        Error::InvalidAmount("слишком большая сумма возвратов".into())
+                    })?;
+                }
+            }
             _ => out.adjustments += v,
         }
     }
@@ -298,6 +309,15 @@ pub fn by_month_in(
         periods.push(budgets::period(&month, day)?);
         month = budgets::shift_month(&month, 1)?;
     }
+    by_periods(conn, periods, filter)
+}
+
+/// Последовательные месяцы отчёта, включая неполный последний месяц.
+pub(crate) fn by_periods(
+    conn: &Connection,
+    periods: Vec<Period>,
+    filter: &ReportFilter,
+) -> Result<MonthsReport> {
     // Один проход по операциям всего диапазона вместо запроса на каждый месяц
     // (на 50 000 операций — в разы быстрее); суммы те же, что у period_summary.
     let mut sums = vec![PeriodSummary::default(); periods.len()];

@@ -67,6 +67,28 @@ pub(super) fn safety_copy(
         Some(v) => (PRE_MIGRATION_PREFIX, format!("v{v}-")),
         None => ("before-restore", String::new()),
     };
+    write_safety(conn, opts, prefix, &version, stamp, source)
+}
+
+pub fn backup_before_install(conn: &Connection, opts: &OpenOptions) -> Result<PathBuf> {
+    write_safety(
+        conn,
+        opts,
+        "before-app-update",
+        "",
+        &crate::time::file_stamp(),
+        Path::new(conn.path().unwrap_or_default()),
+    )
+}
+
+fn write_safety(
+    conn: &Connection,
+    opts: &OpenOptions,
+    prefix: &str,
+    version: &str,
+    stamp: &str,
+    source: &Path,
+) -> Result<PathBuf> {
     let id = uuid::Uuid::now_v7().simple();
     let path = opts
         .backup_dir
@@ -167,6 +189,26 @@ fn prune(dir: &Path, prefix: &str, keep: usize, protected: &[&Path]) -> Result<(
 mod tests {
     use super::*;
     use crate::storage::{Storage, MIGRATIONS};
+
+    #[test]
+    fn install_snapshots_rotate_only_after_a_new_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = OpenOptions {
+            backup_dir: dir.path().to_path_buf(),
+            keep_backups: 2,
+        };
+        let db = Storage::open_in_memory().unwrap();
+        let unrelated = dir.path().join("before-app-update-personal.db");
+        fs::write(&unrelated, "untouched").unwrap();
+        let first = backup_before_install(db.conn(), &opts).unwrap();
+        let second = backup_before_install(db.conn(), &opts).unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+        let latest = backup_before_install(db.conn(), &opts).unwrap();
+        crate::backups::verify(&latest).unwrap();
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "untouched");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
 
     #[test]
     fn unavailable_safety_folder_stops_migration_and_replacement() {

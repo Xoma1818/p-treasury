@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type Asset, type AssetKind } from "../lib/api";
 import { formatDate, today } from "../lib/dates";
-import { parseAmount } from "../lib/money";
-import { useCurrencies, useSettings } from "../lib/queries";
+import { useSettings } from "../lib/queries";
 import { useAction } from "../lib/useAction";
 import { AmountInput, amountText, Field } from "./Fields";
+import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
+import { CurrencyWarning, useFormCurrency } from "./FormCurrency";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
 import { Hint } from "./Hint";
@@ -39,7 +40,7 @@ export function AssetsCard() {
             {assets.map((a) => (
               <tr key={a.id} data-testid="asset-row" className="clickable" onClick={() => setEditing(a)}>
                 <td>
-                  <div className="main">{a.name}</div>
+                  <button type="button" className="link main" aria-label={`Изменить имущество «${a.name}»`}>{a.name}</button>
                   <div className="sub">
                     {ASSET_KINDS[a.kind]} · оценка на {formatDate(a.valuedOn)}
                     {a.history.length > 1 && <AssetTrend asset={a} />}
@@ -73,12 +74,13 @@ function AssetTrend({ asset }: { asset: Asset }) {
 }
 
 function AssetForm({ asset, onClose }: { asset: Asset | null; onClose: () => void }) {
-  const currencies = useCurrencies().data ?? [];
-  const base = useSettings().data?.base_currency ?? "RUB";
+  const privacy = useFormAmounts(asset?.id ?? "new-asset");
+  const base = useSettings().data?.base_currency;
   const [name, setName] = useState(asset?.name ?? "");
   const [kind, setKind] = useState<AssetKind>(asset?.kind ?? "realty");
-  const [currencyCode, setCurrency] = useState(asset?.currencyCode ?? base);
-  const minor = currencies.find((c) => c.code === currencyCode)?.minorUnits ?? 2;
+  const [currency, setCurrency] = useState(asset?.currencyCode);
+  const currencyCode = currency ?? base ?? "";
+  const { currencies, selected, minor, parse } = useFormCurrency(currencyCode, asset);
   const [value, setValue] = useState(amountText(asset?.value ?? null, asset?.minorUnits));
   const [date, setDate] = useState(today());
   const [note, setNote] = useState(asset?.note ?? "");
@@ -92,7 +94,8 @@ function AssetForm({ asset, onClose }: { asset: Asset | null; onClose: () => voi
   );
   const remove = useAction(() => api.deleteAsset(asset!.id), onClose);
   const submit = () => {
-    const v = parseAmount(value, minor);
+    if (minor == null) return;
+    const v = parse(value, asset?.value);
     if (v === null || v < 0) return save.setError("Введите оценку стоимости");
     save.run(v);
   };
@@ -118,6 +121,7 @@ function AssetForm({ asset, onClose }: { asset: Asset | null; onClose: () => voi
           <Field label="Валюта">
             {(id) => (
               <select id={id} name="assetCurrency" value={currencyCode} onChange={(e) => setCurrency(e.target.value)}>
+                {!selected && <option value={currencyCode}>{currencyCode || "Выберите валюту"}</option>}
                 {currencies.map((c) => (
                   <option key={c.code} value={c.code}>
                     {c.code} · {c.name}
@@ -127,9 +131,11 @@ function AssetForm({ asset, onClose }: { asset: Asset | null; onClose: () => voi
             )}
           </Field>
         </div>
+        {!selected && <CurrencyWarning code={currencyCode} />}
+        <FormAmountsToggle privacy={privacy} />
         <div className="row">
           <Field label={asset ? "Новая оценка" : "Стоимость"} hint="Сколько можно выручить сейчас, примерно.">
-            {(id) => <AmountInput id={id} name="assetValue" value={value} onChange={setValue} minorUnits={minor} />}
+            {(id) => <AmountInput id={id} name="assetValue" value={value} onChange={setValue} minorUnits={minor} concealed={privacy.concealed} disabled={minor == null} />}
           </Field>
           <Field label="На дату">{(id) => <input id={id} name="assetDate" type="date" value={date} onChange={(e) => setDate(e.target.value)} />}</Field>
         </div>
@@ -157,7 +163,7 @@ function AssetForm({ asset, onClose }: { asset: Asset | null; onClose: () => voi
           <button type="button" className="btn" onClick={onClose}>
             Отмена
           </button>
-          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy}>
+          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy || minor == null}>
             Сохранить
           </button>
         </div>

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-pub use backup::{backup_to, prune_backups};
+pub use backup::{backup_before_install, backup_to, prune_backups};
 pub use migrations::{migrate, Migration, LATEST_VERSION, MIGRATIONS};
 
 use crate::{time, Error, Result};
@@ -89,9 +89,14 @@ impl Storage {
 
     /// База в памяти для тестов.
     pub fn open_in_memory() -> Result<Self> {
+        Self::open_in_memory_with(MIGRATIONS)
+    }
+
+    /// Для книги старой версии сначала нужна исходная схема, без новых полей.
+    pub(crate) fn open_in_memory_with(migrations: &[Migration]) -> Result<Self> {
         let mut conn = Connection::open_in_memory()?;
         configure(&conn)?;
-        migrate(&mut conn, MIGRATIONS)?;
+        migrate(&mut conn, migrations)?;
         ensure_indexes(&conn)?;
         Ok(Self {
             conn,
@@ -104,13 +109,34 @@ impl Storage {
     /// проходит те же миграции, что и при настоящем восстановлении. Рабочие
     /// данные и файл копии не меняются.
     pub fn rehearse_restore(src: &Path) -> Result<Self> {
+        Self::upgrade_snapshot(Self::read_snapshot(src, None)?)
+    }
+
+    /// Читаем согласованное состояние SQLite, включая подтверждённые страницы WAL.
+    /// Размер и содержимое фиксируются одной транзакцией чтения.
+    pub(crate) fn read_snapshot(src: &Path, max_bytes: Option<u64>) -> Result<Connection> {
+        let mut source =
+            Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = source.transaction()?;
+        if let Some(limit) = max_bytes {
+            let pages: i64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
+            let size: i64 = tx.pragma_query_value(None, "page_size", |r| r.get(0))?;
+            if pages.saturating_mul(size) as u64 > limit {
+                return crate::error::invalid(format!(
+                    "Объём копии превышает {} МиБ. Текущий бюджет сохранён.",
+                    limit / (1024 * 1024)
+                ));
+            }
+        }
         let mut conn = Connection::open_in_memory()?;
         {
-            let source =
-                Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let backup = rusqlite::backup::Backup::new(&source, &mut conn)?;
+            let backup = rusqlite::backup::Backup::new(&tx, &mut conn)?;
             backup.run_to_completion(256, std::time::Duration::from_millis(0), None)?;
         }
+        Ok(conn)
+    }
+
+    pub(crate) fn upgrade_snapshot(mut conn: Connection) -> Result<Self> {
         configure(&conn)?;
         let version = schema_version(&conn)?;
         if !(1..=LATEST_VERSION).contains(&version) {
@@ -154,11 +180,21 @@ impl Storage {
     pub fn restore_from(&mut self, src: &Path, opts: &OpenOptions) -> Result<PathBuf> {
         crate::backups::inspect(src)?;
         crate::backups::check_integrity(src)?;
-        let mut prepared = Self::rehearse_restore(src).map_err(|e| {
+        let prepared = Self::rehearse_restore(src).map_err(|e| {
             Error::Validation(format!(
                 "копию не удалось обновить до текущей версии, данные не изменены: {e}"
             ))
         })?;
+        self.restore_prepared(prepared, src, opts)
+    }
+
+    /// Общий путь для проверенного файла SQLite и книги после миграций.
+    pub(crate) fn restore_prepared(
+        &mut self,
+        mut prepared: Self,
+        src: &Path,
+        opts: &OpenOptions,
+    ) -> Result<PathBuf> {
         let violations: i64 = prepared.conn.query_row(
             "SELECT count(*) FROM pragma_foreign_key_check",
             [],
@@ -199,23 +235,23 @@ impl Storage {
             self.conn
                 .pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
         }
-        {
-            // Все страницы переносятся под одной блокировкой записи и
-            // фиксируются в конце: при ошибке рабочая база не меняется.
-            let backup = rusqlite::backup::Backup::new(&prepared.conn, &mut self.conn)?;
-            match backup.step(-1)? {
-                rusqlite::backup::StepResult::Done => {}
-                _ => {
-                    return Err(Error::Validation(
-                        "рабочая база занята, данные не изменены; повторите восстановление".into(),
-                    ))
-                }
-            }
-        }
+        prepared.copy_into(&mut self.conn)?;
         configure(&self.conn)?;
         migrate(&mut self.conn, MIGRATIONS)?;
         ensure_indexes(&self.conn)?;
         Ok(safety)
+    }
+
+    /// Все страницы переносятся под одной блокировкой записи и фиксируются
+    /// в конце. При ошибке целевая база не меняется.
+    pub(crate) fn copy_into(&self, dest: &mut Connection) -> Result<()> {
+        let backup = rusqlite::backup::Backup::new(&self.conn, dest)?;
+        match backup.step(-1)? {
+            rusqlite::backup::StepResult::Done => Ok(()),
+            _ => crate::error::invalid(
+                "рабочая база занята, данные не изменены. Повторите восстановление",
+            ),
+        }
     }
 
     pub fn pre_migration_backup(&self) -> Option<&Path> {

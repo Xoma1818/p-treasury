@@ -334,11 +334,11 @@ fn update_fields(
         }
         crate::events::ensure_exists(conn, event)?;
     }
-    let account_change = old.kind == input.kind
-        && (old.account_id != input.account_id || old.to_account_id != c.to_account_id);
+    let type_change = old.kind != input.kind;
+    let account_change = old.account_id != input.account_id || old.to_account_id != c.to_account_id;
     // Внутри импорта транзакция уже открыта. Ручная правка смены счёта
     // сохраняет реквизиты и правило аналитики одним коммитом.
-    let tx = (account_change && conn.is_autocommit())
+    let tx = ((type_change || account_change) && conn.is_autocommit())
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     crate::refunds::purchase_edited(
@@ -350,6 +350,11 @@ fn update_fields(
         c.category_id.as_deref(),
         &input.account_id,
     )?;
+    // В старой базе на новом счёте мог остаться выбор давно удалённой
+    // стороны перевода. После UPDATE она уже выглядит действующей.
+    if type_change {
+        crate::bank_inclusion::discard_obsolete(conn, id)?;
+    }
     conn.execute(
         "UPDATE transactions SET type = ?2, date = ?3, account_id = ?4, amount = ?5, category_id = ?6,
                 to_account_id = ?7, to_amount = ?8, payee = ?9, note = ?10, updated_at = ?11,
@@ -373,7 +378,9 @@ fn update_fields(
             event_id
         ],
     )?;
-    if account_change {
+    if type_change {
+        crate::bank_inclusion::discard_obsolete(conn, id)?;
+    } else if account_change {
         let source = (old.account_id.as_str(), input.account_id.as_str());
         if let (Some(from), Some(to)) = (old.to_account_id.as_deref(), c.to_account_id.as_deref()) {
             crate::bank_inclusion::change_accounts(conn, id, &[source, (from, to)])?;
@@ -592,7 +599,7 @@ const SELECT: &str =
     "SELECT t.id, t.type, t.date, t.account_id, a.name, ca.symbol, ca.minor_units, t.amount,
         t.to_account_id, ta.name, ct.symbol, ct.minor_units, t.to_amount, t.category_id,
         CASE WHEN p.name IS NULL THEN c.name ELSE p.name || ' → ' || c.name END,
-        t.payee, t.note, t.debt_id, t.event_id, e.name, t.split_id, t.spread_months,
+        t.payee, t.note, t.debt_id, e.id, e.name, t.split_id, t.spread_months,
         (SELECT group_concat(name, char(31)) FROM
             (SELECT g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
              WHERE tt.transaction_id = t.id ORDER BY g.name)),
@@ -609,7 +616,8 @@ const SELECT: &str =
  LEFT JOIN currencies ct ON ct.code = ta.currency_code
  LEFT JOIN categories c ON c.id = t.category_id
  LEFT JOIN categories p ON p.id = c.parent_id
- LEFT JOIN events e ON e.id = t.event_id
+ LEFT JOIN events e ON e.id = CASE WHEN t.refund_of IS NULL THEN t.event_id
+                     ELSE (SELECT event_id FROM transactions WHERE id = t.refund_of) END
  LEFT JOIN operation_inclusion o ON o.transaction_id=CASE WHEN t.split_id IS NULL THEN t.id
      ELSE (SELECT min(part.id) FROM transactions part WHERE part.split_id=t.split_id) END
      AND o.account_id=t.account_id
@@ -665,6 +673,8 @@ pub fn get(conn: &Connection, id: &str) -> Result<Txn> {
 }
 
 const CLEARED: &str = "t.status = 'cleared'";
+const JOURNAL_EVENT: &str = "CASE WHEN t.refund_of IS NULL THEN t.event_id
+    ELSE (SELECT event_id FROM transactions WHERE id = t.refund_of) END";
 
 /// Условие WHERE и его параметры для фильтра.
 pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
@@ -674,7 +684,8 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
         wh.push("t.id NOT IN (SELECT id FROM analytics_excluded_transactions)".into());
     }
     if counted && f.budget_month.is_some() {
-        wh.push(crate::budgets::ACTUAL_SCOPE.to_string());
+        wh.push(format!("{JOURNAL_EVENT} IS NULL"));
+        wh.push(crate::budgets::ACCOUNT_SCOPE.to_string());
     }
     let mut args: Vec<Value> = Vec::new();
     let mut arg = |v: Value| {
@@ -753,7 +764,7 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
         wh.push(format!("(t.category_id = {p} OR c.parent_id = {p})"));
     }
     if let Some(e) = &f.event_id {
-        wh.push(format!("t.event_id = {}", arg(e.clone().into())));
+        wh.push(format!("{JOURNAL_EVENT} = {}", arg(e.clone().into())));
     }
     if let Some(p) = f.payee.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         wh.push(format!(

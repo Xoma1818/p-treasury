@@ -1327,6 +1327,13 @@ const SOURCE_KEYS: &str = "(SELECT json_group_array(json_object(
     FROM import_keys WHERE transaction_id = t.id)";
 const OWNER_SOURCE: &str = "(SELECT by_rule FROM transfer_decisions
     WHERE transaction_id=t.id AND account_id=t.account_id)";
+// SQLite 3.54 снимает подтип JSON с результата скалярного подзапроса.
+// Явно передаём массивы в json_object, иначе json_each при отмене получит
+// одну строку со всем списком вместо отдельных идентификаторов.
+const ATTACHED_IDS: &str = "'notes', json((SELECT json_group_array(id) FROM notes
+    WHERE transaction_id = t.id)),
+    'occurrences', json((SELECT json_group_array(id) FROM reminder_occurrences
+    WHERE transaction_id = t.id))";
 
 /// В старом снимке свойства нет. В новом null означает отсутствие ответа,
 /// 0 — ручное решение, 1 — решение по правилу на дату импорта.
@@ -1375,10 +1382,7 @@ fn remember_side(conn: &Connection, transfer: &str, side_id: &str) -> Result<()>
                     json_object(
                       'ownerSource', {OWNER_SOURCE},
                       'keys', json({SOURCE_KEYS}),
-                      'notes', (SELECT json_group_array(id) FROM notes
-                                WHERE transaction_id = t.id),
-                      'occurrences', (SELECT json_group_array(id) FROM reminder_occurrences
-                                      WHERE transaction_id = t.id))
+                      {ATTACHED_IDS})
              FROM transactions t WHERE id = ?2"
         ),
         params![transfer, side_id],
@@ -1540,10 +1544,7 @@ fn remember_convert(
                      WHERE transaction_id = t.id),
                     json_object(
                       'ownerSource', {OWNER_SOURCE},
-                      'notes', (SELECT json_group_array(id) FROM notes
-                                WHERE transaction_id = t.id),
-                      'occurrences', (SELECT json_group_array(id) FROM reminder_occurrences
-                                      WHERE transaction_id = t.id)),
+                      {ATTACHED_IDS}),
                     {SOURCE_KEYS}
              FROM transactions t WHERE id = ?2"
         ),
@@ -2755,6 +2756,73 @@ mod tests {
     fn note_of(c: &Connection) -> Option<String> {
         c.query_row("SELECT transaction_id FROM notes", [], |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn undoing_conversion_restores_note_and_paid_reminder_to_absorbed_side() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let (a, b) = (account(c, "А"), account(c, "Б"));
+        let out = op(
+            "expense",
+            "2026-10-10",
+            &a,
+            500,
+            &cat(c, "Прочие расходы"),
+            "",
+        );
+        let inc = op(
+            "income",
+            "2026-10-10",
+            &b,
+            500,
+            &cat(c, "Прочие доходы"),
+            "",
+        );
+        let side = transactions::create(c, &out).unwrap();
+        let kept = transactions::create(c, &inc).unwrap();
+        c.execute(
+            "INSERT INTO notes(id,body,transaction_id,created_at,updated_at)
+             VALUES ('n','Оплата',?1,?2,?2)",
+            params![side, time::now_utc()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO reminders(id,title,start_at,created_at,updated_at)
+             VALUES ('r','Оплата','2026-10-10T09:00',?1,?1)",
+            [time::now_utc()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO reminder_occurrences(id,source,reminder_id,scheduled_at,status,transaction_id)
+             VALUES ('p','reminder','r','2026-10-10T09:00','done',?1)",
+            [&side],
+        )
+        .unwrap();
+        let paid = || {
+            c.query_row(
+                "SELECT transaction_id FROM reminder_occurrences WHERE status='done'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        let batch = save(c, Origin::Manual, "both.csv", None, &[], 0).unwrap();
+        let transfer = TxnInput {
+            kind: "transfer".into(),
+            category_id: None,
+            to_account_id: Some(b.clone()),
+            to_amount: Some(out.amount),
+            ..out
+        };
+        convert_to_transfer(c, &batch.import_id, &kept, transfer, Some(&side)).unwrap();
+        assert_eq!(note_of(c).as_ref(), Some(&kept));
+        assert_eq!(paid().as_ref(), Some(&kept));
+        undo(c, &batch.import_id).unwrap();
+        assert_eq!(note_of(c).as_ref(), Some(&side));
+        assert_eq!(paid().as_ref(), Some(&side));
+        assert_eq!((bal(c, &a), bal(c, &b)), (-500, 500));
     }
 
     #[test]

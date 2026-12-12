@@ -178,14 +178,6 @@ pub fn get(conn: &Connection, month: &str, today: &str) -> Result<MonthReview> {
         })
         .collect();
     over.sort_by_key(|l| std::cmp::Reverse(l.actual - l.limit));
-    let refunds: i64 = conn.query_row(
-        "SELECT COALESCE(-sum(t.amount), 0) FROM txn_by_month t
-         JOIN transactions o ON o.id = t.id
-         WHERE o.refund = 1 AND t.status = 'cleared' AND t.date BETWEEN ?1 AND ?2
-           AND (SELECT currency_code FROM accounts WHERE id = t.account_id) = ?3",
-        params![p.start, p.end, s.base_currency],
-        |r| r.get(0),
-    )?;
     let open_matches: i64 =
         conn.query_row("SELECT count(*) FROM import_suggestions", [], |r| r.get(0))?;
     let planned_left: i64 = conn.query_row(
@@ -206,7 +198,7 @@ pub fn get(conn: &Connection, month: &str, today: &str) -> Result<MonthReview> {
         expense: s.expense,
         saved: s.income - s.expense,
         savings_rate: s.savings_rate,
-        refunds,
+        refunds: s.refunds,
         forecast,
         over,
         has_budget: b.id.is_some(),

@@ -72,18 +72,38 @@ pub fn create(conn: &Connection, input: &AssetInput) -> Result<String> {
     let (name, note) = check(conn, input)?;
     let id = ids::new_id();
     let now = time::now_utc();
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     conn.execute(
         "INSERT INTO assets (id, name, kind, currency_code, note, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
         params![id, name, input.kind, input.currency_code, note, now],
     )?;
     set_value(conn, &id, &input.date, input.value)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(id)
 }
 
 /// Изменить название и описание; новая сумма на дату записывается как оценка.
 pub fn update(conn: &Connection, id: &str, input: &AssetInput) -> Result<()> {
     let (name, note) = check(conn, input)?;
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let relabel: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM assets a JOIN asset_values v ON v.asset_id = a.id
+                        WHERE a.id = ?1 AND a.currency_code <> ?2)",
+        params![id, input.currency_code],
+        |r| r.get(0),
+    )?;
+    if relabel {
+        return invalid("у имущества уже есть оценки, поэтому валюту изменить нельзя");
+    }
     let n = conn.execute(
         "UPDATE assets SET name = ?2, kind = ?3, currency_code = ?4, note = ?5, updated_at = ?6 WHERE id = ?1",
         params![id, name, input.kind, input.currency_code, note, time::now_utc()],
@@ -91,7 +111,11 @@ pub fn update(conn: &Connection, id: &str, input: &AssetInput) -> Result<()> {
     if n == 0 {
         return Err(Error::NotFound("имущество"));
     }
-    set_value(conn, id, &input.date, input.value)
+    set_value(conn, id, &input.date, input.value)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 /// Оценка на дату; повторная оценка на ту же дату заменяет прежнюю.

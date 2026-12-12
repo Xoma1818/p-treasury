@@ -174,6 +174,20 @@ fn discover(data_dir: &Path) -> std::io::Result<Registry> {
     Ok(registry)
 }
 
+pub(crate) fn vault_name(data_dir: &Path, current: &Path) -> Result<String, String> {
+    if current == main_path(data_dir) {
+        return Ok(budget_core::vault::MAIN_NAME.into());
+    }
+    let registry = discover(data_dir)
+        .map_err(|_| "Не удалось прочитать список бюджетов. Копии сохранены без изменений.")?;
+    registry
+        .files
+        .iter()
+        .find(|f| Path::new(&f.path) == current)
+        .map(|f| budget_core::vault::safe_name(&f.name))
+        .ok_or_else(|| "Не удалось определить имя бюджета. Копии сохранены без изменений.".into())
+}
+
 pub fn list(data_dir: &Path, current: &Path) -> Vec<FileRow> {
     let r = discover(data_dir).unwrap_or_else(|_| load(data_dir));
     let main = main_path(data_dir);
@@ -459,6 +473,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(startup_path(dir.path()).unwrap(), other);
+    }
+
+    #[test]
+    fn unreadable_registry_never_assigns_the_main_backup_to_another_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(LIST), b"bad registry").unwrap();
+        assert!(vault_name(root, &root.join("other.db")).is_err());
+        assert_eq!(
+            vault_name(root, &main_path(root)).unwrap(),
+            budget_core::vault::MAIN_NAME
+        );
     }
 
     #[test]

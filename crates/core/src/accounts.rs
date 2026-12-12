@@ -313,8 +313,8 @@ pub(crate) fn create_with_id(conn: &Connection, id: &str, input: &AccountInput) 
     Ok(())
 }
 
-/// Изменить счёт. Валюту нельзя менять, если по счёту уже есть операции:
-/// суммы операций записаны в валюте счёта.
+/// Изменить счёт. Суммы, хранящиеся в валюте счёта, нельзя переименовать
+/// в другую валюту вместе с ним.
 pub fn update(conn: &Connection, id: &str, input: &AccountInput) -> Result<()> {
     let (name, invest_kind) = validate(conn, input)?;
     let current = get(conn, id)?;
@@ -322,14 +322,27 @@ pub fn update(conn: &Connection, id: &str, input: &AccountInput) -> Result<()> {
         return invalid("служебный счёт долга меняется в разделе «Долги»");
     }
     if current.currency_code != input.currency_code {
-        let used: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 OR to_account_id = ?1)
-                 OR EXISTS (SELECT 1 FROM bank_leg_versions WHERE account_id = ?1)",
+        let reason: Option<String> = conn.query_row(
+            "SELECT CASE
+                WHEN EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 OR to_account_id = ?1)
+                  OR EXISTS (SELECT 1 FROM bank_leg_versions WHERE account_id = ?1) THEN 'операции'
+                WHEN EXISTS (SELECT 1 FROM import_deleted WHERE account_id = ?1 OR to_account_id = ?1)
+                  THEN 'удалённые операции из выписки'
+                WHEN EXISTS (SELECT 1 FROM account_values WHERE account_id = ?1) THEN 'оценки стоимости'
+                WHEN EXISTS (SELECT 1 FROM goals WHERE account_id = ?1 AND reserve = 1) THEN 'резервы целей'
+                WHEN EXISTS (SELECT 1 FROM account_reconciliations WHERE account_id = ?1) THEN 'сверки'
+                WHEN EXISTS (SELECT 1 FROM recurring_rules WHERE account_id = ?1 OR to_account_id = ?1)
+                  THEN 'повторяющиеся операции'
+                WHEN EXISTS (SELECT 1 FROM transaction_templates WHERE account_id = ?1 AND amount IS NOT NULL)
+                  THEN 'шаблоны с суммой'
+             END",
             [id],
             |r| r.get(0),
         )?;
-        if used {
-            return invalid("по счёту уже есть операции, поэтому валюту изменить нельзя");
+        if let Some(reason) = reason {
+            return invalid(format!(
+                "по счёту уже есть {reason}, поэтому валюту изменить нельзя"
+            ));
         }
     }
     conn.execute(

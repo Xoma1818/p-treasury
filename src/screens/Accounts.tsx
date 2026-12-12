@@ -5,8 +5,9 @@ import { useEffect, useState } from "react";
 import { AccountSelectType } from "./accountParts";
 import { AmountInput, amountText, Field } from "../components/Fields";
 import { FormAmountsToggle, useFormAmounts } from "../components/FormAmounts";
+import { CurrencyWarning, useFormCurrency } from "../components/FormCurrency";
 import { ErrorText, Modal } from "../components/Modal";
-import { Money } from "../components/Money";
+import { BaseMoney, Money } from "../components/Money";
 import { ReconcileAccount } from "../components/ReconcileAccount";
 import { StatementReconciliation } from "../components/StatementReconciliation";
 import { ACCOUNT_TYPES, api, INVEST_KINDS, type Account, type AccountGroup, type AccountInput, type AccountType, type InvestKind } from "../lib/api";
@@ -14,8 +15,7 @@ import type { CategoryColor } from "../lib/categoryLook";
 import { accountLook, LookMark } from "../components/CategoryMark";
 import { LookPicker } from "../components/LookPicker";
 import { formatDate, today } from "../lib/dates";
-import { parseAmount } from "../lib/money";
-import { useAccounts, useCurrencies, useInvestOverview } from "../lib/queries";
+import { useAccounts, useInvestOverview } from "../lib/queries";
 import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { accountOrder } from "../lib/directDrag";
@@ -183,7 +183,7 @@ export function Accounts() {
                   <td className="num" data-testid="account-group-total">
                     {group && (
                       <>
-                        <Money amount={group.total} />
+                        <BaseMoney amount={group.total} />
                         {group.missingRates.length > 0 && <span className="muted small"> без {group.missingRates.join(", ")}</span>}
                       </>
                     )}
@@ -285,11 +285,10 @@ function InvestSub({ account: a, invested }: { account: Account; invested?: { in
 
 function AccountForm({ account, groups, onClose }: { account: Account | null; groups: AccountGroup[]; onClose: () => void }) {
   const privacy = useFormAmounts(account?.id ?? "new-account");
-  const currencies = useCurrencies().data ?? [];
   const [name, setName] = useState(account?.name ?? "");
   const [type, setType] = useState<AccountType>(account?.type ?? "debit");
   const [currencyCode, setCurrency] = useState(account?.currencyCode ?? "RUB");
-  const minor = currencies.find((c) => c.code === currencyCode)?.minorUnits ?? 2;
+  const { currencies, selected, minor, parse } = useFormCurrency(currencyCode, account);
   const [opening, setOpening] = useState(amountText(account?.openingBalance ?? null, account?.minorUnits));
   const [openingDate, setOpeningDate] = useState(account?.openingDate ?? today());
   const [limit, setLimit] = useState(amountText(account?.creditLimit ?? null, account?.minorUnits));
@@ -317,15 +316,16 @@ function AccountForm({ account, groups, onClose }: { account: Account | null; gr
   );
 
   const submit = () => {
-    const openingValue = opening.trim() === "" ? 0 : parseAmount(opening, minor);
-    const limitValue = type === "credit" && limit.trim() !== "" ? parseAmount(limit, minor) : null;
+    if (minor == null || save.busy) return;
+    const openingValue = opening.trim() === "" ? 0 : parse(opening, account?.openingBalance);
+    const limitValue = type === "credit" && limit.trim() !== "" ? parse(limit, account?.creditLimit) : null;
     if (openingValue === null) return save.setError("Проверьте начальный остаток");
     if (type === "credit" && limit.trim() !== "" && limitValue === null) return save.setError("Проверьте кредитный лимит");
     save.run({ name, type, currencyCode, openingBalance: openingValue, openingDate, creditLimit: limitValue, includeInTotal: include, investKind: type === "investment" ? investKind : null });
   };
 
   return (
-    <Modal title={account ? "Счёт" : "Новый счёт"} onClose={onClose}>
+    <Modal title={account ? "Счёт" : "Новый счёт"} onClose={onClose} dismissDisabled={save.busy}>
       <form className="form" onSubmit={(e) => (e.preventDefault(), submit())}>
         <Field label="Название">{(id) => <input id={id} name="name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
         <div className="row">
@@ -333,6 +333,7 @@ function AccountForm({ account, groups, onClose }: { account: Account | null; gr
           <Field label="Валюта">
             {(id) => (
               <select id={id} name="currency" value={currencyCode} onChange={(e) => setCurrency(e.target.value)}>
+                {!selected && <option value={currencyCode}>{currencyCode}</option>}
                 {currencies.map((c) => (
                   <option key={c.code} value={c.code}>
                     {c.code} · {c.name}
@@ -342,10 +343,11 @@ function AccountForm({ account, groups, onClose }: { account: Account | null; gr
             )}
           </Field>
         </div>
+        {!selected && <CurrencyWarning code={currencyCode} />}
         <FormAmountsToggle privacy={privacy} />
         <div className="row">
           <Field label="Начальный остаток">
-            {(id) => <AmountInput id={id} name="openingBalance" value={opening} onChange={setOpening} minorUnits={minor} allowNegative={type === "credit"} concealed={privacy.concealed} />}
+            {(id) => <AmountInput id={id} name="openingBalance" value={opening} onChange={setOpening} minorUnits={minor} allowNegative={type === "credit"} concealed={privacy.concealed} disabled={minor == null} />}
           </Field>
           <Field label="Дата начала учёта">
             {(id) => <input id={id} name="openingDate" type="date" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />}
@@ -366,7 +368,7 @@ function AccountForm({ account, groups, onClose }: { account: Account | null; gr
         )}
         {type === "credit" && (
           <Field label="Кредитный лимит" hint="Долг банку вводите отрицательным остатком: −15 000">
-            {(id) => <AmountInput id={id} name="creditLimit" value={limit} onChange={setLimit} minorUnits={minor} concealed={privacy.concealed} />}
+            {(id) => <AmountInput id={id} name="creditLimit" value={limit} onChange={setLimit} minorUnits={minor} concealed={privacy.concealed} disabled={minor == null} />}
           </Field>
         )}
         {groups.length > 0 && (
@@ -409,10 +411,10 @@ function AccountForm({ account, groups, onClose }: { account: Account | null; gr
         <ErrorText error={save.error} />
         <div className="actions">
           <span className="spacer" />
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose} disabled={save.busy}>
             Отмена
           </button>
-          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy}>
+          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy || minor == null}>
             Сохранить
           </button>
         </div>

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { join } from "@tauri-apps/api/path";
 import { useEffect, useRef, useState } from "react";
-import { api, type VaultFound } from "../lib/api";
+import { api, type BackupInfo, type VaultFound, type VaultPreview } from "../lib/api";
 import { formatDate } from "../lib/dates";
 import { baseName, DB, pickFolder, pickOpen, pickSave, TRANSFER } from "../lib/files";
 import { useAction } from "../lib/useAction";
@@ -26,7 +26,7 @@ function contents(f: { accounts: number; transactions: number; lastDate: string 
 }
 
 /** Найденные данные одной строкой с кнопкой «Перенести». */
-function FoundRow({ f, onPick }: { f: VaultFound; onPick: (f: VaultFound) => void }) {
+function FoundRow({ f, onPick, busy }: { f: VaultFound; onPick: (path: string) => void; busy: boolean }) {
   return (
     <li className="found-row" data-testid="found-row">
       <div>
@@ -37,7 +37,7 @@ function FoundRow({ f, onPick }: { f: VaultFound; onPick: (f: VaultFound) => voi
         </div>
         <div className="hint file-path">{f.path}</div>
       </div>
-      <button className="btn primary" onClick={() => onPick(f)}>
+      <button className="btn primary" disabled={busy} onClick={() => onPick(f.path)}>
         Перенести
       </button>
     </li>
@@ -47,7 +47,8 @@ function FoundRow({ f, onPick }: { f: VaultFound; onPick: (f: VaultFound) => voi
 export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void; onDone?: (msg: string) => void; fresh?: boolean }) {
   const status = useQuery({ queryKey: ["vaultStatus"], queryFn: api.vaultStatus }).data;
   const [found, setFound] = useState<VaultFound[] | null>(null);
-  const [chosen, setChosen] = useState<VaultFound | null>(null);
+  const [chosen, setChosen] = useState<VaultPreview | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     api.vaultScan().then(setFound, (e) => setError(String(e)));
@@ -66,27 +67,37 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
     if (list.length === 0) setError("В этой папке нет данных Kazna. Покажите папку Kazna или выберите файл копии.");
     else setFound(list);
   };
-  const file = async () => {
+  const inspect = async (path: string) => {
     setError(null);
-    const path = await pickOpen([TRANSFER], status?.dir);
-    if (!path) return;
+    setInspecting(true);
     try {
       setChosen(await api.vaultInspect(path));
     } catch (e) {
       setError(String(e));
+    } finally {
+      setInspecting(false);
     }
   };
+  const file = async () => {
+    const path = await pickOpen([TRANSFER], status?.dir);
+    if (path) await inspect(path);
+  };
   const transfer = useAction(
-    () => afterUiPrefsSaved(() => api.vaultTransfer(chosen!)),
+    (preview: VaultPreview) => afterUiPrefsSaved(() => api.vaultTransfer(preview)),
     () => {
       onDone?.(`Данные перенесены. ${contents(chosen!)}. Предыдущий бюджет сохранён отдельной копией.`);
       onClose();
     },
+    { singleSubmit: true },
   );
+  const back = () => {
+    transfer.setError(null);
+    setChosen(null);
+  };
 
   if (chosen) {
     return (
-      <Modal title="Перенести эти данные?" onClose={() => setChosen(null)}>
+      <Modal title="Перенести эти данные?" onClose={back} dismissDisabled={transfer.busy}>
         <p data-testid="transfer-summary">
           {chosen.name}: {contents(chosen)}.
         </p>
@@ -95,10 +106,10 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
         <ErrorText error={transfer.error} />
         <div className="actions">
           <span className="spacer" />
-          <button className="btn" onClick={() => setChosen(null)}>
+          <button className="btn" onClick={back} disabled={transfer.busy}>
             Назад
           </button>
-          <button className="btn primary" onClick={() => transfer.run()} disabled={transfer.busy} aria-busy={transfer.busy}>
+          <button className="btn primary" onClick={() => transfer.run(chosen)} disabled={transfer.busy} aria-busy={transfer.busy}>
             Перенести
           </button>
         </div>
@@ -112,10 +123,11 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
         Выберите бюджет или копию для восстановления. Перед заменой можно проверить название, число счетов и операций.
       </p>
       {found === null && !error && <p className="hint">Ищу…</p>}
+      {inspecting && <p className="hint" role="status">Проверяю выбранный файл…</p>}
       {found && found.length > 0 && (
         <ul className="found-list" data-testid="found-list">
           {found.map((f) => (
-            <FoundRow key={f.path} f={f} onPick={setChosen} />
+            <FoundRow key={f.path} f={f} onPick={inspect} busy={inspecting} />
           ))}
         </ul>
       )}
@@ -124,10 +136,10 @@ export function TransferDialog({ onClose, onDone, fresh }: { onClose: () => void
       )}
       <ErrorText error={error} />
       <div className="actions">
-        <button className="btn" onClick={() => folder()}>
+        <button className="btn" disabled={inspecting} onClick={() => folder()}>
           Показать папку…
         </button>
-        <button className="btn" onClick={() => file()}>
+        <button className="btn" disabled={inspecting} onClick={() => file()}>
           Выбрать файл…
         </button>
         <span className="spacer" />
@@ -317,18 +329,19 @@ export function VaultCard({ active }: { active: boolean }) {
 
 /** «Восстановить из копии»: файл копии, проверка, подтверждение. */
 function RestoreButton({ active, directory, onDone }: { active: boolean; directory?: string; onDone: (msg: string) => void }) {
-  const [found, setFound] = useState<VaultFound | null>(null);
+  const [found, setFound] = useState<BackupInfo | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const dismiss = () => {
+    restore.setError(null);
     setFound(null);
     trigger.current?.focus();
   };
   const choose = useAction(async () => {
     const path = await pickOpen([DB], directory);
-    if (path) setFound(await api.vaultInspect(path));
-  });
+    if (path) setFound(await api.inspectBackup(path));
+  }, undefined, { singleSubmit: true });
   const restore = useAction(
-    () => afterUiPrefsSaved(() => api.restoreBackup(found!.path)),
+    (preview: BackupInfo) => afterUiPrefsSaved(() => api.restoreBackup(preview)),
     () => {
       dismiss();
       onDone("Данные восстановлены из копии. Предыдущий бюджет сохранён отдельной копией.");
@@ -354,7 +367,7 @@ function RestoreButton({ active, directory, onDone }: { active: boolean; directo
             <button className="btn" onClick={dismiss} disabled={restore.busy}>
               Отмена
             </button>
-            <button className="btn primary" onClick={() => restore.run()} disabled={restore.busy} aria-busy={restore.busy}>
+            <button className="btn primary" onClick={() => restore.run(found)} disabled={restore.busy} aria-busy={restore.busy}>
               {restore.busy ? "Восстанавливаем…" : "Восстановить"}
             </button>
           </div>

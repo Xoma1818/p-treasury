@@ -241,7 +241,8 @@ pub const MIGRATIONS: &[Migration] = &[
 pub const LATEST_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 /// integrity_check не замечает штатный DROP TABLE в повреждённой копии.
-/// После обновления в памяти требуем объекты, поля и ключи текущей схемы.
+/// После обновления в памяти требуем объекты, поля и ключи текущей схемы,
+/// а также сами определения представлений и триггеров.
 /// Индексы скорости и дополнительные поля не препятствуют восстановлению.
 pub(super) fn check_restored_schema(conn: &Connection) -> Result<()> {
     use std::{collections::BTreeSet, sync::OnceLock};
@@ -253,11 +254,16 @@ pub(super) fn check_restored_schema(conn: &Connection) -> Result<()> {
         // может различаться. Для частичной уникальности важен также WHERE.
         // foreign_key_check проверяет только существующие связи и пропустит
         // утерянное при пересоздании таблицы ограничение.
+        // Миграции в разных сборках могут иметь окончания строк CRLF или LF.
+        // Остальной SQL, включая пробелы в строковых литералах, сохраняем.
         let mut stmt = c.prepare(
             r#"SELECT s.type, s.name, json_array(col.name, col.pk)
              FROM main.sqlite_schema s
              LEFT JOIN pragma_table_info(s.name, 'main') col ON s.type IN ('table', 'view')
-             WHERE s.type IN ('table', 'view', 'trigger') AND s.name NOT GLOB 'sqlite_*'
+             WHERE s.type IN ('table', 'view') AND s.name NOT GLOB 'sqlite_*'
+             UNION ALL
+             SELECT s.type || '_sql', s.name, replace(s.sql, char(13) || char(10), char(10))
+             FROM main.sqlite_schema s WHERE s.type IN ('view', 'trigger')
              UNION ALL
              SELECT 'unique', s.name,
                     json_array(json_group_array(col.name ORDER BY col.seqno), i.partial,
@@ -336,6 +342,9 @@ mod tests {
             "ALTER TABLE habit_goal RENAME COLUMN target TO lost",
             "DROP VIEW txn_by_month",
             "DROP TRIGGER invalidate_transfer_decision",
+            "DROP TRIGGER invalidate_transfer_decision;
+             CREATE TRIGGER invalidate_transfer_decision AFTER UPDATE ON transactions
+             BEGIN SELECT 1; END",
             "DROP INDEX uq_occ_reminder",
             "DROP INDEX idx_import_source_purchase_key",
             "DROP INDEX uq_occ_reminder;
@@ -362,6 +371,26 @@ mod tests {
                 .execute_batch("ROLLBACK TO damage; RELEASE damage")
                 .unwrap();
             check_restored_schema(db.conn()).unwrap();
+        }
+    }
+
+    #[test]
+    fn restored_schema_tolerates_different_line_endings() {
+        let db = crate::storage::Storage::open_in_memory().unwrap();
+        let conn = db.conn();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='analytics_excluded_transactions'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let lf = sql.replace("\r\n", "\n");
+        for definition in [&lf, &lf.replace('\n', "\r\n")] {
+            conn.execute_batch("DROP VIEW analytics_excluded_transactions")
+                .unwrap();
+            conn.execute_batch(definition).unwrap();
+            check_restored_schema(conn).unwrap();
         }
     }
 

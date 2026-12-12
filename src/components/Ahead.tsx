@@ -14,7 +14,7 @@ export function AheadCard() {
   return (
     <div className="card ahead-card clickable" onClick={() => go("forecast")} data-testid="home-ahead">
       <div className="tile-label">
-        Взгляд вперёд
+        <button type="button" className="link" aria-label="Открыть прогноз «Взгляд вперёд»">Взгляд вперёд</button>
         <Hint of="home.ahead" />
       </div>
       <div className="ahead-row">

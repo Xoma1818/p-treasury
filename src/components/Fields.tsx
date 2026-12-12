@@ -28,6 +28,7 @@ type AmountInputProps = {
   allowNegative?: boolean;
   autoFocus?: boolean;
   concealed?: boolean;
+  disabled?: boolean;
 };
 
 export function AmountInput({ onChange, ...props }: AmountInputProps) {
@@ -41,7 +42,7 @@ export function AmountInput({ onChange, ...props }: AmountInputProps) {
 // В WebKit посторонняя отрисовка формы может вернуть прежний текст между
 // нативным изменением поля и событием input. Обновляем поле при изменении его свойств.
 const AmountField = memo(function AmountField({
-  id, name, value, onChange, minorUnits = 2, allowNegative = false, autoFocus, concealed = false,
+  id, name, value, onChange, minorUnits = 2, allowNegative = false, autoFocus, concealed = false, disabled,
 }: AmountInputProps) {
   const parsed = parseAmount(value, minorUnits);
   const bad = !concealed && value.trim() !== "" && (parsed === null || (!allowNegative && parsed < 0));
@@ -56,6 +57,7 @@ const AmountField = memo(function AmountField({
         autoComplete="off"
         value={concealed ? HIDDEN_AMOUNT : value}
         readOnly={concealed}
+        disabled={disabled}
         autoFocus={autoFocus}
         onChange={(e) => onChange(e.target.value)}
         // Уход с поля заменяет выражение результатом: «1890+455» → «2345».

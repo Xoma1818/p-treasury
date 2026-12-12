@@ -268,12 +268,12 @@ fn regular_by_periods(
     ) else {
         return Ok(Vec::new());
     };
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.type, t.category_id, t.date, t.amount, a.currency_code, t.account_id FROM txn_by_month t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type IN ('income', 'expense')
            AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1
-           AND t.debt_id IS NULL AND t.event_id IS NULL
+           AND t.debt_id IS NULL AND {} IS NULL
            AND t.date BETWEEN ?1 AND ?2
            AND t.id NOT IN (SELECT s.transaction_id FROM reminder_plan_sources s
                             JOIN reminders r ON r.id = s.reminder_id
@@ -286,7 +286,8 @@ fn regular_by_periods(
                                     SELECT occurrence_id FROM valid_reminder_actual_links
                                 )
                             ))",
-    )?;
+        crate::events::MONTH_EVENT
+    ))?;
     type Row = (String, String, String, i64, String, String);
     let rows: Vec<Row> = stmt
         .query_map(

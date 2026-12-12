@@ -1,3 +1,6 @@
+import type { LimitKind } from "./api";
+import { parseAmount } from "./money";
+
 // Состояние по суммам в минимальных единицах валюты: «100 %» может означать и перерасход.
 export type BarLevel = "ok" | "warn" | "used" | "over";
 
@@ -14,4 +17,13 @@ export function barLevel(actual: number, limit: number): BarLevel {
 export function usualLabel(percent: number | null): string | null {
   if (percent == null || percent === 0) return null;
   return `${percent > 0 ? "+" : "−"}${Math.abs(percent)} % к обычному`;
+}
+
+/** Вид лимита меняем только после ответа с суммой, которую пользователь видит в поле. */
+export function limitDraft(text: string, kind: LimitKind, minor: number, shown: number, busy: boolean) {
+  const raw = text.replace(",", ".").replace("%", "").trim();
+  const percent = Number(raw);
+  const value = kind !== "percent" ? parseAmount(text, minor)
+    : percent >= 0 && percent <= 100 && raw ? Math.round(percent * 100) : null;
+  return { value, canSwitch: !busy && value === shown };
 }

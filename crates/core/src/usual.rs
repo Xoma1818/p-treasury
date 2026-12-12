@@ -64,12 +64,13 @@ fn sums(
     base: &str,
     missing: &mut Vec<String>,
 ) -> Result<Vec<HashMap<String, i64>>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.category_id, t.date, t.amount, a.currency_code FROM txn_by_month t
          JOIN accounts a ON a.id = t.account_id
-         WHERE t.status = 'cleared' AND t.type = 'expense' AND t.event_id IS NULL
+         WHERE t.status = 'cleared' AND t.type = 'expense' AND {} IS NULL
            AND t.date BETWEEN ?1 AND ?2",
-    )?;
+        crate::events::MONTH_EVENT
+    ))?;
     let mut rows = stmt.query(params![periods[periods.len() - 1].0, periods[0].1])?;
     let mut out = vec![HashMap::new(); periods.len()];
     let mut missing_by_period = vec![Vec::new(); periods.len()];

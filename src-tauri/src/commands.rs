@@ -67,6 +67,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::AppState;
+use std::sync::atomic::Ordering;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -259,11 +260,29 @@ pub async fn load_cbr_rates(
     state: State<'_, AppState>,
     date: String,
 ) -> CmdResult<cbr::ImportResult> {
+    let generation = state.budget_generation.load(Ordering::SeqCst);
     let daily = download_cbr(&date).await?;
-    let result = with_undo(&state, "Курсы ЦБ РФ", |c| cbr::import(c, &daily))?;
-    // Время проверки — вне отмены: Ctrl+Z убирает курсы, а не факт проверки.
-    with_db(&state, |db| cbr::mark_checked(db.conn()))?;
-    Ok(result)
+    with_db(&state, |db| {
+        require_budget(&state, generation)?;
+        let result = state
+            .lock_undo()
+            .record(db.conn_mut(), "Курсы ЦБ РФ", |c| {
+                cbr::import(c, &daily)
+            })?;
+        // Отметка вне отмены, но в том же бюджете.
+        cbr::mark_checked(db.conn())?;
+        Ok(result)
+    })
+}
+
+/// Вызывать только под блокировкой базы, включая запись результата.
+fn require_budget(state: &AppState, generation: u64) -> budget_core::Result<()> {
+    if generation != state.budget_generation.load(Ordering::SeqCst) {
+        return Err(budget_core::Error::Validation(
+            "За время ожидания изменился бюджет. Повторите действие в нужном бюджете.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Действующие курсы по валютам и время последней проверки ЦБ (Настройки).
@@ -280,11 +299,21 @@ pub async fn auto_cbr_rates(
     state: State<'_, AppState>,
     date: String,
 ) -> CmdResult<Option<cbr::ImportResult>> {
-    if !with_db(&state, |db| cbr::auto_due(db.conn(), &date))? {
+    let generation =
+        with_db(&state, |db| {
+            Ok(cbr::auto_due(db.conn(), &date)?
+                .then(|| state.budget_generation.load(Ordering::SeqCst)))
+        })?;
+    let Some(generation) = generation else {
         return Ok(None);
-    }
+    };
     let daily = download_cbr(&date).await?;
-    with_db(&state, |db| cbr::auto_import(db.conn(), &date, &daily)).map(Some)
+    with_db(&state, |db| {
+        if require_budget(&state, generation).is_err() || !cbr::auto_due(db.conn(), &date)? {
+            return Ok(None);
+        }
+        cbr::auto_import(db.conn(), &date, &daily).map(Some)
+    })
 }
 
 async fn download_cbr(date: &str) -> CmdResult<cbr::Daily> {
@@ -2409,20 +2438,24 @@ pub fn backup_now(state: State<AppState>, path: String) -> CmdResult<()> {
 }
 
 #[tauri::command(async)]
-pub fn inspect_backup(path: String) -> CmdResult<BackupInfo> {
-    backups::inspect(Path::new(&path)).map_err(|e| e.to_string())
+pub fn inspect_backup(path: String) -> CmdResult<backups::Reviewed<BackupInfo>> {
+    backups::review(Path::new(&path)).map_err(|e| e.to_string())
 }
 
 /// Восстановить из копии; возвращает путь к копии прежних данных.
 #[tauri::command(async)]
-pub fn restore_backup(app: AppHandle, state: State<AppState>, path: String) -> CmdResult<String> {
+pub fn restore_backup(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    file_digest: String,
+) -> CmdResult<String> {
     let opts = state.open_options();
     crate::quick_window::during_replacement(&app, &state, || {
         let mut guard = state.lock_db();
         state.replace_data(&mut guard, |slot| {
             let db = slot.as_mut().map_err(|e| e.clone())?;
-            let safety = db
-                .restore_from(Path::new(&path), &opts)
+            let safety = backups::restore_reviewed(db, Path::new(&path), &file_digest, &opts)
                 .map_err(|e| e.to_string())?;
             Ok(safety.display().to_string())
         })
@@ -2511,28 +2544,38 @@ pub async fn check_update(app: tauri::AppHandle) -> CmdResult<UpdateInfo> {
     })
 }
 
-/// Скачать и поставить обновление. Перед этим — копия данных; после — перезапуск.
-#[tauri::command]
-pub async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    {
-        let opts = state.open_options();
-        let guard = state.lock_db();
-        let db = guard.as_ref().map_err(|e| e.clone())?;
-        let dest = opts
-            .backup_dir
-            .join(format!("before-app-update-{}.db", time::file_stamp()));
-        storage::backup_to(db.conn(), &dest).map_err(|e| e.to_string())?;
+fn confirm_version(expected: &str, offered: &str) -> CmdResult<()> {
+    if !expected.is_empty() && expected == offered {
+        return Ok(());
     }
+    Err("Появилась другая версия. Проверьте обновления ещё раз перед установкой.".into())
+}
+
+/// Сначала проверить предложение и получить подписанный файл. Копия нужна перед установкой.
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    expected_version: String,
+) -> CmdResult<()> {
+    let generation = state.budget_generation.load(Ordering::SeqCst);
     let Some(u) = updater(&app).map_err(updater_error)? else {
         return Err("адрес обновлений не задан".into());
     };
     let Some(update) = u.check().await.map_err(updater_error)? else {
         return Err("новой версии нет".into());
     };
-    update
-        .download_and_install(|_, _| {}, || {})
+    confirm_version(&expected_version, &update.version)?;
+    let bytes = update
+        .download(|_, _| {}, || {})
         .await
         .map_err(updater_error)?;
+    with_db(&state, |db| {
+        require_budget(&state, generation)?;
+        storage::backup_before_install(db.conn(), &state.open_options())?;
+        Ok(())
+    })?;
+    update.install(bytes).map_err(updater_error)?;
     app.restart();
 }
 
@@ -2545,6 +2588,13 @@ pub fn changelog() -> &'static str {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn pending_update_requires_the_version_the_user_saw() {
+        assert!(super::confirm_version("0.55.1", "0.55.1").is_ok());
+        assert!(super::confirm_version("0.55.1", "0.55.2").is_err());
+        assert!(super::confirm_version("", "").is_err());
+    }
 
     #[test]
     fn statement_import_rejects_replaced_file_and_keeps_preview_bytes() {
@@ -2990,8 +3040,10 @@ pub fn auto_import_dir(app: AppHandle) -> CmdResult<String> {
 /// Проверить папку сейчас (кнопка в Настройках).
 #[tauri::command(async)]
 pub fn auto_import_now(app: AppHandle, state: State<AppState>) -> CmdResult<ScanResult> {
+    let generation = state.budget_generation.load(Ordering::SeqCst);
     let dir = auto_import_dir(app)?;
     with_db(&state, |db| {
+        require_budget(&state, generation)?;
         auto_import::scan(db.conn_mut(), Path::new(&dir))
     })
 }

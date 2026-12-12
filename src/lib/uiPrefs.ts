@@ -3,11 +3,14 @@
 // возвращаются после восстановления на другом компьютере.
 import { api } from "./api";
 import { rememberViewChange } from "./settingsDirectory";
+import { createStore } from "zustand/vanilla";
 
 /** Ключи хранилища окна, которые копируются в базу. */
 export const MIRRORED_PREFS = ["p-treasury-theme", "p-treasury-scale", "kazna.txnOpen", "kazna.navLayout", "kazna.addMain", "kazna.txnForm", "kazna.txnHead", "kazna.look", "kazna.keys", "kazna.txnTable", "kazna.fine"] as const;
 
-let db: Record<string, string> | null = null;
+let desired: Record<string, string> | null = null;
+let confirmed: Record<string, string> | null = null;
+export const prefsWrite = createStore(() => ({ failed: false }));
 
 function parse(raw: string | undefined): Record<string, string> {
   try {
@@ -53,6 +56,9 @@ export async function afterUiPrefsSaved<T>(replace: () => Promise<T>): Promise<T
     await writeQueue;
     const result = await replace();
     budgetGeneration++;
+    // У старого бюджета могли остаться неподтверждённые правки. Повторить их в новом нельзя.
+    desired = null;
+    prefsWrite.setState({ failed: false });
     return result;
   } finally {
     replacing--;
@@ -61,28 +67,36 @@ export async function afterUiPrefsSaved<T>(replace: () => Promise<T>): Promise<T
 }
 
 function write() {
-  if (!db) return;
-  const snapshot = JSON.stringify(db);
+  if (!desired) return;
+  const snapshot = desired;
   revision++;
   pending++;
+  prefsWrite.setState({ failed: false });
   // Снимок содержит все настройки. Следующий снимок пишем только после предыдущего,
   // иначе более ранний запрос может завершиться последним и вернуть старые значения.
   writeQueue = writeQueue
-    .then(() => api.setSetting("ui_prefs", snapshot))
-    .catch(() => {})
+    .then(() => api.setSetting("ui_prefs", JSON.stringify(snapshot)))
+    .then(() => { confirmed = snapshot; })
+    .catch(() => {
+      if (snapshot === desired) prefsWrite.setState({ failed: true });
+    })
     .finally(() => {
       pending--;
     });
+}
+
+export function retryPrefs() {
+  if (!replacing && !pending && prefsWrite.getState().failed) write();
 }
 
 /** Копию из базы надо применить: при запуске, и когда она поменялась не из этого окна
  *  (восстановили копию, перенесли данные, открыли другой бюджет). Пока своя запись
  *  в пути, перечитанные настройки ещё старые — их не применяем. */
 export function prefsToApply(raw: string | undefined): boolean {
-  if (db == null) return true;
   if (pending > 0) return false;
+  if (!desired || !confirmed) return true;
   const saved = parse(raw);
-  return MIRRORED_PREFS.some((k) => saved[k] != null && saved[k] !== db![k]);
+  return MIRRORED_PREFS.some((k) => saved[k] != null && saved[k] !== confirmed![k]);
 }
 
 /** Записать изменённую настройку вида и в базу. До загрузки настроек — только в окно. */
@@ -92,10 +106,11 @@ export function pushPref(key: string, value: string) {
 
 /** Записать связанные изменения одним снимком. */
 export function pushPrefs(values: Record<string, string>) {
-  const current = db;
-  if (replacing || !current || Object.entries(values).every(([key, value]) => current[key] === value)) return;
+  const current = desired;
+  if (replacing || !current) return;
+  if (Object.entries(values).every(([key, value]) => current[key] === value)) return retryPrefs();
   for (const [key, value] of Object.entries(values)) rememberViewChange(key, current[key], value);
-  db = { ...current, ...values };
+  desired = { ...current, ...values };
   write();
 }
 
@@ -105,7 +120,7 @@ const DB_WINS = new Set<string>(["p-treasury-theme"]);
 
 /** Настройки уже загружены в этом окне: новая копия из базы пришла извне
  *  (восстановили копию, перенесли данные) и должна победить. */
-export const prefsLoaded = () => db != null;
+export const prefsLoaded = () => confirmed != null;
 
 /** При запуске: чего нет в окне — берём из базы (восстановление копии);
  *  чего нет в базе — дописываем из окна. Тему из базы берём всегда.
@@ -113,6 +128,8 @@ export const prefsLoaded = () => db != null;
  *  Возвращает ключи, взятые из базы. */
 export function loadPrefs(raw: string | undefined, storage: Pick<Storage, "getItem" | "setItem"> = localStorage, { restore = false } = {}): string[] {
   const saved = parse(raw);
+  confirmed = { ...saved };
+  prefsWrite.setState({ failed: false });
   const restored: string[] = [];
   let dirty = false;
   for (const k of MIRRORED_PREFS) {
@@ -134,7 +151,7 @@ export function loadPrefs(raw: string | undefined, storage: Pick<Storage, "getIt
       dirty = true;
     }
   }
-  db = saved;
+  desired = saved;
   if (dirty) write();
   return restored;
 }
