@@ -2982,7 +2982,10 @@ mod tests {
             assert_eq!(days["2026-10-03"].total, 445);
             assert_eq!(days["2026-10-02"].expense, 400);
             assert_eq!(days["2026-10-03"].expense, 55);
-            assert_eq!(days.values().map(|day| day.expense).sum::<i64>(), sums.expense);
+            assert_eq!(
+                days.values().map(|day| day.expense).sum::<i64>(),
+                sums.expense
+            );
             assert_eq!(days.values().map(|day| day.total).sum::<i64>(), sums.total);
         }
         create(c, &txn("expense", "2026-10-04", &f.usd, 888, Some(&f.food))).unwrap();
