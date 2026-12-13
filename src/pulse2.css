@@ -40,7 +40,7 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
 .layout .content > .screen.wide, .layout .content > .screen.pulse-home { max-width: 1660px; }
 .screen > .screen-head { gap: 12px; }
 .layout .screen-head { margin-block-end: 18px; }
-.layout .screen-title h1, .settings-heading {
+.layout .screen-title h1, .layout .screen .settings-heading {
   font-size: clamp(2rem, 2.5vw, 2.65rem);
   font-weight: 610;
   letter-spacing: -.035em;
@@ -56,6 +56,14 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
   line-height: 1.4;
 }
 .layout .screen .table th { font-weight: 580; }
+/* Оставляем рядом с названием место для действий даже в узкой колонке.
+   Скрытые кнопки не должны растягивать строку на всю свою ширину. */
+.layout .tree .row-actions {
+  flex: 1 1 11rem;
+  min-width: 0;
+  gap: 4px 6px;
+}
+.layout .tree li { min-height: 44px; }
 .layout .screen :is(.tile-value, .wallet-start strong) {
   font-family: var(--font-display);
   letter-spacing: -.025em;

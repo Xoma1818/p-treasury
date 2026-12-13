@@ -203,6 +203,7 @@
   padding: 0;
   /* Три обычные строки и две разделительные линии. */
   max-height: calc(3 * var(--account-height) + 2px);
+  padding-inline-end: 6px;
   overflow: auto;
   scrollbar-width: thin;
 }
@@ -244,7 +245,7 @@
 .pulse-account-icon[data-type="investment"] { background-color: #78b9fa45; }
 .pulse-account-icon[data-type="credit"] { background-color: #feca5a45; }
 .pulse-home :is(.pulse-bill, .pulse-account-rows) .money { text-align: end; font-weight: 600; }
-.pulse-home :is(.pulse-bill, .pulse-account-name) small { font-size: .83rem; display: block; color: var(--muted); font-weight: 450; margin-top: 2px; }
+.pulse-home :is(.pulse-bill, .pulse-account-name) small { font-size: .9rem; display: block; color: var(--muted); font-weight: 450; margin-top: 2px; }
 .pulse-home .pulse-account-rows button:hover, .pulse-home .pulse-bill:hover { background-color: var(--hover); border-radius: 10px; }
 .pulse-projection { margin-top: 8px; }
 .pulse-projection .account-warning { margin: 6px 0 0; font-size: .87rem; }
@@ -253,6 +254,7 @@
 .pulse-home .home-composed-recent { min-width: 0; overflow-wrap: anywhere; }
 .pulse-home .home-composed-recent .txn-table {
   display: block;
+  padding-inline-end: 6px;
   max-height: 19.8rem;
   overflow: auto;
   scrollbar-width: thin;
@@ -275,7 +277,8 @@
 .pulse-home .home-composed-recent tr[data-txn-id] td.num { grid-area: amount; text-align: end; }
 .pulse-home .home-composed-recent tr[data-txn-id] :is(.date,.sub) {
   width: auto;
-  font-size: .83rem;
+  font-size: .9rem;
+  line-height: 1.3;
   color: var(--muted);
   overflow-wrap: anywhere;
 }

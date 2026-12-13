@@ -147,7 +147,7 @@ test("Главная: «+ Расход ▾» и операция панелью 
   await openSection(browser, "Главная");
   // Доход и перевод — в меню у «+ Расход».
   assert.equal(await browser.$('//main//button[normalize-space()="+ Доход"]').isExisting(), false, "доход спрятан в меню");
-  await tap('[data-testid="add-menu-toggle"]');
+  await clickControl(browser, await browser.$('[data-testid="add-menu-toggle"]'), "Другие операции");
   await tap('//*[@role="menu"]//button[normalize-space()="+ Доход"]');
   await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
   await browser.keys("Escape");
@@ -289,7 +289,7 @@ test("своё меню и главная кнопка «+»: скрыть, пе
     await choose(browser, "addMain", "Перевод");
     await openSection(browser, "Главная");
     await waitContent(browser, '[data-testid="add-main"]', /Перевод/);
-    await tap('[data-testid="add-menu-toggle"]');
+    await clickControl(browser, await browser.$('[data-testid="add-menu-toggle"]'), "Другие операции");
     await waitContent(browser, '[data-testid="add-menu"] [role="menu"]', /Расход[\s\S]*Доход/);
     await browser.keys("Escape");
   } finally {
@@ -382,7 +382,7 @@ test("своя шапка «Операций»: выписку в «⋯», ша�
   await openSection(browser, "Операции");
   await browser.$('[data-testid="txn-import"]').waitForExist({ timeout: 5000 });
   try {
-    await tap('[data-testid="head-more"]');
+    await clickControl(browser, await browser.$('[data-testid="head-more"]'), "Ещё действия");
     await tap('[data-head="import"]');
     await browser.$('[data-testid="txn-import"]').waitForExist({ reverse: true, timeout: 5000 });
     // Скрытая кнопка не пропала: она в «⋯» и открывает то же окно.
@@ -391,7 +391,7 @@ test("своя шапка «Операций»: выписку в «⋯», ша�
     await browser.keys("Escape");
     await browser.$('[role="dialog"]').waitForExist({ reverse: true, timeout: 5000 });
     // Шаблон из примера — кнопкой в шапке.
-    await tap('[data-testid="head-more"]');
+    await clickControl(browser, await browser.$('[data-testid="head-more"]'), "Ещё действия");
     const tpl = await browser.$('[data-testid="head-menu"] [data-head^="tpl:"]');
     if (await tpl.isExisting()) {
       await tpl.click();
@@ -399,7 +399,9 @@ test("своя шапка «Операций»: выписку в «⋯», ша�
     }
   } finally {
     if (await browser.$('[role="dialog"]').isExisting()) await browser.keys("Escape");
-    if (!(await browser.$('[data-testid="head-menu"]').isExisting())) await tap('[data-testid="head-more"]');
+    if (!(await browser.$('[data-testid="head-menu"]').isExisting())) {
+      await clickControl(browser, await browser.$('[data-testid="head-more"]'), "Ещё действия");
+    }
     const reset = await browser.$('[data-testid="head-reset"]');
     if (await reset.isExisting()) await reset.click();
   }
@@ -479,8 +481,7 @@ test("своя Главная: скрыть карточку, перестави
   await browser.$('//*[@data-block="templates"]//button[normalize-space()="Скрыть"]').click();
   await browser.$('[data-block="templates"]').waitForExist({ reverse: true, timeout: 5000 });
   const lower = await browser.$('button[aria-label="Ниже: Быстрый ввод"]');
-  await lower.waitForClickable({ timeout: 5000 });
-  await lower.click();
+  await clickControl(browser, lower, "Опустить быстрый ввод");
   await browser.waitUntil(async () => (await browser.$('[data-testid="home-block"]').getAttribute("data-block")) === "summary", {
     timeout: 5000,
     timeoutMsg: "«Быстрый ввод» не опустился ниже",
