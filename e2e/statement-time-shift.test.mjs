@@ -27,6 +27,13 @@ test("Сдвиг времени покупки на секунду требуе�
     await waitText(browser, byTest("import-summary"), summary);
   };
   const save = async count => {
+    if (count === 0) {
+      // WebKit иногда возвращает пустой getText для видимой кнопки в нижней части диалога.
+      // Проверяем отрисованную надпись и доступность перед обычным нажатием.
+      const finish = await browser.$(byTest("statement-save"));
+      await finish.waitForDisplayed({ timeout: 5000 });
+      assert.equal((await finish.getProperty("innerText")).trim(), "Завершить разбор");
+    }
     await press(browser, byTest("statement-save"));
     await waitText(browser, byTest("import-done"), new RegExp(`Загружено операций: ${count}`));
     await click(browser, "Закрыть", dialog);
@@ -41,7 +48,6 @@ test("Сдвиг времени покупки на секунду требуе�
   await press(browser, byTest("statement-start-review"));
   await press(browser, 'input[name="statement-choice"][value="skip"]');
   await click(browser, "К итогу", dialog);
-  await waitText(browser, byTest("statement-save"), /Завершить разбор/);
   await save(0);
   assert.deepEqual(await ledger(), before);
 

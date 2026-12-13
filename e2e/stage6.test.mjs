@@ -257,13 +257,15 @@ test("закрытие окна: по умолчанию в трей, с нас�
   await browser.waitUntil(async () => !(await (await browser.$('[role="dialog"]')).isExisting()), { timeout: 5000 });
   await choose(browser, "autobackupKeep", "3");
   assert.ok(existsSync(join(vault, "Мой бюджет.ptreasury")));
-  assert.equal(readdirSync(join(vault, "Копии")).length, 1);
+  const history = join(vault, "Копии");
+  const before = readdirSync(history);
+  assert.equal(before.length, 1);
 
   // «Сворачивать в трей»: окно закрыли, приложение работает и шлёт напоминания.
   closeLikeUser(browser);
   await browser.waitUntil(async () => !(await browser.execute(() => window.__TAURI_INTERNALS__.invoke("plugin:window|is_visible", { label: "main" }))), { timeout: 5000 });
   assert.ok(appPid(), "приложение осталось в трее");
-  assert.equal(readdirSync(join(vault, "Копии")).length, 1, "в трее папку не трогаем");
+  assert.deepEqual(readdirSync(history), before, "в трее папку не трогаем");
   await stop(browser);
 
   // «Закрывать приложение»: выход и обновление папки.
@@ -282,9 +284,14 @@ test("закрытие окна: по умолчанию в трей, с нас�
   await browser.switchToWindow(main);
   closeLikeUser(browser);
   await browser.waitUntil(async () => !appPid(), { timeout: 15000 });
-  const copies = readdirSync(join(vault, "Копии"));
+  const copies = readdirSync(history);
   assert.equal(copies.length, 2, String(copies));
-  assert.ok(copies.every((f) => /^Мой бюджет - \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.ptreasury$/.test(f)), String(copies));
+  // Хранилище различает копии, созданные за одну секунду, по девяти цифрам после точки.
+  assert.ok(copies.every((f) => /^Мой бюджет - \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.\d{9}\.ptreasury$/.test(f)), String(copies));
+  assert.ok(copies.includes(before[0]), "первая копия сохранилась после выхода");
+  const latest = copies.find(f => f !== before[0]);
+  assert.ok(readFileSync(join(history, latest)).equals(readFileSync(join(vault, "Мой бюджет.ptreasury"))),
+    "новая копия в истории совпадает с полной копией бюджета");
   assert.ok(existsSync(join(vault, "Excel", "Все данные.xlsx")));
   await stop(browser).catch(() => {});
   browser = null;

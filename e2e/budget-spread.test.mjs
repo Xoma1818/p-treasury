@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { start, stop, openSection, waitText, click, fill, openMore, setDate } from "./app.mjs";
+import { start, stop, openSection, waitText, click, clickControl, fill, openMore, setDate } from "./app.mjs";
 import { checkBudgetSpread } from "./budget-spread-case.mjs";
 
 test("Факт бюджета: 1 000 ₽ списаны один раз и распределены на три периода с 15-го", async (t) => {
@@ -23,9 +23,36 @@ test("Факт бюджета: 1 000 ₽ списаны один раз и ра�
     name: "Карта", type: "debit", currencyCode: "RUB", openingBalance: 8000000,
     openingDate: "2020-01-01", creditLimit: null, includeInTotal: true,
   }] } });
+  // После первого перехода кнопка сдвигается, а даты появляются только с ответом get_budget.
+  // Перед каждым новым нажатием дожидаемся полного диапазона, включая промежуточный месяц.
+  const dates = ".budget-toolbar .month-switch .sub";
+  const next = 'button[aria-label="Следующий месяц"]';
+  const contains = async (selector, value) => {
+    await browser.waitUntil(async () => {
+      const el = await browser.$(selector);
+      return await el.isDisplayed() && (await el.getProperty("innerText")).includes(value);
+    }, { timeout: 6000, timeoutMsg: selector + " · " + value });
+  };
+  let month;
+  const waitPeriod = async () => {
+    const { period } = await invoke("get_budget", { month });
+    await contains(dates, [period.start, period.end].map(d => d.split("-").reverse().join(".")).join(" – "));
+  };
   await checkBudgetSpread({ invoke, refresh: async () => { await browser.refresh(); await waitText(browser, "main h1", /Главная/); },
-    nav: name => openSection(browser, name), click: selector => browser.$(selector).click(),
-    contains: (selector, value) => browser.waitUntil(async () => (await browser.$(selector).getText()).includes(value), { timeout: 6000, timeoutMsg: selector + " · " + value }),
+    nav: async name => {
+      await openSection(browser, name);
+      month = (await invoke("month_of", { date: (await invoke("app_info")).today })).month;
+      await waitPeriod();
+    },
+    click: async selector => {
+      await clickControl(browser, await browser.$(selector), selector);
+      if (selector === next) {
+        const [year, number] = month.split("-").map(Number);
+        month = new Date(Date.UTC(year, number, 1)).toISOString().slice(0, 7);
+        await waitPeriod();
+      }
+    },
+    contains,
     text: selector => browser.$(selector).getText(), privacy: () => browser.keys(["Control", "h"]) });
 
   // При начале месяца 15-го бюджет называется по месяцу его окончания.
