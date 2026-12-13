@@ -97,6 +97,17 @@
   flex-wrap: wrap;
 }
 
+/* В сводке и карточке долга подбираем кегль по ширине плитки.
+   Даже с неразрывными пробелами длинная сумма должна помещаться в несколько строк. */
+.content[data-section="debts"] .tiles > .tile {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.content[data-section="debts"] .tiles .tile-value {
+  font-size: clamp(20px, 11cqi, 26px);
+}
+
 .secondary-screen .category-archive-filter {
   margin: 0;
   padding: 7px 10px;

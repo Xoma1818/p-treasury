@@ -329,7 +329,11 @@ test("удаление пачки спрашивает подтверждени�
   await click(browser, "Показать все операции");
   await fill(browser, "search", "Самокат");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 2 из 2/);
-  for (const b of await browser.$$('[data-testid="txn-select"]')) await b.click();
+  // После первого выбора нижняя панель может перекрыть следующую строку.
+  for (const box of await browser.$$('[data-testid="txn-select"]')) {
+    await clickControl(browser, box, "Выделить операцию");
+  }
+  await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 2/);
   const deleteTrigger = 'button[data-testid="bulk-delete"]';
   const cancel = '//*[@data-testid="bulk-delete"]//button[normalize-space()="Отмена"]';
   await browser.execute((selector) => document.querySelector(selector).focus(), deleteTrigger);
@@ -351,12 +355,14 @@ test("удаление пачки спрашивает подтверждени�
   await browser.$('[data-testid="bulk-delete-confirm"]').waitForExist({ reverse: true, timeout: 5000 });
   await browser.execute(() => document.querySelector('[data-testid="txn-select"]').click());
   assert.equal(await browser.$('[data-testid="bulk-delete-confirm"]').isExisting(), false);
-  await (await browser.$('[data-testid="bulk-delete"]')).click();
+  await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 2/);
+  await clickControl(browser, await browser.$(deleteTrigger), "Удалить выбранные операции");
   await waitText(browser, '[data-testid="bulk-delete"]', /Удалить 2 операции\?/);
   assert.match(await (await browser.$('[data-testid="txn-count"]')).getText(), /Показано 2 из 2/, "до подтверждения ничего не удалено");
   // Подтверждение доступно, когда проверены части разбитых чеков.
-  await (await browser.$('[data-testid="bulk-delete-confirm"]')).waitForEnabled({ timeout: 5000 });
-  await (await browser.$('[data-testid="bulk-delete-confirm"]')).click();
+  const confirm = await browser.$('[data-testid="bulk-delete-confirm"]');
+  await confirm.waitForEnabled({ timeout: 5000 });
+  await clickControl(browser, confirm, "Подтвердить удаление");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 0 из 0/);
   await blur();
   await keys("Control", "z");

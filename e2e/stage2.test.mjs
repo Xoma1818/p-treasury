@@ -106,7 +106,10 @@ test("корректировка баланса не входит в факт б
   const before = await waitText(browser, '[data-testid="budget-spent"]', money("15 022,50 ₽"));
   await openSection(browser, "Счета");
   const card = `//tr[@data-testid="account-row"][.//div[@class="main" and normalize-space()="Карта"]]`;
-  await (await browser.$(`${card}//button[normalize-space()="Сверить"]`)).click();
+  // Прогноз загружается над таблицей и может сдвинуть кнопку в момент нажатия.
+  await browser.$(".wallet-summary .wallet-card").waitForDisplayed({ timeout: 5000 });
+  await click(browser, "Сверить", card);
+  await waitText(browser, '[data-testid="reconcile-book-balance"]', money("89 500 ₽"));
   await fill(browser, "actualBalance", "89000");
   await save(browser, "Записать корректировку");
   await waitText(browser, card, money("89 000 ₽"));

@@ -90,24 +90,34 @@ test("текст основной кнопки читается в светло�
 test("быстрая смена разделов «Пульса» оставляет один экран и один видимый штрих меню", async () => {
   const { browser } = app;
   await openSection(browser, "Главная");
-  const navigation = await browser.executeAsync((done) => {
+  await browser.executeAsync((done) => {
     const buttons = [...document.querySelectorAll(".app-nav button[data-section]")];
     const select = id => buttons.find(button => button.dataset.section === id).click();
     select("accounts");
     setTimeout(() => select("calendar"), 20);
-    setTimeout(() => select("transactions"), 40);
     setTimeout(() => {
+      select("transactions");
+      requestAnimationFrame(() => done(true));
+    }, 40);
+  });
+  // WebKit может начать анимацию на следующем кадре после перехода.
+  // Проверяем фактическое завершение, не прерывая анимацию маркера.
+  let navigation, settled = 0;
+  await browser.waitUntil(async () => {
+    navigation = await browser.execute(() => {
       const active = document.querySelector(".app-nav [aria-current=page]");
       const strokes = [...document.querySelectorAll(".rail-mark")];
-      done({
+      return {
         section: document.querySelector("main.content").dataset.section,
         screens: document.querySelectorAll("main.content > .screen").length,
-        label: active.querySelector(".rail-label").innerText,
+        label: active?.querySelector(".rail-label")?.innerText,
         visible: strokes.filter(el => getComputedStyle(el).visibility === "visible").length,
         running: strokes.some(el => el.getAnimations().length > 0),
-      });
-    }, 350);
-  });
+      };
+    });
+    settled = navigation.section === "transactions" && !navigation.running ? settled + 1 : 0;
+    return settled >= 2;
+  }, { timeout: 2000, interval: 50, timeoutMsg: "Переход к Операциям или анимация штриха не завершились" });
   assert.deepEqual(navigation, { section: "transactions", screens: 1, label: "Операции", visible: 1, running: false });
 });
 

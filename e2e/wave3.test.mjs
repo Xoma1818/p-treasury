@@ -2,7 +2,7 @@
 // и итог недели, своя Главная, перетаскивание. Сценарии из docs/product/mvp-features.md («Версия 0.10»).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, fill, choose, chooseLike, click, clickControl, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor, showAllHomeCards } from "./app.mjs";
+import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, selectValue, fill, choose, chooseLike, click, clickControl, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor, showAllHomeCards } from "./app.mjs";
 import { pointerDrag } from "./pointer-drag.mjs";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -362,7 +362,7 @@ test("форма операции: комментарий без «Ещё», с�
       return opt.value;
     });
     const sel = await browser.$('[name="formAccount"]');
-    await sel.selectByAttribute("value", want);
+    await selectValue(browser, sel, want);
     await openSection(browser, "Главная");
     await click(browser, "+ Расход");
     await browser.$('[role="dialog"] [name="note"]').waitForDisplayed({ timeout: 5000 });
@@ -523,7 +523,13 @@ test("своя Главная: скрыть карточку, перестави
 });
 
 for (const pulse of [false, true]) {
-  test(`счёт, перетащенный на категорию «Куда тратите», открывает расход с этим счётом · ${pulse ? "Пульс 2.0" : "прежняя раскладка"}`, async () => {
+  test(`счёт, перетащенный на категорию «Куда тратите», открывает расход с этим счётом · ${pulse ? "Пульс 2.0" : "прежняя раскладка"}`, async t => {
+    if (pulse) {
+      // В Xvfb 1280×800 нижний край окна высотой 1000 недоступен указателю.
+      // Весь жест, включая автопрокрутку, должен проходить на видимом экране.
+      await resizeAppWindow(browser, 1200, 720);
+      t.after(() => resizeAppWindow(browser, 1280, 1000));
+    }
     // У каждого варианта собственная подготовка, даже если проверка сброса остановилась в редакторе.
     await showAllHomeCards(browser);
     await browser.$('.home-account-list [data-testid="home-account"]').waitForDisplayed();

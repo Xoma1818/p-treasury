@@ -388,6 +388,16 @@ export async function choose(browser, name, visibleText) {
   await el.selectByVisibleText(visibleText);
 }
 
+/** После закрытия окна настроек поле может попасть под закреплённое меню. */
+export async function selectValue(browser, el, value) {
+  await el.waitForExist({ timeout: 5000 });
+  await browser.execute(b => b.scrollIntoView({ block: "center", behavior: "instant" }), el);
+  await el.waitForClickable({ timeout: 5000 }).catch(async e => {
+    throw new Error(`Выбор недоступен: ${e.message}; ${await why(browser, el)}`);
+  });
+  await el.selectByAttribute("value", value);
+}
+
 /** Почему элемент не виден WebDriver: есть ли он, где он, что сверху, у кого из предков прозрачность. */
 async function why(browser, el) {
   return browser
@@ -516,6 +526,23 @@ export async function waitText(browser, selector, re, timeout = 5000) {
       throw new Error(`Текст ${selector} не совпал с ${re}: «${last}»; ${info}`);
     });
   return last;
+}
+
+/** У подписей с overflow: hidden WebKit может вернуть пустой getText.
+ * Читаем отрисованный текст после проверки видимости, не меняя фокус строки. */
+export async function waitVisibleLabel(browser, selector, re) {
+  await browser.waitUntil(async () => {
+    const text = await browser.execute(s => {
+      const el = document.querySelector(s);
+      if (!el) return null;
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      const r = el.getBoundingClientRect();
+      const visible = r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight &&
+        r.right > 0 && r.left < innerWidth && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      return visible ? el.innerText : null;
+    }, selector);
+    return text !== null && re.test(text);
+  }, { timeout: 5000, timeoutMsg: `Не видна подпись ${selector} · ${re}` });
 }
 
 /** Как waitText, но по textContent: WebKit не отдаёт через getText текст обрезаемых меток календаря. */

@@ -1,7 +1,7 @@
 // «Пульс 2.0». Управление клавиатурой в одном окне с отдельным учебным бюджетом.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { onboard, openSavedView, start, stop, waitCount, waitText } from "./app.mjs";
+import { onboard, openSavedView, start, stop, waitCount, waitText, waitVisibleLabel } from "./app.mjs";
 
 let browser;
 const more = '[data-testid="nav-more"]';
@@ -94,5 +94,5 @@ test("Отключённые подписки не открываются из �
   await browser.keys("Escape");
   await openSavedView(browser, name);
   await browser.$('select[name="periodKind"] option[value="quarter"]:checked').waitForExist();
-  await waitText(browser, '.report-tabs [aria-selected="true"]', /Структура/);
+  await waitVisibleLabel(browser, '.report-tabs [aria-selected="true"]', /Структура/);
 });

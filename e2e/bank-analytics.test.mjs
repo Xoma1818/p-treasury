@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { click, clickControl, money, openSection, start, stop, waitText } from "./app.mjs";
+import { click, clickControl, money, openSection, selectValue, start, stop, waitText } from "./app.mjs";
 
 test("Счета из выписки и банковские итоги на Главной и в журнале", async () => {
   const { browser, dataDir } = await start(undefined, { homeDefaults: true });
@@ -95,7 +95,7 @@ test("Счета из выписки и банковские итоги на Г�
     await totals("home", "620", "155,30", "+464,70");
     await changePeople("home", false);
     await totals("home", "620", "205,30", "+414,70");
-    await field("home-bank-account").selectByAttribute("value", card.id);
+    await selectValue(browser, await field("home-bank-account"), card.id);
     await totals("home", "600", "175,30", "+424,70");
     await field("home-bank-without-transfers").click();
     await totals("home", "600", "125,30", "+474,70");

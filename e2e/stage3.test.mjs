@@ -1,7 +1,7 @@
 // Приёмочные тесты этапа 3 «Отчёты»: сценарии из product/mvp-features.md, раздел 6.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, openSection, onboard, fill, choose, click, save, waitText, money, setDate, waitCount } from "./app.mjs";
+import { start, stop, openSection, onboard, fill, choose, click, save, waitText, waitVisibleLabel, money, setDate, waitCount } from "./app.mjs";
 
 const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
 const now = new Date();
@@ -121,8 +121,8 @@ test("Р12: доли кольцом, линия по месяцам и отбо�
   await (await browser.$('[data-testid="structure-chart-donut"]')).click();
   await waitText(browser, '[data-testid="structure-donut"]', /Жильё/);
   await browser.execute(() => document.querySelector('[data-category="Транспорт"] .cat-link').focus());
-  await waitText(browser, ".donut-sub", /Транспорт/);
-  await waitText(browser, ".donut-main", /15 %/);
+  await waitVisibleLabel(browser, ".donut-sub", /Транспорт/);
+  await waitVisibleLabel(browser, ".donut-main", /15 %/);
   // Все расходы — с «Карты»: по «Наличным» расходов нет, перевод не считается.
   await choose(browser, "reportAccount", "Наличные");
   await waitText(browser, "main", /За этот период операций нет/);
@@ -191,7 +191,7 @@ test("девятая категория доступна с клавиатуры
     row.querySelector(".cat-link").focus();
     return row.dataset.category;
   });
-  await waitText(browser, ".donut-sub", new RegExp(ninth));
+  await waitVisibleLabel(browser, ".donut-sub", new RegExp(ninth));
   await browser.keys("Enter");
   await browser.$('//main//h1[normalize-space()="Операции"]').waitForDisplayed();
 
