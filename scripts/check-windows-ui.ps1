@@ -37,6 +37,7 @@ if (Get-Process -Name 'budget-app','Kazna','msedgedriver' -ErrorAction SilentlyC
 & msedgedriver --version
 if ($LASTEXITCODE -ne 0) { throw 'Не удалось запустить EdgeDriver.' }
 $env:TEMP = $env:TMP = [IO.Directory]::CreateTempSubdirectory('kazna-check-').FullName
+$env:KAZNA_E2E_PROBE_DIR = [IO.Directory]::CreateTempSubdirectory('probe-').FullName
 $target = $env:CARGO_TARGET_DIR ?? "$PWD\target"
 $env:PTREASURY_BIN = "$target\debug\budget-app.exe"
 $env:PTREASURY_OLD_BIN ??= "$PWD\old\target\debug\budget-app.exe"

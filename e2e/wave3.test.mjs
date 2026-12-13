@@ -2,7 +2,7 @@
 // и итог недели, своя Главная, перетаскивание. Сценарии из docs/product/mvp-features.md («Версия 0.10»).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, selectValue, fill, choose, chooseLike, click, clickControl, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor, showAllHomeCards } from "./app.mjs";
+import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, selectValue, fill, choose, chooseLike, click, clickControl, clickMoreChoice, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor, showAllHomeCards } from "./app.mjs";
 import { pointerDrag } from "./pointer-drag.mjs";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -309,10 +309,7 @@ test("смена вкладок через «Ещё» не переназнач�
   const tabs = () => browser.execute(() =>
     [...document.querySelectorAll(".pulse-tab[data-section]")].map(b => b.dataset.section));
   const edit = async () => {
-    await browser.$('[data-testid="nav-more"]').click();
-    const customize = await browser.$('[data-testid="customize-tabs"]');
-    await customize.waitForDisplayed();
-    await customize.click();
+    await clickMoreChoice(browser, await browser.$('[data-testid="customize-tabs"]'));
     await browser.$('[name="nav-tab-1"]').waitForDisplayed();
   };
   const before = await tabs();

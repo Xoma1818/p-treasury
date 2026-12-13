@@ -46,18 +46,26 @@ async function winCleanup() {
 }
 /** Windows: запускается ли программа сама по себе (без WebDriver). Проверяется один раз;
  *  если она сразу закрывается, сессия всё равно не создастся — тесты падают сразу, а не по таймауту. */
-let winProbe;
+const winProbes = new Map();
 function winProbeApp(bin, env) {
-  if (winProbe !== undefined) return winProbe;
+  const key = resolve(bin).toLowerCase();
+  if (winProbes.has(key)) return winProbes.get(key);
+  // node --test запускает каждый файл в своём процессе. В рамках одного
+  // последовательного прогона достаточно одного пробного запуска каждого EXE.
+  const marker = env.KAZNA_E2E_PROBE_DIR &&
+    join(env.KAZNA_E2E_PROBE_DIR, createHash("sha256").update(key).digest("hex") + ".ok");
+  if (marker && existsSync(marker)) return null;
   const dir = mkdtempSync(join(tmpdir(), "p-treasury-probe-"));
   const r = spawnSync(bin, [`--data-dir=${dir}`], { encoding: "utf8", timeout: 15000, env });
+  let winProbe = null;
   if (r.error?.code === "ETIMEDOUT") {
     console.error("# проверка запуска: программа работает 15 с — запускается нормально");
-    winProbe = null;
+    if (marker) writeFileSync(marker, "", { flag: "wx" });
   } else {
     winProbe = `программа закрылась сама: код ${r.status}, сигнал ${r.signal}, ошибка ${r.error?.message ?? "нет"}; stdout: ${(r.stdout || "").slice(-2000)}; stderr: ${(r.stderr || "").slice(-4000)}`;
     console.error(`# проверка запуска: ${winProbe}`);
   }
+  winProbes.set(key, winProbe);
   return winProbe;
 }
 
@@ -277,13 +285,27 @@ export function closeLikeUser(browser) {
   if (r.status !== 0) throw new Error(`не удалось закрыть окно: ${r.stderr}`);
 }
 
+/** WebView2 может показать popover до события toggle и размещения меню под кнопкой. */
+export async function clickMoreChoice(browser, item) {
+  const trigger = await browser.$('[data-testid="nav-more"]');
+  if (!(await item.isDisplayed())) await trigger.click();
+  await browser.waitUntil(() => browser.execute((button, target) => {
+    const menu = target.closest('[role="menu"]');
+    return button.getAttribute("aria-expanded") === "true" && menu?.matches(":popover-open")
+      && !!menu.style.top && !!menu.style.left;
+  }, trigger, item), { timeout: 5000, interval: 50, timeoutMsg: "Меню «Ещё» не открылось под кнопкой" });
+  await item.scrollIntoView({ block: "nearest", inline: "nearest" });
+  await item.waitForStable({ timeout: 5000, interval: 50 });
+  await item.waitForClickable({ timeout: 5000 });
+  await item.click();
+  await browser.waitUntil(async () => (await trigger.getAttribute("aria-expanded")) === "false",
+    { timeout: 5000, interval: 50, timeoutMsg: "После выбора пункта меню «Ещё» осталось открытым" });
+}
+
 /** Старые версии показывали все разделы на панели. В новых часть находится в «Ещё». */
 export async function clickSection(browser, title) {
   const item = await browser.$(`//nav//button[@aria-label="${title}" or normalize-space()="${title}"]`);
-  if ((await item.getAttribute("role")) === "menuitem" && !(await item.isDisplayed())) {
-    await browser.$('[data-testid="nav-more"]').click();
-    await item.waitForDisplayed();
-  }
+  if ((await item.getAttribute("role")) === "menuitem") return clickMoreChoice(browser, item);
   await item.click();
 }
 
@@ -318,10 +340,7 @@ export async function openSavedView(browser, name) {
   await browser.$('[data-testid="nav-more"], [data-testid="nav-views"]').waitForExist({ timeout: 10000 });
   const more = await browser.$('[data-testid="nav-more"]');
   if (await more.isExisting()) {
-    await more.click();
-    const show = await browser.$('[data-testid="open-nav-views"]');
-    await show.waitForDisplayed();
-    await show.click();
+    await clickMoreChoice(browser, await browser.$('[data-testid="open-nav-views"]'));
     const dialog = await browser.$('[role="dialog"] [data-testid="nav-views"]');
     await dialog.waitForDisplayed();
     await dialog.$(`button=${name}`).click();

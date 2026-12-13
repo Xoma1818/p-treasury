@@ -4,7 +4,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, linkSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { start, stop, openSettings, onboard, fill, click, waitText, APP_BIN, APP_FILE } from "./app.mjs";
 
 let browser;
@@ -85,6 +85,9 @@ test("переносная версия открывает бюджет и ко�
     if (e.code !== "EXDEV") throw e;
     copyFileSync(APP_BIN, bin);
   }
+  // В сборках Rust GNU загрузчик WebView2 лежит рядом с EXE. В MSVC он может быть встроен.
+  const loader = join(dirname(APP_BIN), "WebView2Loader.dll");
+  if (process.platform === "win32" && existsSync(loader)) copyFileSync(loader, join(dir, "WebView2Loader.dll"));
   writeFileSync(join(dir, "portable"), "");
   ({ browser } = await start(dir, { bin, args: [] }));
   await browser.$("//h1[normalize-space()='Основная валюта']").waitForDisplayed({ timeout: 15000 });

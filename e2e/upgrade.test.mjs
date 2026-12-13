@@ -39,7 +39,9 @@ async function figures(showAllLabel) {
   f.expense = await waitText(browser, '[data-testid="month-expense"] .tile-value', /₽/);
   await openSection(browser, "Отчёты");
   await waitText(browser, '[data-testid="report-expense"]', /₽/);
-  f.report = await waitText(browser, '[data-testid="report-balance"] .tile-value', /₽/);
+  // В WebView2 текст кнопки включает подсказку для экранного диктора.
+  // В обеих версиях сумма со знаком находится внутри .money.
+  f.report = await waitText(browser, '[data-testid="report-balance"] .tile-value .money', /₽/);
   await openSection(browser, "Займы и долги");
   await browser.$('[data-testid="debt-row"][data-name="Банк"]').waitForDisplayed({ timeout: 5000 });
   // Stable row data in 0.16 and current UI; no headings, action buttons or new payoff panel.
