@@ -29,7 +29,7 @@ function scrollParent(source: HTMLElement) {
 // WebView2 reserves native file drops for Tauri. A pointer gesture inside the
 // document coexists with dropping a statement from Explorer. Each type has
 // its own destinations; a DOM id or arbitrary external payload cannot commit.
-function directDrag<T>(kind: string) {
+function directDrag<T>(kind: string, scope: "nearest" | "page" = "nearest") {
   const targets = new WeakMap<HTMLElement, Destination<T>>();
   const selector = '[data-drag-target="' + kind + '"]';
 
@@ -118,7 +118,7 @@ function directDrag<T>(kind: string) {
         active = true;
         source.setAttribute("data-drag-active", "");
         document.documentElement.setAttribute("data-direct-drag", "");
-        scroll = scrollParent(source);
+        scroll = scope === "page" ? document.scrollingElement : scrollParent(source);
       }
       e.preventDefault();
       highlight(underPointer());
@@ -162,5 +162,6 @@ function directDrag<T>(kind: string) {
 export const accountOrder = directDrag<string>("account-order");
 export const categoryGroup = directDrag<string>("category-group");
 export const calendarTxn = directDrag<{ id: string; date: string }>("calendar-txn");
-export const spendAccount = directDrag<string>("spend-account");
+// Categories live outside the scrollable list of accounts on the dashboard.
+export const spendAccount = directDrag<string>("spend-account", "page");
 export const homeBlock = directDrag<HomeBlock>("home-block");

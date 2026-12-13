@@ -182,7 +182,7 @@ test("случайный доход не меняет дату зарплаты 
   const planned = await waitText(browser, '[data-testid="home-free"]', money("29 310 ₽"));
   assert.ok(planned.includes(`до зарплаты ${day(10).split("-").reverse().join(".")}`));
   await browser.$('[data-testid="home-free"]').click();
-  await waitText(browser, '[data-kind="inflow"]', /Подарок/);
+  await waitText(browser, '[data-testid="explain-row"][data-kind="inflow"]', /Подарок/);
   await browser.keys("Escape");
   await invoke("delete_reminder", { id: salary });
   await invoke("set_setting", { key: "month_start_day", value: "15" });

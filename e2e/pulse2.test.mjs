@@ -77,9 +77,6 @@ test("тепловая карта сохраняет период графика
   const [year, month] = current.split("-").map(Number);
   assert.equal((await browser.$$(cell)).length, new Date(year, month, 0).getDate());
   assert.equal(await browser.$(period).isExisting(), false);
-  await press('[data-testid="hide-amounts"]');
-  await browser.waitUntil(async () => !(await browser.$(cell).getAttribute("title")).includes("₽"));
-  await press('[data-testid="hide-amounts"]');
   await press(chart + ' button[aria-label="Линии"]');
   assert.equal(await browser.$(period).getValue(), "week");
   await press(heat);

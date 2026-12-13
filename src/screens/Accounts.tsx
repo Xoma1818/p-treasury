@@ -226,8 +226,8 @@ export function Accounts() {
         {visible.length === 0 && <p className="muted">Счетов пока нет.</p>}
         <table className="table accounts-table">
           {visible.length > 0 && (
-            <caption>Остатки по всем записям
-              <span className="muted small">Включая операции с будущей датой. Для инвестиций показана последняя оценка.</span>
+            <caption>Остатки по счетам
+              <span className="muted small">Обычные счета включают операции с будущей датой. Инвестиции показаны на сегодня с учётом оценок и движений.</span>
             </caption>
           )}
           {sections.map(({ group, items }) => (

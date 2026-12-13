@@ -339,7 +339,7 @@ export async function openSettings(browser, topic) {
   await openSection(browser, "Настройки");
   const tab = await browser.$(`[data-testid="settings-tab-${topic}"]`);
   await tab.waitForDisplayed({ timeout: 5000 });
-  await tab.click();
+  await clickControl(browser, tab, "Настройки · " + topic);
   await browser.waitUntil(async () => (await tab.getAttribute("aria-selected")) === "true");
 }
 

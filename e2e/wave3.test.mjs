@@ -264,11 +264,13 @@ test("Ctrl+K находит настройку и действие, правая
   await browser.$('[role="dialog"]').waitForExist({ reverse: true, timeout: 5000 });
   // «Возможности»: выключенные «Заметки» пропадают из меню и возвращаются.
   await openSettings(browser, "controls");
-  await tap('[name="module-notes"]');
-  await browser.$('//nav//button[normalize-space()="Заметки"]').waitForExist({ reverse: true, timeout: 5000 });
+  const notesToggle = await browser.$('[name="module-notes"]');
+  await clickControl(browser, notesToggle, "Выключить заметки");
+  await browser.waitUntil(async () => !(await notesToggle.isSelected()));
+  await browser.$('nav button[data-section="notes"]').waitForExist({ reverse: true, timeout: 5000 });
   await click(browser, "Включить всё", '//*[@data-testid="modules-card"]');
   assert.ok(await browser.$('[name="module-notes"]').isFocused(), "фокус у включённого модуля");
-  await browser.$('//nav//button[normalize-space()="Заметки"]').waitForExist({ timeout: 5000 });
+  await browser.$('nav button[data-section="notes"]').waitForExist({ timeout: 5000 });
 });
 
 test("своё меню и главная кнопка «+»: скрыть, переставить, вернуть как было (0.31)", async () => {
@@ -546,7 +548,7 @@ for (const pulse of [false, true]) {
     await clickControl(browser, await browser.$('[data-testid="spend-chip"][data-category="Такси"]'), "Такси");
     assert.equal(await picked("category"), "Такси");
     await cancel();
-    await pointerDrag(browser, source, target);
+    await pointerDrag(browser, source, target, { checkPageScroll: pulse });
     assert.equal(await picked("category"), "Общепит");
     assert.match(await picked("account"), /^Наличные/);
     await cancel();

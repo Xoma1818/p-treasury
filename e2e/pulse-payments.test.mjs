@@ -48,11 +48,29 @@ test("скрытый долг остаётся в расчёте, а карто�
   await browser.keys("Escape");
   assert.deepEqual(await ledger(), before);
 
-  await record({ type: "expense", accountId, date: day(1), amount: 10_000, payee: "Билет" });
+  const categories = await invoke("list_categories", { includeArchived: false });
+  const categoryId = categories.find(c => c.name === "Такси").id;
+  await record({ type: "expense", accountId, categoryId, date: day(1), amount: 10_000, payee: "Такси" });
   await home();
   await openSection(browser, "Счета");
   await waitText(browser, ".wallet-start", money("80 000 ₽"));
   assert.ok((await browser.$(".wallet-start").getText()).includes(localDate(today)));
   await waitText(browser, ".accounts-table caption", /с будущей датой/);
   await waitText(browser, ".accounts-table td.num", money("79 900 ₽"));
+
+  await record({ type: "expense", accountId, categoryId, date: today, amount: 12_345, payee: "Такси" });
+  await home();
+  await press(browser, '[data-testid="home-days"] button[aria-label="Тепловая карта"]');
+  const cell = browser.$('[data-testid="heat-cell"][aria-current="date"]');
+  await cell.waitForDisplayed();
+  const checkHint = async text => {
+    await browser.waitUntil(async () => text.test(await cell.getAttribute("title")));
+    assert.equal(await cell.getAttribute("aria-label"), await cell.getAttribute("title"));
+  };
+  await checkHint(money("123,45 ₽"));
+  await press(browser, byTest("hide-amounts"));
+  await checkHint(/•••/);
+  assert.doesNotMatch(await cell.getAttribute("title"), /123|₽/);
+  await press(browser, byTest("hide-amounts"));
+  await checkHint(money("123,45 ₽"));
 });
