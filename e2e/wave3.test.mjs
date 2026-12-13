@@ -662,7 +662,7 @@ test("готовые фильтры, «Найти похожие», слои д�
   const total = async () => Number(((await (await browser.$('[data-testid="txn-count"]')).getText()).match(/из\s+([\d\s ]+)/)?.[1] ?? "0").replace(/\D/g, ""));
   await openSection(browser, "Операции");
   await browser.$('[data-testid="txn-row"]').waitForExist({ timeout: 5000 });
-  await tap('//div[@data-testid="period"]//button[normalize-space()="Всё время"]');
+  await clickControl(browser, await browser.$('//div[@data-testid="period"]//button[normalize-space()="Всё время"]'), "Всё время");
   await waitText(browser, '[data-testid="txn-count"]', /из/);
   const all = await total();
   // Р3: готовые фильтры внутри «Фильтров», плашкой с крестиком.

@@ -51,6 +51,10 @@ test("11 разделов помещаются в широкое и узкое �
         });
         const result = await browser.execute(geometry);
         const label = title + " " + theme + " " + result.width + "×" + result.height;
+        if (WIN) {
+          // На дробном масштабе окна WebView2 допустимо округление на один пиксель.
+          assert.ok(Math.abs(result.width - w) <= 1 && Math.abs(result.height - h) <= 1, label + " вместо " + w + "×" + h);
+        }
         await capture(browser, prefix + theme + "-" + index);
         assert.equal(result.theme, theme, label);
         assert.deepEqual(result.issues, [], label);
