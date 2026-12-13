@@ -19,6 +19,8 @@ export const HOME_BLOCKS = {
   recent: "Последние операции",
   plans: "Бюджет и платежи по долгам",
   reminders: "Ближайшие напоминания",
+  free: "Свободно до зарплаты",
+  actions: "Быстрые действия и платежи",
 } as const;
 
 export type HomeBlock = keyof typeof HOME_BLOCKS;
@@ -27,34 +29,72 @@ export interface HomeLayout {
   order: HomeBlock[];
   hidden: HomeBlock[];
   /** В макете обзора доходы и расходы входят в карточку баланса. */
-  composition?: "overview";
+  composition?: "overview" | "pulse";
   /** Старая общая строка «Счета и последние операции» сохраняет свои пропорции. */
   groupedMain?: boolean;
   /** Г7: карточки в половину ширины (две в ряд); остальные — во всю строку. */
   half?: HomeBlock[];
+  /** Явный выбор в редакторе имеет приоритет над пропорциями верхних рядов. */
+  manualWidths?: HomeBlock[];
 }
 
 const ALL = Object.keys(HOME_BLOCKS) as HomeBlock[];
+const PULSE_ONLY: HomeBlock[] = ["free", "actions"];
+const CLASSIC = ALL.filter(block => !PULSE_ONLY.includes(block));
 
 /** Основные карточки. Счета и последние операции изначально занимают общую строку. */
 export const DEFAULT_SHOWN: HomeBlock[] = ["quick", "tiles", "checks", "plans", "accounts", "recent"];
 
-export const LEGACY_LAYOUT: HomeLayout = { order: ALL, hidden: ALL.filter((b) => !DEFAULT_SHOWN.includes(b)), groupedMain: true };
+export const LEGACY_LAYOUT: HomeLayout = { order: CLASSIC, hidden: CLASSIC.filter((b) => !DEFAULT_SHOWN.includes(b)), groupedMain: true };
 
 const OVERVIEW_TOP: HomeBlock[] = ["tiles", "accounts", "recent"];
 
 /** Поднимает три основные карточки. Остальные сохраняют относительный порядок,
  * ширину и видимость; слоты временно отключённых модулей остаются на месте. */
 export function overviewLayout(layout: HomeLayout, editable = layout.order): HomeLayout {
+  const classic = (block: HomeBlock) => !PULSE_ONLY.includes(block);
   const top = OVERVIEW_TOP.filter(block => editable.includes(block));
   const rest = editable.filter(block => !top.includes(block));
-  const order = reorderSlots(layout.order, editable, [...top, ...rest]);
-  const hidden = layout.hidden.filter(block => !top.includes(block));
-  const half = [...top.filter(block => block !== "recent"), ...(layout.half ?? []).filter(block => !top.includes(block))];
+  const order = reorderSlots(layout.order, editable, [...top, ...rest]).filter(classic);
+  const hidden = layout.hidden.filter(block => classic(block) && !top.includes(block));
+  const half = [...top.filter(block => block !== "recent"), ...(layout.half ?? []).filter(block => classic(block) && !top.includes(block))];
   return { composition: "overview", order, hidden, half };
 }
 
-export const DEFAULT_LAYOUT = overviewLayout(LEGACY_LAYOUT);
+const PULSE_PAIR: HomeBlock[] = ["free", "accounts"];
+const PULSE_TRIO: HomeBlock[] = ["days", "recent", "actions"];
+const PULSE_TOP: HomeBlock[] = [...PULSE_PAIR, ...PULSE_TRIO, "tiles"];
+
+function inPulseRow(block: HomeBlock) {
+  return PULSE_PAIR.includes(block) || PULSE_TRIO.includes(block);
+}
+
+/** После перемещения или изменения ширины карточки сетка этого ряда
+ * подчиняется обычным правилам. Второй ряд остаётся независимым. */
+export function pulseRows(layout: HomeLayout, grid: (HomeBlock | "overspend")[]) {
+  const automatic = (row: HomeBlock[], start: number) => layout.composition === "pulse"
+    && row.every((block, index) => grid[start + index] === block && !layout.manualWidths?.includes(block));
+  const pair = automatic(PULSE_PAIR, 0) && PULSE_PAIR.every(block => layout.half?.includes(block));
+  const trio = automatic(PULSE_TRIO, 2) && PULSE_TRIO.every(block => !layout.half?.includes(block));
+  const fitted = (block: HomeBlock) => (pair && PULSE_PAIR.includes(block)) || (trio && PULSE_TRIO.includes(block));
+  return { pair, trio, fitted };
+}
+
+/** У нового макета две самостоятельные карточки. В старой раскладке их нет
+ * даже в каталоге, пока владелец не применит новый вариант. */
+export function pulseLayout(layout: HomeLayout, editable = layout.order): HomeLayout {
+  const additions = PULSE_ONLY.filter(block => !layout.order.includes(block));
+  const slots = [...editable, ...additions];
+  const top = PULSE_TOP.filter(block => slots.includes(block));
+  const order = reorderSlots([...layout.order, ...additions], slots,
+    [...top, ...slots.filter(block => !top.includes(block))]);
+  const hidden = order.filter(block => !top.includes(block) && layout.hidden.includes(block));
+  const half = order.filter(block => top.includes(block)
+    ? PULSE_PAIR.includes(block) : layout.half?.includes(block));
+  return { composition: "pulse", order, hidden, ...(half.length && { half }) };
+}
+
+export const DEFAULT_LAYOUT = pulseLayout(LEGACY_LAYOUT);
 
 /** Место для активных предупреждений в видимой раскладке. Карточка «Проверьте»
  * может уже стоять выше сводки, а в основной раскладке сводка скрыта. */
@@ -63,7 +103,7 @@ export function withOverspendSlot(blocks: HomeBlock[], composition?: HomeLayout[
   if (checks < 0) return blocks;
   const summary = blocks.indexOf("summary");
   const tiles = blocks.indexOf("tiles");
-  const index = composition === "overview" ? checks : Math.min(checks, summary >= 0 ? summary + 1 : Math.max(tiles, 0));
+  const index = composition ? checks : Math.min(checks, summary >= 0 ? summary + 1 : Math.max(tiles, 0));
   return [...blocks.slice(0, index), "overspend", ...blocks.slice(index)];
 }
 
@@ -82,7 +122,9 @@ export function parseLayout(raw: string | undefined | null): HomeLayout {
   const saved = value as Record<string, unknown>;
   if (saved.v === 3 && saved.preset === "overview" && !("order" in saved)) return DEFAULT_LAYOUT;
   if (!Array.isArray(saved.order)) return LEGACY_LAYOUT;
-  const overview = saved.v === 3 && saved.composition === "overview";
+  const composition = saved.v === 3 && (saved.composition === "overview" || saved.composition === "pulse")
+    ? saved.composition : undefined;
+  const supported = composition === "pulse" ? ALL : CLASSIC;
   const legacy = saved.v !== 3;
   const known = (list: unknown): HomeBlock[] => {
     const blocks = new Set<HomeBlock>();
@@ -91,7 +133,7 @@ export function parseLayout(raw: string | undefined | null): HomeLayout {
         if (legacy && id === "main") {
           blocks.add("accounts");
           blocks.add("recent");
-        } else if (ALL.includes(id)) {
+        } else if (supported.includes(id)) {
           blocks.add(id);
         }
       }
@@ -101,14 +143,18 @@ export function parseLayout(raw: string | undefined | null): HomeLayout {
   const order = known(saved.order);
   const hidden = known(saved.hidden);
   const half = known(saved.half);
-  for (const b of ALL) {
+  const manualWidths = composition === "pulse" ? known(saved.manualWidths).filter(inPulseRow) : [];
+  for (const b of supported) {
     if (order.includes(b)) continue;
     if ((saved.v === 2 || saved.v === 3) && !DEFAULT_SHOWN.includes(b) && !hidden.includes(b)) hidden.push(b);
-    const prev = ALL.slice(0, ALL.indexOf(b)).reverse().find((p) => order.includes(p));
+    const prev = supported.slice(0, supported.indexOf(b)).reverse().find((p) => order.includes(p));
     order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, b);
   }
-  const grouped = !overview && (legacy || saved.groupedMain === true) && mainTogether(order) && half.includes("accounts") === half.includes("recent");
-  return { order, hidden, ...(overview && { composition: "overview" }), ...(grouped && { groupedMain: true }), ...(half.length && { half }) };
+  const grouped = !composition && (legacy || saved.groupedMain === true) && mainTogether(order) && half.includes("accounts") === half.includes("recent");
+  return {
+    order, hidden, ...(composition && { composition }), ...(grouped && { groupedMain: true }),
+    ...(half.length && { half }), ...(manualWidths.length && { manualWidths }),
+  };
 }
 
 function mainTogether(order: HomeBlock[]) {
@@ -172,21 +218,38 @@ export function toggleHalf(l: HomeLayout, block: HomeBlock): HomeLayout {
   const cur = l.half ?? [];
   const half = cur.includes(block) ? cur.filter((b) => b !== block) : [...cur, block];
   const { half: _, ...rest } = block === "accounts" || block === "recent" ? independentMain(l) : l;
+  if (l.composition === "pulse" && inPulseRow(block) && !l.manualWidths?.includes(block)) {
+    rest.manualWidths = [...(l.manualWidths ?? []), block];
+  }
   return half.length ? { ...rest, half } : rest;
+}
+
+/** Вернуть карточку к пропорциям макета, не стирая остальные ручные правки. */
+export function restorePulseWidth(layout: HomeLayout, block: HomeBlock): HomeLayout {
+  if (!layout.manualWidths?.includes(block)) return layout;
+  const { half, manualWidths, ...rest } = layout;
+  const manual = manualWidths.filter(item => item !== block);
+  const widths = layout.order.filter(item => item === block ? PULSE_PAIR.includes(block) : half?.includes(item));
+  return { ...rest, ...(widths.length && { half: widths }), ...(manual.length && { manualWidths: manual }) };
 }
 
 /** Сброс действующих карточек оставляет персональные настройки выключенных модулей. */
 export function resetLayout(layout: HomeLayout, editable = layout.order): HomeLayout {
   if (!editable.length) return layout;
-  const active = new Set(editable);
+  const additions = PULSE_ONLY.filter(block => !layout.order.includes(block));
+  const active = new Set([...editable, ...additions]);
   const defaults = DEFAULT_LAYOUT.order.filter((block) => active.has(block));
-  const order = reorderSlots(layout.order, editable, defaults);
+  const order = reorderSlots([...layout.order, ...additions], [...active], defaults);
   const hidden = order.filter((block) => (active.has(block) ? DEFAULT_LAYOUT.hidden : layout.hidden).includes(block));
   const half = order.filter((block) => (active.has(block) ? DEFAULT_LAYOUT.half : layout.half)?.includes(block));
-  return { order, hidden, composition: "overview", ...(half.length && { half }) };
+  return { order, hidden, composition: "pulse", ...(half.length && { half }) };
 }
 
 /** Раскладка к сохранению: всегда в новом виде. */
 export function toSetting(l: HomeLayout): string {
-  return JSON.stringify({ v: 3, order: l.order, hidden: l.hidden, ...(l.composition && { composition: l.composition }), ...(l.half?.length && { half: l.half }), ...(l.groupedMain && { groupedMain: true }) });
+  return JSON.stringify({
+    v: 3, order: l.order, hidden: l.hidden, ...(l.composition && { composition: l.composition }),
+    ...(l.half?.length && { half: l.half }), ...(l.groupedMain && { groupedMain: true }),
+    ...(l.manualWidths?.length && { manualWidths: l.manualWidths }),
+  });
 }

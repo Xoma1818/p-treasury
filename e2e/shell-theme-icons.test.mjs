@@ -63,16 +63,16 @@ test("значок заголовка окна и ярлык Windows повто�
   const before = await ledger();
   assert.deepEqual(before, { version, dir, balances: [100000], count: 0, income: 0, expense: 0 });
   await openSettings(browser, "appearance");
-  await observe("petrol", "dark", "initial");
+  await observe("pulse", "dark", "initial");
   const distinct = new Set();
-  for (const palette of ["petrol", "plum", "cobalt"]) {
+  for (const palette of ["pulse", "petrol", "plum", "cobalt"]) {
     await browser.$('[name="uiPalette"]').selectByAttribute("value", palette);
     for (const mode of ["light", "dark"]) {
       await selectTheme(browser, mode);
       distinct.add(await observe(palette, mode));
     }
   }
-  assert.equal(distinct.size, 6);
+  assert.equal(distinct.size, 8);
   await browser.$('[data-testid="accent-pick"] [data-accent="mint"]').click();
   await observe("cobalt", "dark", "custom-accent");
 

@@ -2,6 +2,57 @@
   container-type: inline-size;
 }
 
+.wallet-heading, .wallet-card h3, .wallet-card dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.wallet-heading { margin-block: 4px 12px; }
+.wallet-heading :is(h2, p) { margin: 0; }
+.wallet-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(28%, 260px)), 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+/* Для четырёх счетов не оставляем одинокую карточку во второй строке. */
+@container (min-width: 550px) {
+  .wallet-strip:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 1110px) {
+  .wallet-strip:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.wallet-strip .wallet-card {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wallet-card h3 { margin: 0; font-size: 1.08rem; }
+.wallet-card h3 svg { padding: 6px; width: 32px; height: 32px; border-radius: 11px; background: #98ecca; color: #0e3931; }
+.wallet-card:nth-child(3n+2) h3 svg { background: #cbbdfb; color: #3d2869; }
+.wallet-card:nth-child(3n) h3 svg { background: #ffab73; color: #542509; }
+.wallet-card > strong {
+  font: 600 clamp(1.7rem, 2.5cqi, 2.3rem)/1.14 var(--font-display);
+  letter-spacing: -.035em;
+}
+.wallet-card .money { white-space: normal; }
+.wallet-card dl { margin: 0; }
+.wallet-card dl > div { margin-block: 4px; }
+.wallet-card dt { color: var(--muted); }
+.wallet-card dd { margin: 0; font-weight: 580; }
+.wallet-card dl > div:last-child { padding-top: 9px; margin-top: 12px; border-top: 1px solid var(--border); }
+.wallet-card .link { display: flex; align-items: center; gap: 4px; align-self: flex-start; margin-top: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .wallet-card { animation: pulse-arrive 320ms var(--ease-selection) backwards; }
+  .wallet-card:nth-child(2) { animation-delay: 35ms; }
+  .wallet-card:nth-child(3) { animation-delay: 70ms; }
+}
+
 .category-look-preview {
   display: flex;
   flex-wrap: wrap;

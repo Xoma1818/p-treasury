@@ -1,9 +1,72 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { ADD_KEY, DEFAULT_NAV, isDefaultNav, NAV_KEY, navSections, parseAddMain, parseNav, resetNavPrefs, saveAddMain, savedAddMain, savedNav } from "./navLayout";
+import { ADD_KEY, DEFAULT_NAV, isDefaultNav, NAV_KEY, navSections, parseAddMain, parseNav, replaceTab, resetNavPrefs, saveAddMain, savedAddMain, savedNav, splitNavigation } from "./navLayout";
 import { afterUiPrefsSaved, loadPrefs, prefsToApply, uiPrefsReadRevision } from "./uiPrefs";
 
 const all = () => true;
+
+describe("Панель разделов", () => {
+  it("добавляет пять вкладок к старому меню без изменения сочетаний клавиш", () => {
+    const nav = parseNav(JSON.stringify({ order: ["debts", "budget", "notes"], viewsTop: true }));
+    const { tabs, more } = splitNavigation(nav, all);
+    expect(tabs.map(t => t.id)).toEqual(["home", "transactions", "calendar", "accounts", "reports"]);
+    expect(more.map(t => t.id)).toEqual(["debts", "budget", "notes", "forecast", "categories"]);
+    expect(navSections(nav, all)[0].id).toBe("debts");
+    expect(nav.viewsTop).toBe(true);
+  });
+
+  it("очищает повторы, неизвестные вкладки и настройки, отсекает избыток", () => {
+    const tabs = ["notes", "notes", "none", "settings", "forecast", "calendar", "accounts", "debts", "home"];
+    expect(parseNav(JSON.stringify({ tabs })).tabs).toEqual(["notes", "forecast", "calendar", "accounts", "debts"]);
+    expect(parseNav('{"tabs":["notes"]}').tabs).toEqual(["notes", "home", "transactions", "calendar", "accounts"]);
+  });
+
+  it("сохраняет замены и перестановки независимо от Ctrl+1…9", () => {
+    const first = replaceTab(DEFAULT_NAV.tabs, splitNavigation(DEFAULT_NAV, all).tabs, 0, "budget");
+    const tabs = replaceTab(first, splitNavigation({ ...DEFAULT_NAV, tabs: first }, all).tabs, 0, "calendar");
+    expect(tabs).toEqual(["calendar", "transactions", "budget", "accounts", "reports"]);
+    const saved = parseNav(JSON.stringify({ ...DEFAULT_NAV, tabs }));
+    expect(isDefaultNav(saved)).toBe(false);
+    expect(splitNavigation(saved, all).more[0].id).toBe("home");
+    expect(navSections(saved, all)).toEqual(navSections(DEFAULT_NAV, all));
+    expect(DEFAULT_NAV.tabs[0]).toBe("home");
+  });
+
+  it("скрытый Календарь возвращается на своё место после замены Отчётов", () => {
+    const nav = parseNav('{"hidden":["calendar"]}');
+    const visible = splitNavigation(nav, all).tabs;
+    expect(visible[2].id).toBe("budget");
+    const tabs = replaceTab(nav.tabs, visible, 4, "notes");
+    const saved = parseNav(JSON.stringify({ ...nav, tabs }));
+    expect(saved.tabs).toEqual(["home", "transactions", "calendar", "accounts", "notes"]);
+    expect(splitNavigation({ ...saved, hidden: [] }, all).tabs.map(t => t.id)).toEqual(saved.tabs);
+  });
+
+  it("переставляет видимые вкладки, сохраняя пустые позиции отключённых модулей", () => {
+    const visible = splitNavigation(DEFAULT_NAV, id => ["home", "accounts", "reports"].includes(id)).tabs;
+    expect(visible.map(t => t.slot)).toEqual([0, 3, 4]);
+    const tabs = replaceTab(DEFAULT_NAV.tabs, visible, 1, "reports");
+    expect(tabs).toEqual(["home", "transactions", "calendar", "reports", "accounts"]);
+  });
+
+  it("переставляет выбранную временную замену без перезаписи остальных скрытых вкладок", () => {
+    const nav = parseNav('{"hidden":["calendar","reports"]}');
+    const visible = splitNavigation(nav, all).tabs;
+    const tabs = replaceTab(nav.tabs, visible, 0, "budget");
+    expect(tabs).toEqual(["budget", "transactions", "home", "accounts", "reports"]);
+  });
+
+  it("временно подставляет доступные разделы, даже когда их меньше пяти", () => {
+    const nav = parseNav('{"hidden":["calendar"]}');
+    const { tabs, more } = splitNavigation(nav, id => id !== "reports");
+    expect(tabs.map(t => t.id)).toEqual(["home", "transactions", "budget", "accounts", "forecast"]);
+    expect(more.map(t => t.id)).toEqual(["debts", "categories", "notes"]);
+    const few = splitNavigation(nav, id => ["home", "calendar", "debts", "accounts"].includes(id));
+    expect(few.tabs.map(t => t.id)).toEqual(["home", "debts", "accounts"]);
+    expect(few.more).toEqual([]);
+    expect(splitNavigation({ ...nav, hidden: [] }, all).tabs.map(t => t.id)).toEqual(DEFAULT_NAV.tabs);
+  });
+});
 
 describe("Г4: своё меню", () => {
   it("пустое или испорченное значение — меню как было", () => {

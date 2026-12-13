@@ -165,6 +165,17 @@ test("маленькое окно (как масштаб 150 %): ни в одн�
       [...document.querySelectorAll("nav button[data-section]")].map((b) => b.getAttribute("aria-label")),
     );
     assert.equal(new Set(titles).size, 11, "ожидались все разделы со своими названиями");
+    const header = await browser.execute(() => {
+      const buttons = [...document.querySelectorAll(".pulse-nav button")].filter(b => b.getClientRects().length);
+      return {
+        tabs: buttons.filter(b => b.classList.contains("pulse-tab") && b.dataset.section).length,
+        blocked: buttons.filter(b => {
+          const box = b.getBoundingClientRect();
+          return !b.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }).map(b => b.getAttribute("aria-label")),
+      };
+    });
+    assert.deepEqual(header, { tabs: 5, blocked: [] }, "панель доступна в узком окне");
     const wide = [];
     for (const title of titles) {
       await openSection(browser, title);

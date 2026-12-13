@@ -427,8 +427,8 @@ fn sums_with_trace(
             }
         }
         let converted = rates.convert(conn, signed_amount, &currency, &leg.date)?;
-        out.sums.record_day(&leg.date, false, converted)?;
         let Some(amount) = converted else {
+            out.sums.record_day(&leg.date, false, None)?;
             if !out.sums.missing_rates.contains(&currency) {
                 out.sums.missing_rates.push(currency);
             }
@@ -441,12 +441,15 @@ fn sums_with_trace(
         out.manual_rows += usize::from(manual);
         let before = (out.sums.income, out.sums.expense);
         if amount < 0 {
+            let expense = amount.checked_neg().ok_or_else(sum_overflow)?;
+            out.sums.record_day(&leg.date, true, Some(expense))?;
             out.sums.expense = out
                 .sums
                 .expense
                 .checked_sub(amount)
                 .ok_or_else(sum_overflow)?;
         } else {
+            out.sums.record_day(&leg.date, false, Some(amount))?;
             out.sums.income = out
                 .sums
                 .income
@@ -1018,6 +1021,8 @@ mod tests {
                 .sums;
             let daily = sums.daily.unwrap();
             assert_eq!(daily["2026-12-02"].total, -3800 * 80);
+            assert_eq!(daily["2026-12-02"].expense, 3800 * 80);
+            assert_eq!(daily.values().map(|d| d.expense).sum::<i64>(), sums.expense);
             assert_eq!(daily.get("2026-12-10").map_or(0, |d| d.total), 0);
             assert_eq!(daily.values().map(|d| d.total).sum::<i64>(), sums.total);
         }

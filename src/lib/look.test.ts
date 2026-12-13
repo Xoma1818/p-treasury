@@ -4,13 +4,24 @@ import { ACCENTS, applyLook, DEFAULT_LOOK, LOOK_KEY, PALETTES, parseLook, savedL
 import { afterUiPrefsSaved, loadPrefs } from "./uiPrefs";
 
 describe("палитра, плотность и акцент", () => {
-  it("новое окно получает петроль, акцент палитры и обычную плотность", () => {
-    expect(DEFAULT_LOOK).toEqual({ palette: "petrol", density: "normal", accent: "palette" });
+  it("новое окно получает «Залив и мяту», акцент палитры и обычную плотность", () => {
+    expect(DEFAULT_LOOK).toEqual({ palette: "pulse", density: "normal", accent: "palette" });
     expect(parseLook(null)).toEqual(DEFAULT_LOOK);
     expect(parseLook("{")).toEqual(DEFAULT_LOOK);
   });
+  it("уменьшение движения работает независимо от темы и акцента", () => {
+    const dataset: Record<string, string> = { theme: "dark" };
+    vi.stubGlobal("document", { documentElement: { dataset } });
+    try {
+      showLook(parseLook('{"palette":"petrol","reducedMotion":true}'));
+      expect(dataset).toMatchObject({ theme: "dark", motion: "reduce", palette: "petrol" });
+      showLook(parseLook('{"reducedMotion":"false"}'));
+      expect(dataset.motion).toBeUndefined();
+      expect(dataset.theme).toBe("dark");
+    } finally { vi.unstubAllGlobals(); }
+  });
   it.each(ACCENTS)("при обновлении сохраняет старый явный акцент $value и плотность", ({value: accent}) => {
-    expect(parseLook(JSON.stringify({ accent, density: "roomy" }))).toEqual({ palette: "petrol", accent, density: "roomy" });
+    expect(parseLook(JSON.stringify({ accent, density: "roomy" }))).toEqual({ palette: "pulse", accent, density: "roomy" });
   });
   it.each(PALETTES)("сохраняет $label с личным акцентом и цветом палитры", ({value: palette}) => {
     for (const accent of ["mint", "palette"]) {
@@ -19,7 +30,7 @@ describe("палитра, плотность и акцент", () => {
     }
   });
   it("неизвестное значение заменяет только в соответствующем поле", () => {
-    expect(parseLook('{"palette":"new","density":"compact","accent":"blue"}')).toEqual({ palette: "petrol", density: "compact", accent: "blue" });
+    expect(parseLook('{"palette":"new","density":"compact","accent":"blue"}')).toEqual({ palette: "pulse", density: "compact", accent: "blue" });
     expect(parseLook('{"palette":"plum","accent":"new"}')).toEqual({ palette: "plum", density: "normal", accent: "palette" });
     expect(parseLook(JSON.stringify({ density: "huge", accent: "red" }))).toEqual(DEFAULT_LOOK);
   });
@@ -46,7 +57,7 @@ describe("палитра, плотность и акцент", () => {
       await afterUiPrefsSaved(async () => undefined);
       expect(loadPrefs(oldBackup, storage, { restore: true })).toEqual([LOOK_KEY]);
       showLook(savedLook());
-      expect(dataset).toEqual({ palette: "petrol", accent: "mint", theme: "light" });
+      expect(dataset).toEqual({ palette: "pulse", accent: "mint", theme: "light" });
       expect(useLook.getState()).toEqual({ ...DEFAULT_LOOK, accent: "mint" });
       expect(values.get(LOOK_KEY)).toBe('{"density":"normal","accent":"mint"}');
     } finally {

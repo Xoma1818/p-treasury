@@ -7,7 +7,7 @@
 import { writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { start, stop } from "./app.mjs";
+import { clickSection, start, stop } from "./app.mjs";
 
 const SECTIONS = ["Главная", "Операции", "Календарь", "Бюджет", "Отчёты", "Взгляд вперёд", "Счета", "Займы и долги", "Категории", "Заметки", "Настройки"];
 // Не нажимаем: заменяют данные целиком, закрывают программу или открывают другой файл.
@@ -61,8 +61,7 @@ async function home(b, section) {
     if (await ask.isExisting()) await ask.click().catch(() => {});
     await b.pause(150);
   }
-  const item = await b.$(`//nav//button[normalize-space()="${section}"]`);
-  await item.click();
+  await clickSection(b, section);
   await b.$(`//main//h1[normalize-space()="${section}"]`).waitForDisplayed({ timeout: 5000 });
   await b.pause(300);
 }

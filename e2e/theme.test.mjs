@@ -22,19 +22,15 @@ test("по умолчанию тёмная тема, переключатель 
   await browser.refresh();
   await onboard(browser, [{ name: "Карта", balance: "1000" }]);
   assert.equal(await theme(browser), "dark");
-  const trigger = await browser.$('button[data-testid="theme-switch"]');
-  await trigger.click();
-  assert.equal(await (await browser.$('[data-testid="theme-dark"]')).getAttribute("aria-checked"), "true");
-  await browser.keys("Escape");
-  await browser.waitUntil(async () => (await trigger.getAttribute("aria-expanded")) === "false" && await trigger.isFocused());
-  await browser.keys("Enter");
+  const dark = await browser.$('[data-testid="theme-dark"]');
+  assert.equal(await dark.getAttribute("aria-pressed"), "true");
   const light = await browser.$('[data-testid="theme-light"]');
   await light.waitForDisplayed();
-  await browser.keys("Home");
-  assert.equal(await light.isFocused(), true);
+  await browser.execute(node => node.focus(), light);
   await browser.keys("Enter");
   assert.equal(await theme(browser), "light");
-  assert.equal(await trigger.isFocused(), true);
+  assert.equal(await light.isFocused(), true);
+  assert.equal(await light.getAttribute("aria-pressed"), "true");
   assert.equal(await browser.execute(() => localStorage.getItem("p-treasury-theme")), "light");
   // Выбор переживает перезагрузку окна.
   await browser.refresh();
@@ -47,22 +43,22 @@ test("по умолчанию тёмная тема, переключатель 
 test("основные разделы видны в меню, Настройки закреплены рядом с быстрыми действиями", async () => {
   const { browser } = app;
   const nav = await browser.$('[data-testid="nav-list"]');
-  assert.equal((await nav.$$("button[data-section]")).length, 10);
+  assert.equal((await nav.$$("button.pulse-tab[data-section]")).length, 5);
   assert.equal(await nav.$(".nav-settings").isExisting(), false);
-  await browser.$(".app-nav > .nav-settings button").waitForDisplayed();
+  await browser.$(".pulse-tools [data-section=settings]").waitForDisplayed();
   await openSection(browser, "Бюджет");
   const hint = await browser.$("main .screen-hint").getText();
   assert.equal(hint, "Сколько можно тратить в этом месяце");
   // 0.25 «Лаконичный»: крупный заголовок без значка, значок Lucide остаётся в меню.
   assert.ok(!(await browser.$("main .screen-title .icon-tile").isExisting()));
-  assert.ok(await browser.$("nav .nav-item.active .icon-tile svg.lucide").isExisting());
+  assert.ok(await browser.$("nav .pulse-tab[aria-current=page] svg.lucide").isExisting());
   const selected = await browser.$('nav button[aria-current="page"]');
-  assert.equal(await selected.getAttribute("aria-label"), "Бюджет");
+  assert.equal(await selected.getAttribute("data-testid"), "nav-more");
   await (await browser.$("main h1")).moveTo();
   await selected.moveTo();
   const tip = await browser.$('.rail-tip[role="tooltip"]');
   await tip.waitForDisplayed();
-  assert.equal(await tip.getText(), "Бюджет");
+  assert.match(await tip.getText(), /Бюджет|Ещё/);
 });
 
 test("шрифт интерфейса применяется к заголовку, балансу, пути базы и клавишам поиска", async () => {
@@ -97,7 +93,7 @@ test("быстрая смена разделов «Пульса» оставля
   const navigation = await browser.executeAsync((done) => {
     const buttons = [...document.querySelectorAll(".app-nav button[data-section]")];
     const select = id => buttons.find(button => button.dataset.section === id).click();
-    select("budget");
+    select("accounts");
     setTimeout(() => select("calendar"), 20);
     setTimeout(() => select("transactions"), 40);
     setTimeout(() => {
@@ -115,7 +111,7 @@ test("быстрая смена разделов «Пульса» оставля
   assert.deepEqual(navigation, { section: "transactions", screens: 1, label: "Операции", visible: 1, running: false });
 });
 
-test("три палитры меняют оформление в обеих темах и сохраняют личный акцент", async () => {
+test("четыре палитры меняют оформление в обеих темах и сохраняют личный акцент", async () => {
   const { browser } = app;
   await openSettings(browser, "appearance");
   const select = () => browser.$('[name="uiPalette"]');
@@ -139,7 +135,7 @@ test("три палитры меняют оформление в обеих те
       await selectTheme(browser, themeName);
       assert.equal(await themeSelect.getValue(), themeName);
       const actions = new Set();
-      for (const palette of ["petrol", "plum", "cobalt"]) {
+      for (const palette of ["pulse", "petrol", "plum", "cobalt"]) {
         await (await select()).selectByAttribute("value", palette);
         const look = await appearance();
         assert.equal(look.theme, themeName);
@@ -149,9 +145,9 @@ test("три палитры меняют оформление в обеих те
         cards.add(look.card);
         actions.add(look.action);
       }
-      assert.equal(actions.size, 3);
+      assert.equal(actions.size, 4);
     }
-    assert.equal(cards.size, 6);
+    assert.equal(cards.size, 8);
     await (await accent("mint")).click();
     await browser.$("#accent-label").click();
     const custom = await appearance();

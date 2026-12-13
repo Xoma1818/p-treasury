@@ -25,6 +25,8 @@ macro_rules! variant {
 }
 
 const VARIANTS: &[Variant] = &[
+    variant!("pulse-light"),
+    variant!("pulse-dark"),
     variant!("petrol-light"),
     variant!("petrol-dark"),
     variant!("plum-light"),

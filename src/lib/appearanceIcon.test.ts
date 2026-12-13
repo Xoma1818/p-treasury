@@ -34,7 +34,7 @@ it("после запуска отправляет только последни
     .mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
   const { root, changed, stop } = mainWindow();
   try {
-    expect(sync.mock.calls).toEqual([["petrol", "light"]]);
+    expect(sync.mock.calls).toEqual([["pulse", "light"]]);
     showLook({ ...DEFAULT_LOOK, palette: "plum" });
     await changed();
     root.dataset.theme = "dark";
@@ -42,7 +42,7 @@ it("после запуска отправляет только последни
     await changed();
     expect(sync).toHaveBeenCalledTimes(1);
     release();
-    await vi.waitFor(() => expect(sync.mock.calls).toEqual([["petrol", "light"], ["cobalt", "dark"]]));
+    await vi.waitFor(() => expect(sync.mock.calls).toEqual([["pulse", "light"], ["cobalt", "dark"]]));
     showLook({ ...useLook.getState(), accent: "rose", density: "compact" });
     await changed();
     expect(sync).toHaveBeenCalledTimes(2);
@@ -63,11 +63,11 @@ it("повторяет тот же цвет после ошибки и след�
     await vi.waitFor(() => expect(log).toHaveBeenCalledOnce());
     showTheme("system");
     await changed();
-    expect(sync.mock.calls).toEqual([["petrol", "light"], ["petrol", "light"]]);
+    expect(sync.mock.calls).toEqual([["pulse", "light"], ["pulse", "light"]]);
     system.matches = true;
     system.dispatchEvent(new Event("change"));
     expect(root.dataset.theme).toBe("dark");
     await changed();
-    expect(sync).toHaveBeenLastCalledWith("petrol", "dark");
+    expect(sync).toHaveBeenLastCalledWith("pulse", "dark");
   } finally { stop(); }
 });

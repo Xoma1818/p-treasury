@@ -234,6 +234,16 @@ export function Settings() {
                 </select>
               )}
             </Field>
+            <Field label="Уменьшить движение" hint="При отключённых эффектах Windows переходы всегда мгновенные.">
+              {(id) => (
+                <button id={id} type="button" className="toggle-row" name="uiMotion" role="switch"
+                  aria-checked={!!look.reducedMotion}
+                  onClick={() => applyLook({ ...look, reducedMotion: look.reducedMotion ? undefined : true })}>
+                  <span className="switch" aria-hidden="true" />
+                  {look.reducedMotion ? "Включено" : "Как в системе"}
+                </button>
+              )}
+            </Field>
             <Field label="Палитра" hint="Цвета фона и карточек в светлой и тёмной теме.">
               {(id) => (
                 <select id={id} name="uiPalette" value={look.palette} onChange={(e) => applyLook({ ...look, palette: e.target.value as UiPalette })}>
@@ -243,6 +253,12 @@ export function Settings() {
                 </select>
               )}
             </Field>
+            {(look.palette !== "pulse" || look.accent !== "palette") && (
+              <button type="button" className="btn small" data-testid="pulse-colors"
+                onClick={() => applyLook({ ...look, palette: "pulse", accent: "palette" })}>
+                Вернуть цвета «Пульса 2.0»
+              </button>
+            )}
             <Field label="Масштаб интерфейса" hint="«Авто» подбирает размер текста и кнопок по ширине окна.">
               {(id) => (
                 <select

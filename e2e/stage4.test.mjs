@@ -1,7 +1,7 @@
 // Приёмочные тесты этапа 4 «Долги и калькулятор»: сценарии из product/mvp-features.md, раздел 8.
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, openSection, onboard, fill, choose, click, save, waitText, money, setDate, waitCount } from "./app.mjs";
+import { start, stop, clickSection, openSection, onboard, fill, choose, click, save, waitText, money, setDate, waitCount } from "./app.mjs";
 
 const now = new Date();
 // «До 1 марта»: ближайшее 1 марта в будущем.
@@ -100,7 +100,7 @@ test("досрочный платёж «уменьшить срок»: плат�
 
 test("занял другу: Иван вернул 5 000 из 20 000, остаток 15 000", async () => {
   // Повторный выбор активного раздела сохраняет открытую карточку банка.
-  await browser.$('nav button[data-section="debts"][aria-current="page"]').click();
+  await clickSection(browser, "Займы и долги");
   await waitText(browser, "main h1", /Банк/);
   await backToDebtList();
   await click(browser, "+ Новый долг");

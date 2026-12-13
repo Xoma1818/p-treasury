@@ -23,7 +23,7 @@ export function NavCard() {
   return (
     <div className="card" data-testid="nav-card">
       <h2>Меню и кнопка «+»</h2>
-      <p className="muted">Порядок разделов задаёт и Ctrl+1…9. «Главная» и «Настройки» остаются в меню всегда.</p>
+      <p className="muted">Порядок ниже задаёт сочетания Ctrl+1…9 и порядок разделов в «Ещё». Верхние вкладки можно поменять через «Ещё» → «Настроить вкладки».</p>
       <ol className="nav-order">
         {nav.order.map((id, i) => {
           const s = section(id);
@@ -57,7 +57,7 @@ export function NavCard() {
       </ol>
       <label className="check">
         <input type="checkbox" name="navViewsTop" checked={nav.viewsTop} onChange={(e) => set({ viewsTop: e.target.checked })} />
-        <span>«Мои виды» — вверху меню</span>
+        <span>«Мои виды» в начале меню «Ещё»</span>
       </label>
       <div className="field">
         <label htmlFor="addMain">Главная кнопка на Главной</label>

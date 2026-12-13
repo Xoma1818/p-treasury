@@ -1,4 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import { ArrowUpRight, ArrowRightLeft, WalletCards } from "lucide-react";
+import { freeBalanceQuery, freePeriod } from "../lib/purchase";
+import type { AccountLine } from "../lib/accountForecast";
+import { AccountForecastControl } from "../components/AccountForecast";
 import { RowMenu } from "../components/RowMenu";
 import { openContextMenu } from "../components/ContextMenu";
 import { useEffect, useState } from "react";
@@ -25,9 +29,46 @@ import { AssetsCard } from "../components/Assets";
 import { investKindLabel, ValueForm } from "../components/Invest";
 import "./secondaryScreens.css";
 
+/** Тот же горизонт и минимальный свободный остаток, что при примерке покупки. */
+function WalletSummary() {
+  const { data: plan, error, isFetching } = useQuery(freeBalanceQuery(today()));
+  const showTransactions = useUi(s => s.showTransactions);
+  const forecast = plan?.accountForecast;
+  const lines = forecast?.accounts.filter(a => a.open) ?? [];
+  if (error) return <ErrorText error={String(error)} />;
+  if (!plan || !forecast || !lines.length) return null;
+  const amount = (line: AccountLine, n: number) =>
+    <Money amount={n} currencyCode={line.currencyCode} symbol={line.symbol} minorUnits={line.minorUnits} />;
+  return (
+    <section className="wallet-summary" aria-label="Прогноз по счетам">
+      <div className="wallet-heading">
+        <h2>Свободно {freePeriod(plan)}</h2>
+        <AccountForecastControl plan={forecast} refreshing={isFetching} />
+      </div>
+      <div className="wallet-strip" role="group" aria-label="Счета в прогнозе">
+        {lines.map(line => (
+          <section className="card wallet-card" key={line.id}>
+            <h3>{line.name}<WalletCards size={21} aria-hidden /></h3>
+            <strong>{amount(line, line.before.start)}</strong>
+            <dl>
+              <div><dt>В резерве</dt><dd>{amount(line, line.reserved)}</dd></div>
+              <div><dt>В конце срока</dt><dd>{amount(line, line.before.closing)}</dd></div>
+              <div><dt>Свободно сейчас</dt><dd>{amount(line, line.before.available)}</dd></div>
+            </dl>
+            <button type="button" className="link" onClick={() => showTransactions({ accountId: line.id })}>
+              Операции по счёту <ArrowUpRight size={16} aria-hidden />
+            </button>
+          </section>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function Accounts() {
   const [showArchived, setShowArchived] = useState(false);
   const accountQuery = useAccounts(true);
+  const openForm = useUi(s => s.openTxnForm);
   const accounts = accountQuery.data ?? [];
   const groups = useQuery({ queryKey: ["accountGroups"], queryFn: () => api.listAccountGroups(today()) }).data ?? [];
   const [editing, setEditing] = useState<Account | "new" | null>(null);
@@ -162,6 +203,11 @@ export function Accounts() {
       <div className="screen-head">
         <ScreenTitle id="accounts" />
         <div className="btn-group secondary-screen-actions">
+          {accounts.filter(a => !a.archived).length > 1 && (
+            <button type="button" className="btn" onClick={() => openForm({ mode: "new", type: "transfer" })}>
+              <ArrowRightLeft size={16} aria-hidden /> Перевести
+            </button>
+          )}
           {accounts.some(a => !a.archived) && <button className="btn" onClick={() => setReconciling(true)}
             data-testid="accounts-reconcile">Сверить счета</button>}
           <button className="btn" onClick={() => setGroupsOpen(true)} data-testid="account-groups-open">
@@ -172,6 +218,7 @@ export function Accounts() {
           </button>
         </div>
       </div>
+      <WalletSummary />
       <div className="card">
         {visible.length === 0 && <p className="muted">Счетов пока нет.</p>}
         <table className="table accounts-table">

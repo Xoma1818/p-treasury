@@ -277,7 +277,17 @@ export function closeLikeUser(browser) {
   if (r.status !== 0) throw new Error(`не удалось закрыть окно: ${r.stderr}`);
 }
 
-/** Нажать пункт бокового меню по названию. */
+/** Старые версии показывали все разделы на панели. В новых часть находится в «Ещё». */
+export async function clickSection(browser, title) {
+  const item = await browser.$(`//nav//button[@aria-label="${title}" or normalize-space()="${title}"]`);
+  if ((await item.getAttribute("role")) === "menuitem" && !(await item.isDisplayed())) {
+    await browser.$('[data-testid="nav-more"]').click();
+    await item.waitForDisplayed();
+  }
+  await item.click();
+}
+
+/** Нажать пункт меню по названию и дождаться раздела. */
 export async function openSection(browser, title) {
   // Если предыдущий тест упал с открытым диалогом, закрываем его, чтобы не ронять следующие.
   if (await browser.$('[role="dialog"]').isExisting()) {
@@ -286,13 +296,11 @@ export async function openSection(browser, title) {
     const ask = await browser.$('//*[@data-testid="unsaved-ask"]//button[normalize-space()="Закрыть"]');
     if (await ask.isExisting()) await ask.click();
   }
-  // Старые версии для проверки обновления содержат текст, а новые — доступное имя значка.
-  const item = await browser.$(`//nav//button[@aria-label="${title}" or normalize-space()="${title}"]`);
-  await item.click();
+  await clickSection(browser, title);
   await browser.$(`//main//h1[normalize-space()="${title}"]`).waitForDisplayed({ timeout: 5000 });
 }
 
-/** Выбрать оформление в меню панели; прежние версии показывали три отдельных кнопки. */
+/** Триггер нужен лишь в версиях с раскрывающимся меню темы. */
 export async function selectTheme(browser, mode) {
   const trigger = await browser.$('button[data-testid="theme-switch"]');
   if (await trigger.isExisting() && (await trigger.getAttribute("aria-expanded")) !== "true") {
@@ -305,6 +313,17 @@ export async function selectTheme(browser, mode) {
 
 /** Открыть пользовательский вид по его имени в списке панели. */
 export async function openSavedView(browser, name) {
+  const more = await browser.$('[data-testid="nav-more"]');
+  if (await more.isExisting()) {
+    await more.click();
+    const show = await browser.$('[data-testid="open-nav-views"]');
+    await show.waitForDisplayed();
+    await show.click();
+    const dialog = await browser.$('[role="dialog"] [data-testid="nav-views"]');
+    await dialog.waitForDisplayed();
+    await dialog.$(`button=${name}`).click();
+    return;
+  }
   const views = await browser.$('[data-testid="nav-views"]');
   const trigger = await views.$('button[aria-haspopup="menu"]');
   await trigger.waitForDisplayed();

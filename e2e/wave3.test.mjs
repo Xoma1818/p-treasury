@@ -278,16 +278,11 @@ test("своё меню и главная кнопка «+»: скрыть, пе
     // Скрыть «Календарь»: пропадает из меню.
     await tap('[name="nav-calendar"]');
     await browser.$('//nav//button[normalize-space()="Календарь"]').waitForExist({ reverse: true, timeout: 5000 });
-    // «Счета» выше «Бюджета»: порядок меню меняется.
+    // После скрытия календаря и подъёма на строку «Счета» получат Ctrl+5.
     await tap('[data-testid="nav-order-accounts"] button[aria-label="Счета: выше"]');
-    await browser.waitUntil(
-      async () =>
-        browser.execute(() => {
-          const t = [...document.querySelectorAll('[data-testid="nav-list"] .nav-item')].map((b) => b.textContent.trim());
-          return t.indexOf("Счета") >= 0 && t.indexOf("Счета") < t.indexOf("Взгляд вперёд");
-        }),
-      { timeout: 5000, timeoutMsg: "Счета не поднялись в меню" },
-    );
+    await browser.keys(["Control", "5"]);
+    await browser.$('main[data-section="accounts"]').waitForDisplayed();
+    await openSettings(browser, "controls");
     // Главная кнопка — перевод; расход уходит в меню ▾.
     await choose(browser, "addMain", "Перевод");
     await openSection(browser, "Главная");
@@ -306,6 +301,51 @@ test("своё меню и главная кнопка «+»: скрыть, пе
   await waitContent(browser, '[data-testid="add-main"]', /Расход/);
   // Следующий тест начинает с перехода на Главную, как и раньше — из Настроек.
   await openSection(browser, "Настройки");
+});
+
+test("смена вкладок через «Ещё» не переназначает сочетания клавиш", async () => {
+  const tabs = () => browser.execute(() =>
+    [...document.querySelectorAll(".pulse-tab[data-section]")].map(b => b.dataset.section));
+  const edit = async () => {
+    await browser.$('[data-testid="nav-more"]').click();
+    const customize = await browser.$('[data-testid="customize-tabs"]');
+    await customize.waitForDisplayed();
+    await customize.click();
+    await browser.$('[name="nav-tab-1"]').waitForDisplayed();
+  };
+  const before = await tabs();
+  try {
+    // Временный «Бюджет» на месте «Календаря» не должен закрепиться при замене другой вкладки.
+    await openSettings(browser, "controls");
+    await tap('[name="nav-calendar"]');
+    assert.equal((await tabs())[2], "budget");
+    await edit();
+    await choose(browser, "nav-tab-5", "Заметки");
+    await tap('[data-testid="save-tabs"]');
+    await tap('[name="nav-calendar"]');
+    assert.deepEqual(await tabs(), [...before.slice(0, 4), "notes"]);
+    await tap('[data-testid="nav-reset"]');
+    assert.deepEqual(await tabs(), before);
+    await edit();
+    await choose(browser, "nav-tab-1", "Бюджет");
+    await browser.keys("Escape");
+    await browser.$('[name="nav-tab-1"]').waitForExist({ reverse: true });
+    assert.deepEqual(await tabs(), before);
+    await edit();
+    await choose(browser, "nav-tab-1", "Бюджет");
+    await tap('[data-testid="save-tabs"]');
+    assert.deepEqual(await tabs(), ["budget", ...before.slice(1)]);
+    await openSection(browser, "Бюджет");
+    await browser.keys(["Control", "1"]);
+    await browser.$('main[data-section="home"]').waitForDisplayed();
+    await openSection(browser, "Бюджет");
+    await openSection(browser, "Главная");
+  } finally {
+    await openSettings(browser, "controls");
+    const reset = await browser.$('[data-testid="nav-reset"]');
+    if (await reset.isExisting()) await tap('[data-testid="nav-reset"]');
+    assert.deepEqual(await tabs(), before);
+  }
 });
 
 test("форма операции: комментарий без «Ещё», свой счёт по умолчанию (0.31)", async () => {

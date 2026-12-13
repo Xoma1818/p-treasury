@@ -23,6 +23,9 @@ import "./components/sidebar-navigation.css";
 import "./pulse-shell.css";
 import "./pulse-screens.css";
 import "./pulse-details.css";
+import "./pulse2.css";
+import "./components/pulseNav.css";
+import "./screens/pulseHome.css";
 
 showLook(savedLook());
 

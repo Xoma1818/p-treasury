@@ -32,12 +32,24 @@ test("единый редактор Главной: предпросмотр, о
   const ids = () => browser.execute(() => [...document.querySelectorAll(".home-grid > [data-block]")].map((node) => node.dataset.block));
   await browser.$('[data-testid="total-balance"] [data-testid="month-income"]').waitForExist();
   const defaults = await ids();
-  assert.deepEqual(defaults.slice(0, 3), ["tiles", "accounts", "recent"]);
+  assert.deepEqual(defaults.slice(0, 6), ["free", "accounts", "days", "recent", "actions", "tiles"]);
+  await browser.$('[data-testid="pulse-free"] [data-testid="home-purchase"]').waitForDisplayed();
   assert.ok(await browser.$('[data-testid="total-balance"] [data-testid="month-expense"]').isExisting());
   await openSettings(browser, "appearance");
   const layout = async () => (await invoke("get_settings")).home_layout;
   const original = await layout();
   await click(browser, "Настроить Главную");
+  const width = async (testId, label) =>
+    clickControl(browser, await browser.$(`[data-block="days"] [data-testid="${testId}"]`), label);
+  await width("home-half", "Половина");
+  await width("home-half", "Во всю ширину");
+  const fillsRow = await browser.execute(() => {
+    const grid = document.querySelector(".home-grid");
+    const chart = grid.querySelector('[data-block="days"]');
+    return Math.abs(chart.getBoundingClientRect().width - grid.getBoundingClientRect().width) <= 1;
+  });
+  assert.ok(fillsRow, "выбранная вручную ширина важнее размера по макету");
+  await width("home-auto", "По макету");
   await addHomeCard(browser, "ahead");
   await browser.$('[data-testid="home-ahead"]').waitForDisplayed();
   assert.equal(await layout(), original, "предпросмотр не записывает раскладку");
@@ -49,7 +61,7 @@ test("единый редактор Главной: предпросмотр, о
   await clickControl(browser, await browser.$('[data-block="recent"] [data-testid="home-half"]'), "Ширина последних операций");
   await saveHomeEditor(browser);
   await browser.$('[data-testid="home-ahead"]').waitForDisplayed({ timeout: 5000 });
-  assert.deepEqual(new Set(JSON.parse(await layout()).half), new Set(["tiles", "accounts", "recent"]));
+  assert.deepEqual(new Set(JSON.parse(await layout()).half), new Set(["free", "accounts", "recent"]));
   await browser.refresh();
   await browser.$('main .home-block.half[data-block="recent"]').waitForExist();
   assert.equal(await browser.$('main .home-block[data-block="accounts"]').isExisting(), true);
@@ -58,6 +70,40 @@ test("единый редактор Главной: предпросмотр, о
   await saveHomeEditor(browser);
   await browser.waitUntil(async () => !(await browser.$('[data-testid="home-ahead"]').isExisting()), { timeout: 5000, timeoutMsg: "карточка не скрылась" });
   assert.deepEqual(await ids(), defaults);
+});
+
+test("из «Пульса 2.0» открывается день ближайшего платежа, обычный вход в календарь не повторяет переход", async () => {
+  const accountId = (await invoke("list_accounts", { includeArchived: false })).find(a => a.name === "Карта").id;
+  const day = offset => {
+    const when = new Date();
+    when.setDate(when.getDate() + offset);
+    return [when.getFullYear(), when.getMonth() + 1, when.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+  };
+  const add = (title, date, txnType) => invoke("create_reminder", { input: {
+    title, startAt: date + "T10:00", repeat: "once", dayOfMonth: null, endDate: null,
+    amount: 12500, txnType, accountId, categoryId: null, note: null,
+  } });
+  const due = day(2);
+  const salary = await add("Заработная плата", day(7), "income");
+  const bill = await add("Учебный интернет", due, "expense");
+  try {
+    await browser.refresh();
+    const item = await browser.$('.pulse-bill[data-date="' + due + '"]');
+    await item.waitForDisplayed();
+    await clickControl(browser, item, "Ближайший платёж");
+    await waitText(browser, '[data-testid="day-panel"]', /Учебный интернет/);
+    const selected = await browser.$('[data-testid="cal-day"][aria-pressed="true"]');
+    assert.equal(await selected.getAttribute("data-date"), due);
+    await clickControl(browser, await browser.$('[aria-label="Закрыть день"]'), "Закрыть день");
+    assert.equal(await selected.isFocused(), true);
+    await openSection(browser, "Главная");
+    await openSection(browser, "Календарь");
+    assert.equal(await browser.$('[data-testid="day-panel"]').isExisting(), false);
+  } finally {
+    await invoke("delete_reminder", { id: bill });
+    await invoke("delete_reminder", { id: salary });
+    await openSection(browser, "Главная");
+  }
 });
 
 test("сравнение сохраняет только выбранный вариант и не меняет старую раскладку при отмене", async () => {
@@ -69,6 +115,8 @@ test("сравнение сохраняет только выбранный ва
   await browser.$('.home-grid > [data-block="main"].half').waitForExist();
   await tap("home-customize");
   await tap("home-preview-open");
+  await browser.$('.home-grid[data-preview="pulse"] [data-testid="pulse-free"]').waitForExist();
+  assert.equal(await readLayout(), legacy, "примерка Пульса 2.0 не меняет личную раскладку");
   await tap("home-preview-overview");
   const preview = '.home-grid[data-preview="overview"]';
   await browser.$(preview + ' [data-testid="total-balance"] [data-testid="month-income"]').waitForExist();

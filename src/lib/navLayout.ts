@@ -8,15 +8,16 @@ export const NAV_KEY = "kazna.navLayout";
 export const ADD_KEY = "kazna.addMain";
 const NAV_EVENT = "kazna:nav";
 
-/** Порядок разделов, скрытые разделы и «Мои виды» вверху меню. «Настройки» всегда последние. */
-export type NavLayout = { order: SectionId[]; hidden: SectionId[]; viewsTop: boolean };
+/** Порядок меню и Ctrl+1…9 независим от вкладок верхней панели. */
+export type NavLayout = { order: SectionId[]; hidden: SectionId[]; viewsTop: boolean; tabs: SectionId[] };
 export type AddMain = "expense" | "income" | "transfer";
 
 /** Разделы, которые нельзя убрать из меню: без них не вернуться к настройке. */
 export const NAV_FIXED: SectionId[] = ["home", "settings"];
 const MOVABLE = SECTIONS.map((s) => s.id).filter((id) => id !== "settings") as SectionId[];
 
-export const DEFAULT_NAV: NavLayout = { order: MOVABLE, hidden: [], viewsTop: false };
+const DEFAULT_TABS: SectionId[] = ["home", "transactions", "calendar", "accounts", "reports"];
+export const DEFAULT_NAV: NavLayout = { order: MOVABLE, hidden: [], viewsTop: false, tabs: DEFAULT_TABS };
 
 const isId = (x: unknown): x is SectionId => typeof x === "string" && MOVABLE.includes(x as SectionId);
 
@@ -28,14 +29,18 @@ export function parseNav(raw: string | null | undefined): NavLayout {
     const order: SectionId[] = Array.isArray(v.order) ? [...new Set((v.order as unknown[]).filter(isId))] : [];
     for (const id of MOVABLE) if (!order.includes(id)) order.push(id);
     const hidden: SectionId[] = Array.isArray(v.hidden) ? [...new Set((v.hidden as unknown[]).filter(isId))].filter((id) => !NAV_FIXED.includes(id)) : [];
-    return { order, hidden, viewsTop: v.viewsTop === true };
+    const tabs = Array.isArray(v.tabs)
+      ? [...new Set([...(v.tabs as unknown[]).filter(isId), ...DEFAULT_TABS])].slice(0, DEFAULT_TABS.length)
+      : DEFAULT_TABS;
+    return { order, hidden, viewsTop: v.viewsTop === true, tabs };
   } catch {
     return DEFAULT_NAV;
   }
 }
 
 export function isDefaultNav(l: NavLayout): boolean {
-  return !l.viewsTop && l.hidden.length === 0 && l.order.every((id, i) => id === DEFAULT_NAV.order[i]);
+  return !l.viewsTop && l.hidden.length === 0 && l.order.every((id, i) => id === DEFAULT_NAV.order[i]) &&
+    l.tabs.every((id, i) => id === DEFAULT_TABS[i]);
 }
 
 export function parseAddMain(raw: string | null | undefined): AddMain {
@@ -87,4 +92,27 @@ export function useNavPrefs() {
 export function navSections(l: NavLayout, sectionOn: (id: SectionId) => boolean) {
   const ids = [...l.order.filter((id) => !l.hidden.includes(id)), "settings" as SectionId];
   return ids.filter(sectionOn).map((id) => SECTIONS.find((s) => s.id === id)!);
+}
+
+/** Временно заменяем скрытые вкладки доступными, не перезаписывая личный выбор. */
+export function splitNavigation(nav: NavLayout, sectionOn: (id: SectionId) => boolean) {
+  const sections = navSections(nav, sectionOn).filter(s => s.id !== "settings");
+  const extra = sections.filter(s => !nav.tabs.includes(s.id));
+  const tabs = nav.tabs.flatMap((id, slot) => {
+    const item = sections.find(s => s.id === id) ?? extra.shift();
+    return item ? [{ ...item, slot }] : [];
+  });
+  return { sections, tabs, more: extra };
+}
+
+/** Пишем только изменённые позиции. У скрытых вкладок может быть временная замена
+ * или пустое место, поэтому номер видимой строки не всегда совпадает с позицией. */
+export function replaceTab(draft: SectionId[], tabs: { id: SectionId; slot: number }[], index: number, id: SectionId) {
+  const current = tabs[index];
+  if (current.id === id) return draft;
+  const updated = [...draft];
+  const other = tabs.find(item => item.id === id);
+  if (other) updated[other.slot] = current.id;
+  updated[current.slot] = id;
+  return updated;
 }
