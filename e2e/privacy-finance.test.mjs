@@ -345,6 +345,7 @@ test("новый инвестиционный план 1 200 ¥ хранится
       const plan = (await invoke("invest_overview")).month.plan;
       return plan.mode === previousPlan.mode && plan.value === previousPlan.value;
     }, { timeoutMsg: "Ctrl+Z не вернул исходный инвестиционный план" });
+    await waitText(browser, '[data-testid="undo-bar"] button[aria-keyshortcuts][aria-disabled="false"]', /Повторить/);
     await browser.keys(["Control", "y"]);
     await browser.waitUntil(async () => (await invoke("invest_overview")).month.planned === 1200);
     await privateMode(false);
