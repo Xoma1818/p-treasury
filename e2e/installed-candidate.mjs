@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { choose, click, fill, money, onboard, openSection, openSettings, save, start, stop, waitText } from "./app.mjs";
+import { checkCandidateNavigation } from "./candidate-version.mjs";
 
 const [phase, bin, scratch, evidence, version, schemaText, sourceSchema] = process.argv.slice(2);
 const schema = Number(schemaText);
@@ -107,10 +108,11 @@ try {
   if (isOld) await seed();
   if (isOld || isUpgrade) {
     assert.equal((await command("app_info")).onboardingDone, true);
+    if (isUpgrade) await checkCandidateNavigation(browser, info.version);
     result = await checkBudget();
     if (phase === "verify-restarted") {
       await openSettings(browser, "about");
-      await waitText(browser, '[data-testid="app-version"]', /^0\.56\.0$/);
+      assert.equal(await waitText(browser, '[data-testid="app-version"]', /^\d+\.\d+\.\d+$/), version);
       await browser.saveScreenshot(join(scratch, "after-settings.png"));
       await openSection(browser, "Главная");
     }

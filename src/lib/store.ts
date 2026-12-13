@@ -84,6 +84,9 @@ interface UiState {
   homeEditorRequested: boolean;
   openHomeEditor: () => void;
   clearHomeEditorRequest: () => void;
+  /** Одноразовый переход с ближайшего платежа на конкретную дату. */
+  calendarJump: string | null;
+  openCalendarDay: (date: string) => void;
   /** Переход в «Операции» с фильтром (из Главной, Счетов, Категорий). */
   txnFilter: TxnJump | null;
   showTransactions: (f: TxnJump, reportOrigin?: ReportContext, balanceOrigin?: BalanceOrigin) => void;
@@ -129,13 +132,17 @@ export interface SettingsJump {
 export const useUi = create<UiState>((set, get) => ({
   section: startSection(),
   visit: 0,
-  go: (section) => set((s) => ({ section, visit: s.visit + 1, homeEditorRequested: false, operationReview: false, reconciliationAccount: null, reportOrigin: null })),
+  go: (section) => set((s) => ({ section, visit: s.visit + 1, homeEditorRequested: false, calendarJump: null, operationReview: false, reconciliationAccount: null, reportOrigin: null })),
   homeEditorRequested: false,
   openHomeEditor: () => set((s) => ({
     section: "home", visit: s.section === "home" ? s.visit : s.visit + 1,
     homeEditorRequested: true, settingsJump: null, reportOrigin: null,
   })),
   clearHomeEditorRequest: () => set({ homeEditorRequested: false }),
+  calendarJump: null,
+  openCalendarDay: (calendarJump) => set((s) => ({
+    section: "calendar", visit: s.visit + 1, calendarJump, reportOrigin: null, operationReview: false,
+  })),
   txnFilter: null,
   showTransactions: (txnFilter, reportOrigin, balanceOrigin) => set({
     txnFilter, section: "transactions", operationReview: false,

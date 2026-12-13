@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { money, onboard, openSection, start, stop, waitText } from "./app.mjs";
+import { clickControl, money, onboard, openSection, start, stop, waitText } from "./app.mjs";
 
 test("Перевод, покупка и возврат: исключение в журнале и категории сохраняет остатки карт", async t => {
   const { browser } = await start(undefined, { homeDefaults: true });
@@ -36,8 +36,14 @@ test("Перевод, покупка и возврат: исключение в 
     assert.equal(balances.find(a => a.id === firstCard).balance, 1500000);
     assert.equal(balances.find(a => a.id === secondCard).balance, 3423000);
   }
-  const apply = async () => {
-    await browser.$('[data-testid="spending-rule-apply"]').click();
+  const apply = async (action, label) => {
+    // У строки действия открываются при наведении или при фокусе с клавиатуры.
+    // Фокус надёжнее, если мышь в этот момент уходит за пределы учебного окна.
+    await action.waitForExist({ timeout: 5000 });
+    await browser.execute(button => button.focus(), action);
+    await clickControl(browser, action, label);
+    const confirm = await browser.$('[data-testid="spending-rule-apply"]');
+    await clickControl(browser, confirm, "Применить правило учёта");
     await browser.$('[role="dialog"]').waitForExist({ reverse: true });
   };
   const purchaseRule = () => browser.$('//*[@data-testid="txn-row" and contains(., "Учебный обед")]//button[@aria-label="Учёт траты"]');
@@ -49,8 +55,7 @@ test("Перевод, покупка и возврат: исключение в 
   await checkTotals(77000);
   await browser.refresh();
   await openJournal();
-  await purchaseRule().click();
-  await apply();
+  await apply(await purchaseRule(), "Исключить покупку");
   await waitText(browser, sum, money("170 ₽"));
   await checkTotals(17000);
   await openSection(browser, "Главная");
@@ -58,14 +63,12 @@ test("Перевод, покупка и возврат: исключение в 
   await openSection(browser, "Отчёты");
   await waitText(browser, '[data-testid="report-expense"]', money("170 ₽"));
   await openJournal();
-  await purchaseRule().click();
-  await apply();
+  await apply(await purchaseRule(), "Вернуть покупку");
   await waitText(browser, sum, money("770 ₽"));
 
   await openSection(browser, "Категории");
   const categoryRule = () => browser.$(`[data-testid="category-item"][data-name="${food.name}"]`).$("button=Учёт расходов");
-  await categoryRule().click();
-  await apply();
+  await apply(await categoryRule(), "Исключить категорию");
   await browser.refresh();
   await checkTotals(17000);
   await openJournal();
@@ -75,7 +78,6 @@ test("Перевод, покупка и возврат: исключение в 
   await waitText(browser, '[data-testid="txn-count"]', /Показано 3 из 3/);
   await waitText(browser, '[data-testid="txn-flow-expense"]', money("170 ₽"));
   await openSection(browser, "Категории");
-  await categoryRule().click();
-  await apply();
+  await apply(await categoryRule(), "Вернуть категорию");
   await checkTotals(77000);
 });

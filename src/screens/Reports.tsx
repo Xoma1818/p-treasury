@@ -4,7 +4,7 @@ import { RingDividers } from "../components/RingDividers";
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
 import { useModules } from "../lib/modules";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, PiggyBank, Scale } from "lucide-react";
 import { ExportButton, useExport } from "../components/DataTools";
 import { Compare } from "./Compare";
 import { HabitReport } from "./HabitReport";
@@ -30,6 +30,8 @@ import { shareUnavailable } from "../lib/categoryShares";
 import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
 import { animateMonthlySeries, type ChartFrame, type ChartHistory } from "../components/monthlyChartMotion";
 import { currentBudgetGeneration } from "../lib/uiPrefs";
+import { reportExpenseFilter, reportSpendRanges } from "../lib/pulseSpend";
+import { ReportDailySpend } from "./PulseSpendChart";
 import "./reportsOverview.css";
 import "../components/categoryLegend.css";
 
@@ -137,7 +139,8 @@ export function Reports() {
   });
   const { kind, anchor, custom } = report;
   const modules = useModules();
-  const tab = report.tab === "habits" && !modules.on("habits") ? "structure" : report.tab;
+  const tab = (report.tab === "habits" || report.tab === "subs") && !modules.on(report.tab)
+    ? "structure" : report.tab;
   const sectionRef = useRef<HTMLElement>(null);
   const returnSource = useRef(report.source);
   useEffect(() => {
@@ -201,8 +204,10 @@ export function Reports() {
   const s = summary.data;
   const showTransactions = useUi((u) => u.showTransactions);
   const openOperations: OpenOperations = (filter, source) => showTransactions(filter, { ...report, anchor: month ?? null, source });
-  const openPeriodOperations = (type: CategoryKind) => {
-    if (period) openOperations({ dateFrom: period.start, dateTo: period.end, types: [type], counted: true }, `total-${type}`);
+  const openPeriodOperations = (type: CategoryKind | "balance") => {
+    if (period) openOperations({
+      dateFrom: period.start, dateTo: period.end, types: type === "balance" ? ["income", "expense"] : [type], counted: true,
+    }, `total-${type}`);
   };
   const exp = useExport(`Kazna — отчёт ${period ? `${period.start} — ${period.end}` : ""}`, async (path) => {
     if (!period) return;
@@ -245,6 +250,51 @@ export function Reports() {
     <section ref={sectionRef} className="screen wide reports-overview">
       <div className="screen-head reports-heading">
         <ScreenTitle id="reports" />
+        {!ownPeriod && (
+          <div className="reports-period-panel">
+            <h2 id="reports-period-title" className="sr-only">Период отчёта</h2>
+            <div className="period-picker" role="group" aria-labelledby="reports-period-title">
+              <select name="periodKind" aria-label="Период" value={kind} onChange={(e) => {
+                const k = e.target.value as Kind;
+                update({ kind: k, ...(k === "custom" && period ? { custom: { start: period.start, end: period.end } } : {}) });
+              }}>
+                {KINDS.map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              {kind === "custom" ? (
+                <>
+                  <input type="date" name="reportFrom" aria-label="С даты" value={custom?.start ?? ""} onChange={(e) => e.target.value && update({ custom: { start: e.target.value, end: custom?.end ?? e.target.value } })} />
+                  <span className="muted">—</span>
+                  <input type="date" name="reportTo" aria-label="По дату" value={custom?.end ?? ""} onChange={(e) => e.target.value && update({ custom: { start: custom?.start ?? e.target.value, end: e.target.value } })} />
+                </>
+              ) : (
+                month && (
+                  <div className="month-switch">
+                    <button className="icon-btn" aria-label="Предыдущий период" onClick={() => update({ anchor: shiftMonth(month, -STEP[kind]) })}>
+                      <ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                    <div>
+                      <div className="main" data-testid="report-period">
+                        {period && periodTitle(kind, period)}
+                      </div>
+                      {period && (
+                        <div className="sub">
+                          {formatDate(period.start)} – {formatDate(period.end)}
+                        </div>
+                      )}
+                    </div>
+                    <button className="icon-btn" aria-label="Следующий период" onClick={() => update({ anchor: shiftMonth(month, STEP[kind]) })}>
+                      <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          </div>
+        )}
         <div className="reports-actions">
           <button className="btn" disabled={!ownPeriod && reversedDates} onClick={() => (setSent(false), setToHome(true))} data-testid="report-to-home" title="Цифра этого отчёта карточкой на Главной">
             На Главную
@@ -254,51 +304,6 @@ export function Reports() {
           )}
         </div>
       </div>
-      {!ownPeriod && (
-        <div className="card reports-period-panel">
-          <h2 id="reports-period-title">Период отчёта</h2>
-          <div className="period-picker" role="group" aria-labelledby="reports-period-title">
-            <select name="periodKind" aria-label="Период" value={kind} onChange={(e) => {
-              const k = e.target.value as Kind;
-              update({ kind: k, ...(k === "custom" && period ? { custom: { start: period.start, end: period.end } } : {}) });
-            }}>
-              {KINDS.map(([k, label]) => (
-                <option key={k} value={k}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            {kind === "custom" ? (
-              <>
-                <input type="date" name="reportFrom" aria-label="С даты" value={custom?.start ?? ""} onChange={(e) => e.target.value && update({ custom: { start: e.target.value, end: custom?.end ?? e.target.value } })} />
-                <span className="muted">—</span>
-                <input type="date" name="reportTo" aria-label="По дату" value={custom?.end ?? ""} onChange={(e) => e.target.value && update({ custom: { start: custom?.start ?? e.target.value, end: e.target.value } })} />
-              </>
-            ) : (
-              month && (
-                <div className="month-switch">
-                  <button className="icon-btn" aria-label="Предыдущий период" onClick={() => update({ anchor: shiftMonth(month, -STEP[kind]) })}>
-                    <ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                  <div>
-                    <div className="main" data-testid="report-period">
-                      {period && periodTitle(kind, period)}
-                    </div>
-                    {period && (
-                      <div className="sub">
-                        {formatDate(period.start)} – {formatDate(period.end)}
-                      </div>
-                    )}
-                  </div>
-                  <button className="icon-btn" aria-label="Следующий период" onClick={() => update({ anchor: shiftMonth(month, STEP[kind]) })}>
-                    <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
-                  </button>
-                </div>
-              )
-            )}
-          </div>
-        </div>
-      )}
       {!ownPeriod && periodError && <p className="error reports-status" role="alert">Не удалось загрузить период. {String(periodError)}</p>}
       {!ownPeriod && reversedDates && <p className="error reports-status" role="alert">Выберите дату окончания не раньше даты начала.</p>}
       {!ownPeriod && !reversedDates && !period && !periodError && <p className="muted reports-status" role="status">Загружаем период…</p>}
@@ -323,27 +328,29 @@ export function Reports() {
 
       {s && !noTiles && (
         <section className="reports-summary" aria-labelledby="reports-summary-title">
-          <h2 id="reports-summary-title">Итоги периода</h2>
+          <h2 id="reports-summary-title" className="sr-only">Итоги периода</h2>
           <div className="tiles reports-tiles">
             <div className="card tile" data-testid="report-income">
-              <div className="tile-label">Доходы</div>
+              <div className="tile-label"><ArrowDownLeft size={18} aria-hidden />Доходы</div>
               <button type="button" data-report-source="total-income" className="tile-value tile-explain plus" title="Операции по доходам за период" onClick={() => openPeriodOperations("income")}>
                 <M amount={s.income} />
                 <span className="sr-only"> — открыть доходы за период</span>
               </button>
             </div>
             <div className="card tile" data-testid="report-expense">
-              <div className="tile-label">Расходы</div>
+              <div className="tile-label"><ArrowUpRight size={18} aria-hidden />Расходы</div>
               <button type="button" data-report-source="total-expense" className="tile-value tile-explain" title="Операции по расходам за период" onClick={() => openPeriodOperations("expense")}>
                 <M amount={s.expense} />
                 <span className="sr-only"> — открыть расходы и возвраты за период</span>
               </button>
             </div>
             <div className="card tile reports-balance" data-testid="report-balance">
-              <div className="tile-label">Сальдо</div>
-              <div className={s.income - s.expense < 0 ? "tile-value over" : "tile-value"}>
+              <div className="tile-label"><Scale size={18} aria-hidden />Сальдо</div>
+              <button type="button" className={s.income - s.expense < 0 ? "tile-value tile-explain over" : "tile-value tile-explain"}
+                data-report-source="total-balance" title="Операции по доходам и расходам за период" onClick={() => openPeriodOperations("balance")}>
                 <M amount={s.income - s.expense} signed />
-              </div>
+                <span className="sr-only"> — открыть доходы и расходы за период</span>
+              </button>
               {s.adjustments !== 0 && (
                 <div className="hint">
                   Корректировки: <M amount={s.adjustments} signed /> (не входят)
@@ -351,7 +358,7 @@ export function Reports() {
               )}
             </div>
             <div className="card tile" data-testid="savings-rate">
-              <div className="tile-label">Норма сбережений</div>
+              <div className="tile-label"><PiggyBank size={18} aria-hidden />Норма сбережений</div>
               <div className="tile-value">{s.savingsRate == null ? <span className="muted">—</span> : `${s.savingsRate} %`}</div>
               <div className="hint">доля дохода, которая осталась</div>
             </div>
@@ -366,13 +373,15 @@ export function Reports() {
       )}
 
       <section className="reports-detail" aria-labelledby="reports-detail-title">
-        <h2 id="reports-detail-title">Детализация</h2>
-        <SavedViews<ReportView>
-          kind="report"
-          current={{ tab, kind, custom: kind === "custom" ? custom : null }}
-          onApply={applyView}
-        />
-        <ReportTabs tab={tab} onPick={pickTab} />
+        <h2 id="reports-detail-title" className="sr-only">Детализация</h2>
+        <div className="reports-tools">
+          <ReportTabs tab={tab} onPick={pickTab} />
+          <SavedViews<ReportView>
+            kind="report"
+            current={{ tab, kind, custom: kind === "custom" ? custom : null }}
+            onApply={applyView}
+          />
+        </div>
 
         {period && tab === "structure" && <Structure period={period} reportContext={report} update={update} openOperations={openOperations} onDraft={setCtx} />}
         {period && tab === "months" && <Months period={period} kind={kind} filter={report.filter} onFilter={(filter) => update({ filter })} openOperations={openOperations} onDraft={setCtx} history={monthChartHistory} />}
@@ -393,14 +402,18 @@ export function Reports() {
 
 /** Р12: вид графика в отчётах запоминается в окне. */
 const CHART_KEY = "kazna.reportCharts";
-type ChartKinds = { structure: "bars" | "donut"; months: "bars" | "line" };
+type ChartKinds = { structure: "bars" | "donut"; months: "bars" | "line"; daily: "bars" | "curve" };
 
 function loadCharts(): ChartKinds {
   try {
     const v = JSON.parse(localStorage.getItem(CHART_KEY) || "{}");
-    return { structure: v.structure === "donut" ? "donut" : "bars", months: v.months === "line" ? "line" : "bars" };
+    return {
+      structure: v.structure === "bars" ? "bars" : "donut",
+      months: v.months === "line" ? "line" : "bars",
+      daily: v.daily === "bars" ? "bars" : "curve",
+    };
   } catch {
-    return { structure: "bars", months: "bars" };
+    return { structure: "donut", months: "bars", daily: "curve" };
   }
 }
 
@@ -467,6 +480,7 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
   const { categoryKind: kind, expanded, filter } = reportContext;
   useEffect(() => onDraft?.({ measure: kind, accountId: filter.accountId ?? null, tagId: filter.tagId ?? null }), [kind, filter, onDraft]);
   const [chart, setChart] = useChartKind("structure");
+  const [daily, setDaily] = useChartKind("daily");
   const report = useQuery({
     queryKey: ["reportByCategory", kind, period.start, period.end, filter],
     queryFn: () => api.reportByCategory(kind, period.start, period.end, filter),
@@ -481,6 +495,8 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
   const [pointed, setPointed] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const showDonut = chart === "donut" && !!r && !fallback && r.items.length > 0;
+  const dailyRanges = kind === "expense" && r?.items.length && !r.missingRates.length
+    ? reportSpendRanges(period) : null;
   useEffect(() => {
     const keep = (id: string | null) => showDonut && r?.items.some(c => c.categoryId === id) ? id : null;
     setPointed(keep);
@@ -528,10 +544,22 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
     );
   };
 
+  const rows = r && r.items.length > 0 && (
+    <div className="card reports-categories">
+      <h2>{kind === "expense" ? "Расходы по категориям" : "Доходы по категориям"}</h2>
+      {fallback && <p className="muted">{fallback}</p>}
+      <ul className={fallback ? "cat-report signed-values" : "cat-report"} data-testid="structure">
+        {r.items.map((c) => [row(c), ...(expanded.includes(c.categoryId) ? c.children.map((x) => row(x, c)) : [])])}
+      </ul>
+      <div className="table-foot muted">
+        Итого: <M amount={r.total} currencyCode={r.baseCurrency} />. Категории открывают операции с выбранными счётом и тегом.
+      </div>
+    </div>
+  );
+
   return (
-    <div className="card">
-      <div className="screen-head">
-        <h2>{kind === "expense" ? "Расходы по категориям" : "Доходы по категориям"}</h2>
+    <div className="reports-structure">
+      <div className="filters-row reports-controls">
         <div className="tabs small motion-segments" role="group" aria-label="Тип операций">
           {(["expense", "income"] as CategoryKind[]).map((k) => (
             <button key={k} className={kind === k ? "tab active" : "tab"} aria-pressed={kind === k} onClick={() => update({ categoryKind: k })}>
@@ -539,8 +567,6 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
             </button>
           ))}
         </div>
-      </div>
-      <div className="filters-row reports-controls">
         <ReportFilterBar value={filter} onChange={(value) => update({ filter: value })} />
         <span className="spacer" />
         <ChartKindTabs value={chart} onChange={setChart} testid="structure-chart" options={[["bars", "Полосы"], ["donut", "Доли"]]} />
@@ -548,18 +574,20 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
       <ChartStatus query={report} loading="Загружаем разбивку по категориям…" />
       {r && <MissingChartRates rates={r.missingRates} />}
       {r && r.items.length === 0 && <p className="muted">{r.missingRates.length ? "Нет операций с известным курсом." : "За этот период операций нет."}</p>}
-      {r && r.items.length > 0 && (
-        <>
-          {fallback && <p className="muted">{fallback}</p>}
-          {showDonut && <Donut items={r.items} total={r.total} activeId={pointed ?? focused} onPoint={setPointed} categories={catMap} onPick={go} />}
-          <ul className={fallback ? "cat-report signed-values" : "cat-report"} data-testid="structure">
-            {r.items.map((c) => [row(c), ...(expanded.includes(c.categoryId) ? c.children.map((x) => row(x, c)) : [])])}
-          </ul>
-          <div className="table-foot muted">
-            Итого: <M amount={r.total} currencyCode={r.baseCurrency} />. Категории открывают операции с выбранными счётом и тегом.
-          </div>
-        </>
-      )}
+      {r && r.items.length > 0 && <div className={dailyRanges ? "reports-visuals paired" : "reports-visuals"}>
+        {dailyRanges && <ReportDailySpend
+          key={JSON.stringify([period.start, period.end, filter])}
+          period={period} ranges={dailyRanges} fullMonth={reportContext.kind === "month"}
+          filter={filter} report={r} view={daily} setView={setDaily}
+          open={day => openOperations(reportExpenseFilter({ from: day, to: day }, filter), "daily-" + day)} />}
+        {showDonut ? <section className="card reports-ring">
+          <h2>{kind === "expense" ? "Структура трат" : "Структура доходов"}</h2>
+          <Donut key={JSON.stringify([period.start, period.end, filter, kind])}
+            items={r.items} total={r.total} currencyCode={r.baseCurrency} activeId={pointed ?? focused}
+            onPoint={setPointed} categories={catMap} onPick={go} />
+        </section> : rows}
+      </div>}
+      {showDonut && rows}
     </div>
   );
 }
@@ -570,15 +598,15 @@ function pointerMoved(e: React.PointerEvent) {
   return e.pointerType !== "touch" && (e.movementX !== 0 || e.movementY !== 0);
 }
 
-function Donut({ items: all, total, activeId, onPoint, categories, onPick }: {
+function Donut({ items: all, total, currencyCode, activeId, onPoint, categories, onPick }: {
   items: CategoryItem[]; total: number; activeId: string | null; onPoint: (id: string | null) => void;
-  categories: Map<string, Category>; onPick: (c: CategoryItem) => void;
+  categories: Map<string, Category>; onPick: (c: CategoryItem) => void; currencyCode: string;
 }) {
   // Нулевая категория остаётся в списке с 0 %, у неё нет дуги.
   const items = all.filter((c) => c.amount > 0);
   if (items.length === 0) return null;
-  const R = 70;
-  const r0 = 44;
+  const R = 83;
+  const r0 = 59;
   const C = 90;
   let acc = 0;
   const arcs = items.map((c, i) => {
@@ -598,27 +626,30 @@ function Donut({ items: all, total, activeId, onPoint, categories, onPick }: {
   const h = all.find(c => c.categoryId === activeId);
   return (
     <div className="share-donut" data-testid="structure-donut" onMouseLeave={() => onPoint(null)}>
-      <svg viewBox="0 0 180 180" role="img" aria-label="Доли категорий">
-        {arcs.map(({ c, color, d }) => (
-          <path key={c.categoryId} d={d} fill={color} fillRule="evenodd" className={activeId === c.categoryId ? "donut-arc active" : "donut-arc"} onPointerMove={e => { if (pointerMoved(e)) onPoint(c.categoryId); }} onClick={() => onPick(c)}>
-            <title>
-              {c.name}: {c.percent} %
-            </title>
-          </path>
-        ))}
-        <RingDividers amounts={items.map(c => c.amount)} total={total} center={C} inner={r0} outer={R} startAngle={-90} />
-        <text x={C} y={C - 2} textAnchor="middle" className="donut-main">
-          {h ? `${h.percent} %` : "100 %"}
-        </text>
-        <text x={C} y={C + 14} textAnchor="middle" className="donut-sub">
-          {h ? h.name.slice(0, 16) : "всего"}
-        </text>
-      </svg>
+      <div className="reports-donut">
+        <svg viewBox="0 0 180 180" role="img" aria-label="Доли категорий">
+          {arcs.map(({ c, color, d }) => (
+            <path key={c.categoryId} d={d} fill={color} fillRule="evenodd" className={activeId === c.categoryId ? "donut-arc active" : "donut-arc"} onPointerMove={e => { if (pointerMoved(e)) onPoint(c.categoryId); }} onClick={() => onPick(c)}>
+              <title>
+                {c.name}: {c.percent} %
+              </title>
+            </path>
+          ))}
+          <RingDividers amounts={items.map(c => c.amount)} total={total} center={C} inner={r0} outer={R} startAngle={-90} />
+        </svg>
+        <div className="reports-donut-caption">
+          <span className="donut-sub">{h ? h.name : "Всего"}</span>
+          <b className="donut-main">{h ? `${h.percent} %` : <M amount={total} currencyCode={currencyCode} />}</b>
+        </div>
+      </div>
       <ul className="category-legend">
         {arcs.slice(0, 8).map(({ c, look, color }) => (
           <li key={c.categoryId} onPointerMove={e => { if (pointerMoved(e)) onPoint(c.categoryId); }}>
-            {(!look.icon || !look.color) && <i className="category-legend-key" aria-hidden="true" style={{ background: color }} />}
-            <CategoryBadge look={look} name={c.name} amount={`${c.percent} %`} />
+            <button type="button" className="report-legend-item" onClick={() => onPick(c)}
+              onFocus={() => onPoint(c.categoryId)} onBlur={() => onPoint(null)}>
+              {(!look.icon || !look.color) && <i className="category-legend-key" aria-hidden="true" style={{ background: color }} />}
+              <CategoryBadge look={look} name={c.name} amount={<M amount={c.amount} currencyCode={currencyCode} />} />
+            </button>
           </li>
         ))}
         {items.length > 8 && <li className="muted">и ещё {items.length - 8}</li>}

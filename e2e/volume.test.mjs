@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { start, stop, appPid } from "./app.mjs";
+import { start, stop, appPid, clickSection } from "./app.mjs";
 
 /** Память процесса программы (RSS), МБ; в Windows — рабочий набор. */
 function rssMb() {
@@ -44,7 +44,7 @@ after(async () => {
 async function timeSection(title, ready) {
   mark(`section:${title}:before`);
   const t = performance.now();
-  await (await browser.$(`//nav//button[normalize-space()="${title}"]`)).click();
+  await clickSection(browser, title);
   await browser.waitUntil(() => browser.execute(ready), { timeout: 10000, interval: 20 });
   return performance.now() - t;
 }
@@ -75,7 +75,7 @@ test("10 лет учёта: каждый экран открывается бы�
     ];
     for (const [title, ok] of checks) results[title] = await timeSection(title, ok);
     // Все операции за 10 лет: снимаем фильтр месяца.
-    await (await browser.$('//nav//button[normalize-space()="Операции"]')).click();
+    await clickSection(browser, "Операции");
     const count = () => browser.execute(() => {
       const text = document.querySelector('[data-testid="txn-count"]')?.textContent ?? "";
       const match = /Показано\s+\d+\s+из\s+(\d+)/.exec(text);

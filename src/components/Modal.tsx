@@ -1,3 +1,4 @@
+import { motionReduced } from "../lib/motion";
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -24,7 +25,7 @@ function tabStops(dialog: HTMLElement) {
 
 // Уходить может только пустая подложка: данные и фокус покидают диалог сразу.
 function fadeBackdrop(side: boolean) {
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (motionReduced()) return;
   const veil = document.createElement("div");
   veil.className = side ? "modal-veil leaving side" : "modal-veil leaving";
   veil.setAttribute("aria-hidden", "true");

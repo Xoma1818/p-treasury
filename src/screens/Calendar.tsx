@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useModules } from "../lib/modules";
-import { useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { Bell, BellOff, Check, ChevronLeft, ChevronRight, Clock, Link2, Timer, X } from "lucide-react";
 import { ErrorText } from "../components/Modal";
 import { BaseMoney, Money } from "../components/Money";
@@ -28,20 +28,30 @@ type SelectDay = (date: string, event: MouseEvent<HTMLButtonElement>) => void;
 
 /** Раздел «Календарь»: месяц, неделя, список напоминаний; день открывает свою панель. */
 export function Calendar() {
+  const jump = useUi(s => s.calendarJump);
   const [tab, setTab] = useState<Tab>("month");
-  const [month, setMonth] = useState(today().slice(0, 7));
-  const [selected, setSelected] = useState<string | null>(null);
+  const [month, setMonth] = useState((jump ?? today()).slice(0, 7));
+  const [selected, setSelected] = useState<string | null>(jump);
   const [reminderDate, setReminderDate] = useState<string | null>(null);
   const dayTrigger = useRef<HTMLButtonElement>(null);
   const dayHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (!jump) return;
+    dayHeading.current?.focus();
+    useUi.setState({ calendarJump: null });
+  }, [jump]);
   const selectDay: SelectDay = (date, event) => {
     dayTrigger.current = event.currentTarget;
     setSelected(date);
     if (event.detail === 0) requestAnimationFrame(() => dayHeading.current?.focus());
   };
   const closeDay = () => {
+    // У перехода с Главной нет кнопки-источника внутри календаря.
+    const origin = dayTrigger.current?.isConnected ? dayTrigger.current
+      : document.querySelector<HTMLButtonElement>('.cal-cell[aria-pressed="true"]')
+        ?? document.querySelector<HTMLButtonElement>('.cal-tabs [aria-selected="true"]');
     setSelected(null);
-    dayTrigger.current?.focus();
+    origin?.focus();
   };
 
   return (

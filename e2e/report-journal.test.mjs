@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openSection, setDate, start, stop, waitText } from "./app.mjs";
+import { clickControl, openSection, setDate, start, stop, waitText } from "./app.mjs";
 import { checkReportExports, checkReportJournal, openFilteredReportJournal } from "./report-journal-case.mjs";
 
 test("Из отчёта в операции и обратно: части расхода, возврат, счёт, тег и свои даты", async t => {
@@ -25,7 +25,7 @@ test("Из отчёта в операции и обратно: части рас
   }] } });
   const w = {
     invoke, refresh: async () => { await browser.refresh(); await waitText(browser, "main h1", /Главная/); },
-    nav: name => openSection(browser, name), click: selector => browser.$(selector).click(),
+    nav: name => openSection(browser, name), click: async selector => clickControl(browser, await browser.$(selector), selector),
     press: (label, scope) => browser.$(scope).$('button=' + label).click(),
     choose: (selector, value) => browser.$(selector).selectByAttribute("value", value),
     value: selector => browser.$(selector).getValue(), setDate: (name, value) => setDate(browser, name, value),

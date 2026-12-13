@@ -1,13 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-/** Сбоку от вертикальной панели, под кнопкой — у горизонтального меню узкого окна. */
+/** Удерживаем подсказку или меню под кнопкой в пределах окна. */
 function positionOverlay(anchor: HTMLElement, overlay: HTMLElement) {
   const button = anchor.getBoundingClientRect();
-  const rail = anchor.closest("nav")!.getBoundingClientRect();
-  const side = rail.right < window.innerWidth / 2;
-  const left = side ? rail.right + 8 : button.left + (button.width - overlay.offsetWidth) / 2;
-  const top = side ? button.top + (button.height - overlay.offsetHeight) / 2 : button.bottom + 8;
+  const left = button.left + (button.width - overlay.offsetWidth) / 2;
+  const top = button.bottom + 8;
   overlay.style.left = `${Math.max(6, Math.min(left, window.innerWidth - overlay.offsetWidth - 6))}px`;
   overlay.style.top = `${Math.max(6, Math.min(top, window.innerHeight - overlay.offsetHeight - 6))}px`;
 }
@@ -112,13 +110,25 @@ type MenuChoice = {
   id: string;
   name: string;
   icon?: ReactNode;
-  checked?: boolean;
+  section?: string;
+  current?: boolean;
   testId?: string;
   pick: () => void;
 };
 
-export function RailMenu({ label, className, testId, icon, choices }: {
-  label: string; className: string; testId: string; icon: ReactNode; choices: MenuChoice[];
+/** В меню и в диалоге видов стрелки ходят по кругу. Tab обрабатывает их контейнер. */
+export function moveButtonFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const items = [...event.currentTarget.querySelectorAll("button")];
+  const at = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (at < 0) return;
+  const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length,
+    Home: 0, End: items.length - 1 }[event.key];
+  if (next !== undefined) { event.preventDefault(); items[next].focus(); }
+}
+
+export function RailMenu({ label, className, testId, icon, choices, current }: {
+  label: string; className: string; testId: string; icon: ReactNode; choices: MenuChoice[]; current?: string;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -129,7 +139,7 @@ export function RailMenu({ label, className, testId, icon, choices }: {
     const panel = menu.current!;
     const place = () => positionOverlay(trigger.current!, panel);
     place();
-    (panel.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? panel.querySelector("button"))?.focus();
+    (panel.querySelector<HTMLButtonElement>('[data-current]') ?? panel.querySelector("button"))?.focus();
     const follow = (event: Event) => {
       if (!(event.target instanceof Element) || !event.target.contains(trigger.current)) return;
       if (visibleInList(trigger.current!)) place();
@@ -151,15 +161,13 @@ export function RailMenu({ label, className, testId, icon, choices }: {
       trigger.current?.focus();
       return;
     }
-    const items = [...event.currentTarget.querySelectorAll("button")];
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length,
-      Home: 0, End: items.length - 1 }[event.key];
-    if (next !== undefined) { event.preventDefault(); items[next]?.focus(); }
+    moveButtonFocus(event);
   };
   return <>
     <button ref={trigger} type="button" className={className} aria-label={label} aria-haspopup="menu"
-      aria-expanded={open} aria-controls={id} popoverTarget={id} data-rail-tip={label} data-testid={testId}
+      aria-expanded={open} aria-controls={id} popoverTarget={id} data-rail-tip={current ?? label} data-testid={testId}
+      aria-current={current ? "page" : undefined}
+      aria-description={current ? `Открыт раздел «${current}»` : undefined}
       onKeyDown={event => {
         if (event.key === "ArrowDown") { event.preventDefault(); menu.current?.showPopover(); }
       }}>
@@ -174,11 +182,12 @@ export function RailMenu({ label, className, testId, icon, choices }: {
       }}>
       {choices.map(choice => (
         <button type="button" key={choice.id} className="rail-popover-item" tabIndex={-1}
-          role={choice.checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={choice.checked}
-          data-testid={choice.testId}
+          role="menuitem" aria-label={choice.name} data-current={choice.current || undefined}
+          aria-current={open && choice.current ? "page" : undefined}
+          data-testid={choice.testId} data-section={choice.section}
           onClick={() => { menu.current?.hidePopover(); trigger.current?.focus(); choice.pick(); }}>
           {choice.icon}<span>{choice.name}</span>
-          {choice.checked && <span className="rail-choice-check" aria-hidden="true">✓</span>}
+          {choice.current && <span className="rail-choice-check" aria-hidden="true">✓</span>}
         </button>
       ))}
     </div>

@@ -17,8 +17,8 @@ $evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
 if ((Split-Path $evidence -Parent) -ne $temp -or (Test-Path -LiteralPath $evidence)) {
     throw 'Для отчёта нужна новая папка непосредственно в RUNNER_TEMP.'
 }
-if ((Get-Content (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).version -ne '0.56.0') {
-    throw 'Сценарий рассчитан на переход 0.55.0 → 0.56.0.'
+if ((Get-Content (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).version -notin '0.56.0','0.57.0') {
+    throw 'Сценарий рассчитан на переход 0.55.0 → 0.56.0 или 0.57.0.'
 }
 $candidateMarker = Get-Item -LiteralPath (Join-Path (Split-Path $candidate -Parent) 'portable')
 if ($candidateMarker.PSIsContainer -or $candidateMarker.Length -ne 0) { throw 'В артефакте нет пустого маркера portable.' }

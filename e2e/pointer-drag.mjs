@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Real WebDriver input with the primary button held across scrolls, including
 // when a calendar row and its destination cannot both fit in the viewport.
-export async function pointerDrag(browser, source, target, { allowed = true, beforeRelease } = {}) {
+export async function pointerDrag(browser, source, target, { allowed = true, beforeRelease, checkPageScroll = false } = {}) {
   const point = async (selector) => {
     await browser.$(selector).waitForExist();
     return browser.execute((selector) => {
@@ -21,6 +21,27 @@ export async function pointerDrag(browser, source, target, { allowed = true, bef
   try {
     const start = await point(source);
     await actions([move(start, 0), { type: "pointerDown", button: 0 }, move({ x: start.x + 8, y: start.y }, 80)]);
+    if (checkPageScroll) {
+      // Не помогаем прокруткой к цели, пока сама страница не сдвинулась.
+      await browser.$(source + "[data-drag-active]").waitForExist({ timeout: 2400 });
+      const { x, y, top } = await browser.execute(() => ({
+        x: Math.floor(document.documentElement.clientWidth / 2),
+        y: document.documentElement.clientHeight - 20,
+        top: scrollY,
+      }));
+      await actions([move({ x, y }, 100)]);
+      await browser.waitUntil(() => browser.execute(initial => scrollY > initial + 30, top), {
+        timeout: 2400, timeoutMsg: "При переносе счёта край окна не прокручивает Главную",
+      }).catch(async error => {
+        const state = await browser.execute(() => ({
+          active: !!document.querySelector("[data-drag-active]"), actual: scrollY,
+          max: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+          viewport: [innerWidth, innerHeight],
+        }));
+        throw new Error(error.message + " " + JSON.stringify({ x, y, top, ...state }));
+      });
+      await actions([move(start, 60)]);
+    }
     const end = await point(target);
     await actions([move(end, 130)]);
     const marks = await browser.execute((target) => ({

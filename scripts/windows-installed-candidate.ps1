@@ -35,10 +35,10 @@ switch ("$OldVersion-$CandidateVersion") {
         $oldSchema = 43
         $newSchema = 44
     }
-    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0' } {
+    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0' } {
         $sourceHash = '96d2996b3993d7f2231a420fcced4b1adbb7f7e8784e3f6a9ede73e9e8c5065b'
         $oldSchema = 44
-        $newSchema = if ($CandidateVersion -eq '0.56.0') { 45 } else { 44 }
+        $newSchema = if ($CandidateVersion -in '0.56.0','0.57.0') { 45 } else { 44 }
     }
     default { throw "Для перехода $OldVersion → $CandidateVersion нет проверенного сценария." }
 }
@@ -98,9 +98,9 @@ foreach ($variable in 'PTREASURY_DATA_DIR','PTREASURY_DB','PTREASURY_BIN','PTREA
 if ($Mode -ne 'clean' -and (!$OldInstaller -or (Get-FileHash -LiteralPath $OldInstaller).Hash -ne $sourceHash)) {
     throw "Нужен официальный установщик Kazna $OldVersion с ожидаемой контрольной суммой."
 }
-if ($Mode -eq 'inapp' -and ("$OldVersion-$CandidateVersion" -ne '0.55.0-0.56.0' -or
+if ($Mode -eq 'inapp' -and ("$OldVersion-$CandidateVersion" -notin '0.55.0-0.56.0','0.55.0-0.57.0' -or
     !(Test-Path -LiteralPath "$CandidateInstaller.sig" -PathType Leaf))) {
-    throw 'Для проверки в настройках нужен подписанный установщик 0.56.0 и исходная 0.55.0.'
+    throw 'Для проверки в настройках нужен подписанный установщик 0.56.0 или 0.57.0 и исходная 0.55.0.'
 }
 [void][IO.Directory]::CreateDirectory($scratch)
 [void][IO.Directory]::CreateDirectory($evidence)

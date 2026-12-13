@@ -1,0 +1,217 @@
+/* «Пульс 2.0». У всех экранов одни поверхности и состояния управления.
+   На старых палитрах сохраняются свои контрастные пары. */
+:root {
+  --p-stage: #071116;
+  --p-frame: clamp(6px, .75vw, 12px);
+  --p-nav: var(--fill-strong);
+  --p-chosen: var(--action);
+  --p-chosen-ink: var(--action-ink);
+  --p-line: var(--ok);
+  --p-compare: var(--series-expense);
+  --p-grid: color-mix(in srgb, var(--text) 17%, transparent);
+  --p-panel: color-mix(in srgb, var(--card) 94%, transparent);
+  --page-gutter: clamp(12px, 1.9vw, 32px);
+  --radius: clamp(18px, 1.75vw, 26px);
+  --control-radius: 14px;
+  --motion-layer: 220ms;
+  --ease-selection: cubic-bezier(.16,.76,.26,1);
+  --p-backdrop: linear-gradient(125deg, var(--balance-end), var(--bg) 42%, var(--bg));
+}
+:root[data-palette="pulse"] {
+  --p-backdrop: linear-gradient(130deg, #f3fad8, #def4ef 51%, #d2eee6);
+  --p-panel: #ffffffef;
+}
+:root[data-palette="pulse"][data-theme="dark"] {
+  --p-backdrop: radial-gradient(ellipse at 63% 0, #263d53, transparent 56%),
+    radial-gradient(ellipse at 0 42%, #1a384e, transparent 52%);
+  --p-panel: #152f44eb;
+}
+body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
+.layout {
+  flex-direction: column;
+  min-height: calc(100dvh - 2 * var(--p-frame));
+  border-radius: clamp(24px, 2.5vw, 36px);
+  background-color: var(--bg);
+  background-image: var(--p-backdrop);
+  background-attachment: fixed;
+}
+.layout > .content { padding: 4px var(--page-gutter) 32px; }
+.layout .content > .screen { max-width: 1440px; margin-inline: auto; }
+.layout .content > .screen.wide, .layout .content > .screen.pulse-home { max-width: 1660px; }
+.screen > .screen-head { gap: 12px; }
+.layout .screen-head { margin-block-end: 18px; }
+.layout .screen-title h1, .layout .screen .settings-heading {
+  font-size: clamp(2rem, 2.5vw, 2.65rem);
+  font-weight: 610;
+  letter-spacing: -.035em;
+  line-height: 1.16;
+}
+.screen .screen-hint { line-height: 1.45; }
+.layout .screen h2, .wizard h2, .modal h2 { font-weight: 610; letter-spacing: -.02em; line-height: 1.3; }
+.layout .screen :where(.card, .settings-section, .wallet-heading) > h2 {
+  font-size: clamp(1.14rem, 1.2vw, 1.25rem);
+}
+.layout .screen :where(.hint, .sub, .tile-label, .table th, .small.muted) {
+  font-size: .93rem;
+  line-height: 1.4;
+}
+.layout .screen .table th { font-weight: 580; }
+/* Оставляем рядом с названием место для действий даже в узкой колонке.
+   Скрытые кнопки не должны растягивать строку на всю свою ширину. */
+.layout .tree .row-actions {
+  flex: 1 1 11rem;
+  min-width: 0;
+  gap: 4px 6px;
+}
+.layout .tree li { min-height: 44px; }
+.layout .screen :is(.tile-value, .wallet-start strong) {
+  font-family: var(--font-display);
+  letter-spacing: -.025em;
+  line-height: 1.18;
+}
+.layout :is(.money, .tile-value, .amount, .cal-day) { font-variant-numeric: tabular-nums; }
+.layout .screen .card:not(.modal *, .pulse-hero, .pulse-shortcuts, .home-budget-today, .budget-today) {
+  background-color: var(--p-panel);
+  border-color: color-mix(in srgb, var(--border) 72%, transparent);
+  box-shadow: inset 0 1px 0 #ffffff0a, 0 5px 25px #0e2e3705;
+}
+:root[data-palette="pulse"][data-theme="light"] .layout .screen .card {
+  border-color: transparent;
+}
+.layout .screen .card .card { border-radius: 16px; }
+.layout :is(.btn, .chip-btn, .icon-btn, .tab, .theme-switch button, .month-switch button),
+.wizard .btn, .quick-window .btn { border-radius: 999px; }
+.layout .btn { min-height: 35px; padding-inline: 16px; }
+.layout .btn.small { min-height: 29px; padding-inline: 11px; }
+.layout :is(.tabs, .theme-switch, .motion-segments) {
+  border-radius: 21px;
+  background-color: var(--fill);
+}
+.layout .tabs .tab.active, .layout .tabs [aria-selected="true"] {
+  color: var(--text);
+  background-color: var(--card);
+  box-shadow: 0 1px 6px #001c2611;
+}
+.layout :is(.modal, .menu-pop, .palette-box, .settings-finder-menu), .wizard .modal {
+  box-shadow: 0 18px 64px #07132335;
+  border-color: var(--border);
+}
+.layout :is(.modal:not(.side), .palette-box) { border-radius: var(--radius); }
+.layout .modal-head h2 { font-size: 1.35rem; }
+.layout :is(.menu-pop, .settings-finder-menu) { border-radius: 18px; }
+.layout .menu-item { border-radius: 12px; }
+.layout :is(.field input, .field select, .field textarea):not(:disabled) { background-color: var(--fill); }
+.layout :is(.settings-topics, .nav-order) > :is(button, li) { border-radius: 17px; }
+.layout .settings-section > h2 { border: none; padding-block-end: 4px; }
+.layout .settings-topics > button[aria-selected="true"] {
+  background: var(--p-chosen);
+  color: var(--p-chosen-ink);
+  box-shadow: 0 1px 8px #08231b0d;
+}
+.layout :is(.txn-table, .accounts-table, .tree, .cal-grid, .budget-overview) {
+  font-variant-numeric: tabular-nums;
+}
+.layout .txn-table :is(td, th), .layout .accounts-table :is(td, th) {
+  border-color: color-mix(in srgb, var(--border) 70%, transparent);
+}
+.layout .txn-table .cat-mark, .layout .account-name .cat-mark { border-radius: 11px; }
+.txn-screen .txn-results-header { border: 0; }
+.txn-screen .table-foot .link, .layout .report-tabs .tab { border-radius: 99px; }
+.layout .calendar-period .cal-cell:not(.empty) {
+  background-color: var(--fill);
+  border-radius: 15px;
+}
+.layout .calendar-period .cal-cell:not(.empty):hover { background-color: var(--hover); }
+.layout .calendar-period .cal-cell.selected {
+  background-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.layout .calendar-period .cal-num, .layout .week-stamp { border-radius: 10px; }
+.layout :is(.reports-overview .reports-tiles, .budget-screen .budget-overview) { gap: clamp(10px, 1vw, 18px); }
+.layout .reports-overview .tile, .layout .budget-screen .tile { min-width: 0; }
+.layout .reports-overview .tile .tile-value { letter-spacing: -.04em; }
+.layout :is(.forecast-screen, .budget-screen, .home-screen, .secondary-screen) .bar,
+.layout :is(.budget-screen, .home-screen) .bar > span { border-radius: 99px; }
+.layout :is(.invest-totals > div, .loan-totals .loan-total, .notes-screen .note-list li, .compare .period-box) {
+  border-radius: 16px;
+}
+.layout .chart .swatch { border-radius: 50%; }
+.layout .heat .heat-cell, .layout .heat-grid .heat-day { border-radius: 6px; }
+.wizard, .quick-window { background-color: var(--bg); background-image: var(--p-backdrop); }
+.wizard .wizard-card, .quick-window .quick-card { border: 1px solid var(--border); border-radius: var(--radius); }
+.wizard .wizard-card { box-shadow: 0 16px 70px #021d3312; }
+
+/* Пейзаж — два локальных слоя, смена темы не пересоздаёт карточку. */
+.pulse-bay, .pulse-bay .sky, .pulse-bay .sky::after, .pulse-bay::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.pulse-bay { z-index: -1; overflow: hidden; border-radius: inherit; }
+.pulse-bay .sky, .pulse-bay .sky::after { background-size: cover; background-position: 72% 51%; }
+.pulse-bay .sky { background-image: url("./assets/bay-evening.webp"); }
+.pulse-bay .sky::after { content: ""; background-image: url("./assets/bay-morning.webp"); }
+[data-theme="dark"] .pulse-bay .sky::after { opacity: 0; }
+.pulse-bay::after { content: ""; background: linear-gradient(90deg, #def9edd9, #def9ed80 36%, transparent 68%); }
+[data-theme="dark"] .pulse-bay::after { background: linear-gradient(90deg, #071d30d9, #071d3073 40%, transparent 70%); }
+.pulse-bay .boat {
+  position: absolute;
+  left: 68%;
+  bottom: 21%;
+  width: 5.7%;
+  transform-origin: 50% 92%;
+  filter: drop-shadow(0 3px 4px #0c212348);
+}
+.pulse-bay .boat svg { display: block; width: 100%; }
+.pulse-bay .birds { position: absolute; width: 9%; top: 20%; left: 57%; color: #0d2b3ad9; }
+@container (max-width: 540px) {
+  .pulse-bay .boat { left: 78%; bottom: 30%; width: 8%; }
+  .pulse-bay .birds { left: 70%; top: 12%; }
+  .pulse-bay::after { background: linear-gradient(90deg, #ddf9eeed, #ddf9ee8c 63%, transparent); }
+  [data-theme="dark"] .pulse-bay::after { background: linear-gradient(90deg, #0d213eee, #0d213e8c 63%, transparent); }
+}
+@media (max-width: 850px) {
+  :root { --p-frame: 4px; --page-gutter: 12px; }
+  .layout .screen-head { margin-block-end: 12px; }
+  .layout .btn { padding-inline: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pulse-bay .sky::after { transition: opacity 420ms ease-in-out; }
+  .pulse-bay .boat { animation: bay-drift 4.8s 2 alternate ease-in-out; }
+  @keyframes bay-drift {
+    from { transform: translateX(-2px) rotate(-1.5deg); }
+    to { transform: translate(2px, 1.5px) rotate(2deg); }
+  }
+  .layout .btn:not(:disabled):hover { transform: translateY(-1px); }
+  .layout .btn:not(:disabled):active { transform: scale(.967); }
+  .layout :is(.btn, .icon-btn) > svg { transition: transform 200ms var(--ease-selection); }
+  .layout :is(.btn, .icon-btn):hover > svg { transform: scale(1.08); }
+  .layout .calendar-period .cal-cell { transition: background-color 200ms, box-shadow 200ms; }
+  .layout .screen :is(.card, .settings-section, .modal, .tile, .tab, .chip-btn) {
+    transition: color 270ms, background-color 270ms, border-color 270ms, box-shadow 200ms;
+  }
+  /* position вместо transform, чтобы дочерние диалоги оставались относительно окна. */
+  :root[data-route-change] .layout .content[data-section] > .screen {
+    position: relative;
+    animation: pulse-page 300ms var(--ease-selection);
+  }
+  @keyframes pulse-page { from { top: 10px; } to { top: 0; } }
+  .screen > .card, .screen > .tiles > .card, .pulse-home .home-block > .card, .pulse-free-content {
+    animation: pulse-arrive 320ms var(--ease-selection);
+  }
+  @keyframes pulse-arrive { from { opacity: .46; } to { opacity: 1; } }
+  .layout .chart svg :is(.bar-income, .bar-expense), .layout .donut .donut-seg {
+    animation: pulse-plot 480ms var(--ease-selection);
+  }
+  @keyframes pulse-plot { from { opacity: .18; } }
+}
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+@media (forced-colors: active) {
+  .pulse-bay { display: none; }
+  .layout .screen .card, .layout .tabs .tab.active, .layout .calendar-period .cal-cell.selected {
+    border: 1px solid CanvasText;
+  }
+}

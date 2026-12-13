@@ -1,16 +1,17 @@
 {
   "name": "budget",
   "private": true,
-  "version": "0.56.0",
+  "version": "0.57.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:calculations": "vitest run src/lib/balanceChange.test.ts src/lib/budgetCover.test.ts src/lib/compare.test.ts src/lib/cushion.test.ts src/lib/dates.test.ts src/lib/fine.test.ts src/lib/forecast.test.ts src/lib/habitGoal.test.ts src/lib/invest.test.ts src/lib/loan.test.ts src/lib/money.test.ts src/lib/operationInclusion.test.ts src/lib/planFact.test.ts src/lib/pulseSpend.test.ts src/lib/rates.test.ts src/lib/transferAmounts.test.ts",
     "tauri": "tauri",
     "check": "scripts/check.sh",
-    "check:e2e": "scripts/check.sh --e2e",
+    "check:e2e": "pwsh -NoProfile -File scripts/check-windows-ui.ps1",
     "e2e": "node --test --test-concurrency=1 \"e2e/*.test.mjs\""
   },
   "dependencies": {

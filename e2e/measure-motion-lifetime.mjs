@@ -8,7 +8,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { APP_BIN, minimizeTestWindow, openFilters, openSection, start, stop, testWindowMemory, WIN } from "./app.mjs";
+import { APP_BIN, minimizeTestWindow, openFilters, openSection, selectTheme, start, stop, testWindowMemory, WIN } from "./app.mjs";
 
 const source = process.env.PTREASURY_VOLUME_DIR;
 if (!WIN || !source) throw Error("Для замера нужны Windows и PTREASURY_VOLUME_DIR с учебной базой.");
@@ -216,8 +216,7 @@ async function runHundred(version, initial) {
   await browser.$('[name="search"]').setValue(first.payee);
   const theme = await browser.execute(() => document.documentElement.dataset.theme);
   const otherTheme = theme === "dark" ? "light" : "dark";
-  await browser.$('[data-testid="theme-switch"]').click();
-  await browser.$(`[data-testid="theme-${otherTheme}"]`).click();
+  await selectTheme(browser, otherTheme);
   await browser.waitUntil(() => browser.execute((theme, payee, total) => {
     const count = /из (\d+)/.exec(document.querySelector('[data-testid="txn-count"]')?.textContent ?? "");
     return document.documentElement.dataset.theme === theme && count && Number(count[1]) > 0 && Number(count[1]) < total &&

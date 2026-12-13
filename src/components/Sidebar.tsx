@@ -1,46 +1,42 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChartColumn, Keyboard, ListFilter, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Search, Star, Sun } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { ChartColumn, Ellipsis, Keyboard, ListFilter, Moon, PanelsTopLeft, Search, Star, Sun } from "lucide-react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import { useModules } from "../lib/modules";
-import { isDefaultNav, navSections, useNavPrefs } from "../lib/navLayout";
-import type { Section } from "../lib/sections";
+import { splitNavigation, useNavPrefs } from "../lib/navLayout";
+import type { SectionId } from "../lib/sections";
 import { moveRailMarker } from "../lib/motion";
 import { useUi } from "../lib/store";
-import { applyTheme, THEME_LABELS, useTheme, type Theme } from "../lib/theme";
+import { applyTheme, THEME_LABELS, useTheme } from "../lib/theme";
 import { Brand } from "./Brand";
 import { HideAmountsSwitch } from "./Convenience";
 import { DecorativeIcon } from "./DecorativeIcon";
-import { RailMenu, RailTooltip } from "./RailOverlays";
+import { Modal } from "./Modal";
+import { moveButtonFocus, RailMenu, RailTooltip } from "./RailOverlays";
 import { SectionIcon } from "./SectionIcon";
+import { TabSettings } from "./TabSettings";
 
-const themeIcons = { light: Sun, dark: Moon, system: Monitor } as const;
+function watchSystemTheme(update: () => void) {
+  const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+  scheme.addEventListener("change", update);
+  return () => scheme.removeEventListener("change", update);
+}
 
 function ThemeSwitch() {
   const theme = useTheme();
+  const dark = useSyncExternalStore(watchSystemTheme, () => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const selected = theme === "system" ? (dark ? "dark" : "light") : theme;
   return (
-    <RailMenu label={`Тема: ${THEME_LABELS[theme]}`} className="foot-btn rail-theme-trigger" testId="theme-switch"
-      icon={<DecorativeIcon icon={themeIcons[theme]} className="foot-icon" size="control" />}
-      choices={(Object.keys(THEME_LABELS) as Theme[]).map(value => ({
-        id: value, name: THEME_LABELS[value], icon: <DecorativeIcon icon={themeIcons[value]} size="control" />,
-        checked: theme === value, testId: `theme-${value}`, pick: () => applyTheme(value),
-      }))} />
-  );
-}
-
-function NavViews() {
-  const views = useQuery({ queryKey: ["views", "all"], queryFn: () => api.listViews(null) }).data ?? [];
-  const openView = useUi(s => s.openView);
-  if (views.length === 0) return null;
-  return (
-    <li className="nav-views" data-testid="nav-views">
-      <RailMenu label="Мои виды" className="nav-item rail-views-trigger" testId="open-nav-views"
-        icon={<><DecorativeIcon icon={Star} /><span className="rail-label">Мои виды</span></>}
-        choices={views.map(view => ({
-          id: view.id, name: view.name, pick: () => openView(view),
-          icon: <DecorativeIcon icon={view.kind === "report" ? ChartColumn : ListFilter} size="control" />,
-        }))} />
-    </li>
+    <div role="group" className="pulse-theme" data-testid="theme-switch" aria-label={`Тема: ${THEME_LABELS[theme]}`}>
+      {(["light", "dark"] as const).map(value => (
+        <button key={value} type="button" aria-pressed={selected === value} data-testid={`theme-${value}`}
+          aria-label={THEME_LABELS[value]} data-rail-tip={`${THEME_LABELS[value]} тема`}
+          onClick={() => { if (theme !== value) applyTheme(value); }}>
+          <DecorativeIcon icon={value === "light" ? Sun : Moon} size="control" />
+          <span>{THEME_LABELS[value]}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -48,63 +44,101 @@ export function Sidebar() {
   const [iconsOnly, setIconsOnly] = useState(() => {
     try { return localStorage.getItem("kazna.railCompact") === "1"; } catch { return false; }
   });
-  const switchTitle = iconsOnly ? "Развернуть боковую панель" : "Свернуть боковую панель";
-  const { section, go, setHelp, setPalette } = useUi();
+  const [dialog, setDialog] = useState<"tabs" | "views" | null>(null);
+  const { section, go, setHelp, setPalette, openView } = useUi();
   const { sectionOn } = useModules();
   const { nav } = useNavPrefs();
+  const views = useQuery({ queryKey: ["views", "all"], queryFn: () => api.listViews(null) }).data ?? [];
+  const { tabs, more } = splitNavigation(nav, sectionOn);
   const rail = useRef<HTMLElement>(null);
   const previousMark = useRef<HTMLElement | null>(null);
+  const activeTab = tabs.find(item => item.id === section)?.id;
   useLayoutEffect(() => {
     const current = rail.current?.querySelector<HTMLElement>('[aria-current="page"] .rail-mark') ?? null;
     moveRailMarker(previousMark.current, current);
     previousMark.current = current;
-  }, [section, iconsOnly]);
-  const shown = navSections(nav, sectionOn);
-  const groups = isDefaultNav(nav);
-  const settings = shown.find(item => item.id === "settings");
-  const sectionButton = (item: Section) => (
-    <button type="button" className={item.id === section ? "nav-item active" : "nav-item"}
-      aria-current={item.id === section ? "page" : undefined} aria-label={item.title}
-      data-section={item.id} data-rail-tip={item.title}
-      onClick={() => { if (item.id !== section) go(item.id); }}>
-      <SectionIcon id={item.id} />
-      <span className="rail-label">{item.title}</span>
-      <span className="rail-mark" aria-hidden="true" />
-    </button>
-  );
+  }, [section, activeTab]);
+  const visit = (id: SectionId) => { if (section !== id) go(id); };
+  const viewsAction = views.length ? [{
+    id: "views", name: "Мои виды", testId: "open-nav-views",
+    icon: <DecorativeIcon icon={Star} />, pick: () => setDialog("views"),
+  }] : [];
+  const choices = [
+    ...(nav.viewsTop ? viewsAction : []),
+    ...more.map(item => ({
+      id: item.id, name: item.title, section: item.id, current: section === item.id,
+      icon: <SectionIcon id={item.id} />, pick: () => visit(item.id),
+    })),
+    ...(!nav.viewsTop ? viewsAction : []),
+    { id: "tabs", name: "Настроить вкладки", testId: "customize-tabs",
+      icon: <DecorativeIcon icon={PanelsTopLeft} />, pick: () => setDialog("tabs") },
+    { id: "keys", name: "Горячие клавиши", testId: "hotkeys-open",
+      icon: <DecorativeIcon icon={Keyboard} />, pick: () => setHelp(true) },
+  ];
   return (
-    <nav ref={rail} className="sidebar app-nav" aria-label="Разделы" data-icons-only={iconsOnly || undefined}>
-      <Brand />
-      <button type="button" className="nav-search" aria-label="Поиск" data-rail-tip="Поиск"
-        onClick={() => setPalette(true)} data-testid="open-palette">
-        <DecorativeIcon icon={Search} />
-      </button>
-      <button type="button" className="rail-size-switch" aria-label={switchTitle} data-rail-tip={switchTitle}
-        data-testid="rail-size" onClick={() => {
-          setIconsOnly(!iconsOnly);
-          try { localStorage.setItem("kazna.railCompact", iconsOnly ? "0" : "1"); } catch { /* До выхода. */ }
-        }}>
-        <DecorativeIcon icon={iconsOnly ? PanelLeftOpen : PanelLeftClose} size="control" />
-      </button>
-      <ul data-testid="nav-list">
-        {nav.viewsTop && <NavViews />}
-        {shown.filter(item => item.id !== "settings").map((item, i) => (
-          <li key={item.id} className={groups && i > 0 && shown[i - 1].group !== item.group ? "nav-break" : undefined}>
-            {sectionButton(item)}
-          </li>
-        ))}
-        {!nav.viewsTop && <NavViews />}
-      </ul>
-      {settings && <div className="nav-settings">{sectionButton(settings)}</div>}
-      <div className="sidebar-foot">
-        <ThemeSwitch />
-        <HideAmountsSwitch />
-        <button type="button" className="foot-btn" onClick={() => setHelp(true)} aria-label="Горячие клавиши"
-          data-rail-tip="Горячие клавиши" data-testid="hotkeys-open">
-          <DecorativeIcon icon={Keyboard} className="foot-icon" size="control" />
-        </button>
-      </div>
-      <RailTooltip rail={rail} />
-    </nav>
+    <>
+      <header className="pulse-nav" data-icons-only={iconsOnly || undefined}>
+        <nav ref={rail} className="app-nav" aria-label="Разделы">
+          <div className="pulse-brand">
+            <button type="button" className="pulse-home-link" aria-label="На главную" onClick={() => visit("home")}>
+              <Brand />
+            </button>
+            <button type="button" id="nav-search" className="pulse-tool" aria-label="Поиск" data-rail-tip="Поиск"
+              onClick={() => setPalette(true)} data-testid="open-palette">
+              <DecorativeIcon icon={Search} />
+            </button>
+          </div>
+          <div className="pulse-dock">
+            <ul data-testid="nav-list">
+              {tabs.map(item => (
+                <li key={item.id}>
+                  <button type="button" className="pulse-tab" data-section={item.id} aria-label={item.title}
+                    data-rail-tip={item.title} aria-current={section === item.id ? "page" : undefined}
+                    onClick={() => visit(item.id)}>
+                    <SectionIcon id={item.id} />
+                    <span className="rail-label">{item.title}</span>
+                    <span className="rail-mark" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+              <li>
+                <RailMenu label="Ещё" className="pulse-tab" testId="nav-more"
+                  current={more.find(item => item.id === section)?.title}
+                  icon={<><DecorativeIcon icon={Ellipsis} /><span className="rail-label">Ещё</span>
+                    <span className="rail-mark" aria-hidden="true" /></>}
+                  choices={choices} />
+              </li>
+            </ul>
+          </div>
+          <div className="pulse-tools">
+            <HideAmountsSwitch />
+            <ThemeSwitch />
+            <button type="button" className="pulse-tool" data-section="settings" aria-label="Настройки"
+              data-rail-tip="Настройки" aria-current={section === "settings" ? "page" : undefined}
+              onClick={() => visit("settings")}>
+              <SectionIcon id="settings" />
+            </button>
+          </div>
+          <RailTooltip rail={rail} />
+        </nav>
+      </header>
+      {dialog === "tabs" && <TabSettings iconsOnly={iconsOnly} onSave={value => {
+        setIconsOnly(value);
+        try { localStorage.setItem("kazna.railCompact", value ? "1" : "0"); } catch { /* До выхода. */ }
+      }} onClose={() => setDialog(null)} />}
+      {dialog === "views" && (
+        <Modal title="Мои виды" onClose={() => setDialog(null)}>
+          <div data-testid="nav-views" className="pulse-views" onKeyDown={moveButtonFocus}>
+            {views.map((view, index) => (
+              <button key={view.id} type="button" className="btn" autoFocus={index === 0}
+                onClick={() => { setDialog(null); openView(view); }}>
+                <DecorativeIcon icon={view.kind === "report" ? ChartColumn : ListFilter} />
+                {view.name}
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

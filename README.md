@@ -48,6 +48,6 @@ npm ci
 npm run tauri dev
 ```
 
-В Git Bash и Linux команда `npm run check` проверяет ядро, типы и тесты интерфейса и собирает интерфейс. В Linux `npm run check:e2e` дополнительно открывает приложение через WebKitGTK. Для Windows предусмотрен [отдельный прогон с WebView2](https://github.com/Xoma1818/p-treasury/actions/workflows/windows-e2e.yml). [Команды PowerShell](docs/development.md) · [Условия и границы проверок](docs/testing/README.md).
+В Linux `npm run check` проверяет ядро, миграции, расчёты и типы, затем собирает интерфейс. На Windows 11 x64 `npm run check:e2e` выполняет полный Vitest и проверяет окно и анимации в WebView2. [Подготовка сборок и порядок проверки](docs/testing/windows-ui.md) · [Команды PowerShell](docs/development.md) · [Условия проверок](docs/testing/README.md).
 
 Версии, изменения схемы и выпуск проходят PR и проверку команды. Слияние в `main` разрешает владелец проекта.

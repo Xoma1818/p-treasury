@@ -53,7 +53,8 @@ export function Palette() {
   const settings = useSettings().data;
   const hidden = !settings || settings.hide_amounts === "1";
   const togglePrivacy = useAmountPrivacyToggle();
-  const { sectionOn } = useModules();
+  const { sectionOn, on } = useModules();
+  const subsEnabled = on("subs");
   const { nav } = useNavPrefs();
   const keys = useKeyMap();
   const [q, setQ] = useState("");
@@ -81,8 +82,9 @@ export function Palette() {
   const close = () => setPalette(false);
   const cancel = () => {
     close();
-    const target = opener.current?.isConnected ? opener.current : document.querySelector<HTMLElement>(".nav-search");
-    target?.focus();
+    const target = opener.current;
+    if (target?.isConnected) target.focus();
+    if (!target || document.activeElement !== target) document.getElementById("nav-search")?.focus();
   };
 
   const items = useMemo<Item[]>(() => {
@@ -93,9 +95,9 @@ export function Palette() {
       { key: "a-exp", group: "Действия", title: "Новый расход", detail: comboFor(keys, "newExpense"), section: "transactions", run: () => openTxnForm({ mode: "new", type: "expense" }) },
       { key: "a-inc", group: "Действия", title: "Новый доход", detail: comboFor(keys, "newIncome"), section: "transactions", run: () => openTxnForm({ mode: "new", type: "income" }) },
       { key: "a-tr", group: "Действия", title: "Новый перевод", detail: comboFor(keys, "newTransfer"), section: "transactions", run: () => openTxnForm({ mode: "new", type: "transfer" }) },
-      { key: "a-subs", group: "Действия", title: "Подписки и регулярные платежи", section: "reports", run: () => openReport("subs") },
-      { key: "a-year", group: "Действия", title: "Итоги года", section: "reports", run: () => openReport("year") },
     ];
+    if (subsEnabled) actions.push({ key: "a-subs", group: "Действия", title: "Подписки и регулярные платежи", section: "reports", run: () => openReport("subs") });
+    actions.push({ key: "a-year", group: "Действия", title: "Итоги года", section: "reports", run: () => openReport("year") });
     // Переключатели — только по запросу, чтобы пустой список оставался коротким.
     if (n) {
       const theme = savedTheme();
@@ -146,7 +148,7 @@ export function Palette() {
       out.push({ key: "all", group: "Операции", title: `Все операции с «${q.trim()}»`, section: "transactions", run: () => showTransactions({ search: q.trim() }) });
     }
     return out;
-  }, [q, keys, accounts, categories, views, hits, txns, go, showTransactions, openTxnForm, openDebt, openView, openReport, openSettings, setHelp, hidden, togglePrivacy, sectionOn, nav]);
+  }, [q, keys, accounts, categories, views, hits, txns, go, showTransactions, openTxnForm, openDebt, openView, openReport, openSettings, setHelp, hidden, togglePrivacy, sectionOn, subsEnabled, nav]);
 
   const active = activeKey === null ? 0 : items.findIndex(it => it.key === activeKey);
   useEffect(() => {

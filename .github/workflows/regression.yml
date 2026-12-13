@@ -1,4 +1,4 @@
-name: Проверки ядра и интерфейса
+name: Ядро, расчёты и сборка
 
 on:
   workflow_dispatch:
@@ -12,7 +12,9 @@ on:
       - "package-lock.json"
       - "tsconfig.json"
       - "vite.config.ts"
-      - "src-tauri/tauri.conf.json"
+      - "src-tauri/**"
+      - "index.html"
+      - "scripts/check.sh"
       - "scripts/check-app-name.sh"
       - ".github/workflows/regression.yml"
 
@@ -59,8 +61,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy -p budget-core --all-targets --locked --quiet -- -D warnings
 
-  ui:
-    name: Интерфейс
+  build:
+    name: Расчёты, типы и сборка
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -69,6 +71,5 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+      - run: npm run test:calculations
       - run: npm run build

@@ -386,9 +386,7 @@ test("тема хранится в базе: после восстановлен
   await browser.executeAsync((v, done) => window.__TAURI_INTERNALS__.invoke("set_setting", { key: "ui_prefs", value: v }).then(done), dark);
   await browser.refresh();
   await browser.waitUntil(async () => (await theme()) === "dark", { timeout: 10000, timeoutMsg: "тема из базы не применилась" });
-  await (await browser.$('button[data-testid="theme-switch"]')).click();
-  assert.equal(await (await browser.$('[data-testid="theme-dark"]')).getAttribute("aria-checked"), "true");
-  await browser.keys("Escape");
+  await browser.$('[data-testid="theme-dark"][aria-pressed="true"]').waitForDisplayed();
 });
 
 test("тема из восстановленной копии применяется в открытой программе, без перезапуска", async () => {

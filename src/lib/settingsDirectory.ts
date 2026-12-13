@@ -24,7 +24,8 @@ export const SETTINGS: { key: string; title: string; words: string; section: str
   { key: "vault", title: "Резервные копии", words: "копия бэкап backup сохранность восстановить данные и копии", section: "vault" },
   { key: "notify", title: "Уведомления", words: "напоминания сроки предупреждения", section: "notifications" },
   { key: "appearance", title: "Оформление и Главная", words: "интерфейс внешний вид", section: "appearance" },
-  { key: "uiPalette", title: "Палитра оформления", words: "цвет карточек петроль фарфор слива шампань кобальт мел", section: "appearance", field: "uiPalette" },
+  { key: "uiPalette", title: "Палитра оформления", words: "пульс залив мята цвет карточек петроль фарфор слива шампань кобальт мел", section: "appearance", field: "uiPalette" },
+  { key: "uiMotion", title: "Уменьшить движение", words: "анимация анимации эффекты переходы", section: "appearance", field: "uiMotion" },
   { key: "uiTheme", title: "Тема оформления", words: "интерфейс светлая тёмная как в системе", section: "appearance", field: "uiTheme" },
   { key: "startup", title: "Экран при запуске", words: "стартовый где закончили", section: "controls", field: "fineStart" },
   { key: "week", title: "Начало недели", words: "неделя понедельник воскресенье календарь", section: "fine", field: "fineWeek" },
@@ -109,13 +110,17 @@ export function rememberViewChange(key: string, before: string | undefined, afte
   try {
     const old = before ? JSON.parse(before) : key === "kazna.fine"
       ? { start: "home", week: "mon", kopecks: true, code: false }
-      : { palette: "petrol", density: "normal", accent: "palette" };
+      : { palette: "pulse", density: "normal", accent: "palette", reducedMotion: false };
     const next = JSON.parse(after);
     const fields: Record<string, string> = key === "kazna.fine"
       ? { start: "startup", week: "week", kopecks: "kopecks", code: "code" }
-      : { palette: "uiPalette", density: "density", accent: "accent" };
+      : { palette: "uiPalette", density: "density", accent: "accent", reducedMotion: "uiMotion" };
     for (const [field, entry] of Object.entries(fields)) {
-      if (next[field] !== undefined && next[field] !== old[field] && old[field] !== undefined) rememberSetting(entry);
+      // Уменьшение движения записываем только при включении, отсутствие поля означает «Как в системе».
+      const changed = field === "reducedMotion"
+        ? (next[field] === true) !== (old[field] === true)
+        : next[field] !== undefined && next[field] !== old[field] && old[field] !== undefined;
+      if (changed) rememberSetting(entry);
     }
   } catch { /* Повреждённые предпочтения не попадают в историю. */ }
 }

@@ -77,7 +77,7 @@ function themedSvg(selector) {
 const themes = join(icons, "themes");
 mkdirSync(themes, { recursive: true });
 mkdirSync(build, { recursive: true });
-for (const palette of ["petrol", "plum", "cobalt"]) {
+for (const palette of ["pulse", "petrol", "plum", "cobalt"]) {
   for (const theme of ["light", "dark"]) {
     const selector = ":root" + (palette === "petrol" ? "" : `[data-palette="${palette}"]`) + (theme === "dark" ? '[data-theme="dark"]' : "");
     const name = `${palette}-${theme}`;

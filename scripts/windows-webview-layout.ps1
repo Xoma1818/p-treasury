@@ -19,20 +19,44 @@ public static extern bool GetClientRect(System.IntPtr hwnd, out ClientBounds rec
 }
 
 function Test-OnboardingFrame([Drawing.Bitmap]$image) {
-    # The fresh profile shows a centered card on a solid background in both themes.
-    # A blank frame has no card. A displaced WebView exposes a different background at one edge.
-    $background = $image.GetPixel(12, 12).ToArgb()
-    foreach ($x in @(12, ($image.Width - 13))) {
-        foreach ($y in @(12, ($image.Height - 13))) {
-            if ($image.GetPixel($x, $y).ToArgb() -ne $background) { return $false }
+    if ($image.Width -lt 128 -or $image.Height -lt 128) { return $false }
+    # Pulse 2 has different colors at opposite corners. A gradient changes smoothly
+    # along each edge, whereas an exposed strip of the parent creates an abrupt step.
+    # MeasureOrResize separately checks all four physical bounds to within one pixel.
+    foreach ($horizontal in $true, $false) {
+        $length, $breadth = if ($horizontal) { $image.Width, $image.Height } else { $image.Height, $image.Width }
+        foreach ($offset in 12, ($breadth - 13)) {
+            $previous = $null
+            for ($i = 0; $i -lt $length + 11; $i += 12) {
+                $position = [Math]::Min($i, ($length - 1))
+                $pixel = if ($horizontal) { $image.GetPixel($position, $offset) }
+                         else { $image.GetPixel($offset, $position) }
+                if ($previous -and (
+                    [Math]::Abs([int]$pixel.R - $previous.R) -gt 8 -or
+                    [Math]::Abs([int]$pixel.G - $previous.G) -gt 8 -or
+                    [Math]::Abs([int]$pixel.B - $previous.B) -gt 8
+                )) { return $false }
+                $previous = $pixel
+            }
         }
     }
+    # The gradient alone has many colors. Require sharp text/control contrast
+    # on several scan lines in the middle of the first-run card as well.
     $colors = [Collections.Generic.HashSet[int]]::new()
-    for ($y = 12; $y -lt $image.Height; $y += 9) {
-        for ($x = 12; $x -lt $image.Width; $x += 9) {
-            $null = $colors.Add($image.GetPixel($x, $y).ToArgb())
-            if ($colors.Count -ge 8) { return $true }
+    $paintedRows = 0
+    $left = [int]($image.Width / 4)
+    for ($y = [int]($image.Height / 4); $y -lt $image.Height * 0.75; $y += 9) {
+        $previous = $image.GetPixel($left, $y).GetBrightness()
+        $hasContrast = $false
+        for ($x = $left + 6; $x -lt $image.Width - $left; $x += 6) {
+            $pixel = $image.GetPixel($x, $y)
+            $null = $colors.Add($pixel.ToArgb())
+            $brightness = $pixel.GetBrightness()
+            if ([Math]::Abs($brightness - $previous) -gt 0.25) { $hasContrast = $true }
+            $previous = $brightness
         }
+        if ($hasContrast) { $paintedRows++ }
+        if ($paintedRows -ge 3 -and $colors.Count -ge 8) { return $true }
     }
     return $false
 }

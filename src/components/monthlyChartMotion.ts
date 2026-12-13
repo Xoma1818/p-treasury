@@ -1,3 +1,4 @@
+import { motionReduced } from "../lib/motion";
 import type { RefObject } from "react";
 
 // Сохраняем только координаты ряда. Подписи, фокус и суммы всегда относятся
@@ -19,7 +20,7 @@ export function animateMonthlySeries(svg: SVGSVGElement | null, domain: string |
   const frame = { domain, geometry };
   history.current = frame;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  if (!previous || previous.domain !== domain || reduced.matches) return;
+  if (!previous || previous.domain !== domain || motionReduced()) return;
 
   const running: { animation: Animation; index: number }[] = [];
   shapes.forEach((shape, index) => {
@@ -28,7 +29,7 @@ export function animateMonthlySeries(svg: SVGSVGElement | null, domain: string |
     if (!from || from === to) return;
     const prop = property(shape);
     const animation = shape.animate([{ [prop]: from }, { [prop]: to }],
-      { duration: 200, easing: "cubic-bezier(.22,.8,.28,1)" });
+      { duration: 410, easing: "cubic-bezier(.22,.8,.28,1)" });
     running.push({ animation, index });
   });
   if (!running.length) return;

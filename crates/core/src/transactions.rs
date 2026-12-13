@@ -1141,6 +1141,8 @@ pub struct Sums {
 #[serde(rename_all = "camelCase")]
 pub struct DailyNet {
     pub total: i64,
+    /// Расходы за вычетом возвратов, независимо от доходов в тот же день.
+    pub expense: i64,
     pub missing_rate: bool,
 }
 
@@ -1157,6 +1159,7 @@ impl Sums {
         let day = days.entry(date.into()).or_default();
         if let Some(value) = value {
             day.total = if expense {
+                day.expense = day.expense.checked_add(value).ok_or_else(sum_overflow)?;
                 day.total.checked_sub(value)
             } else {
                 day.total.checked_add(value)
@@ -2977,6 +2980,12 @@ mod tests {
             assert_eq!(days.len(), 2);
             assert_eq!(days["2026-10-02"].total, -400);
             assert_eq!(days["2026-10-03"].total, 445);
+            assert_eq!(days["2026-10-02"].expense, 400);
+            assert_eq!(days["2026-10-03"].expense, 55);
+            assert_eq!(
+                days.values().map(|day| day.expense).sum::<i64>(),
+                sums.expense
+            );
             assert_eq!(days.values().map(|day| day.total).sum::<i64>(), sums.total);
         }
         create(c, &txn("expense", "2026-10-04", &f.usd, 888, Some(&f.food))).unwrap();

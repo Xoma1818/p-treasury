@@ -1,4 +1,4 @@
-/* «Петроль и фарфор» служит также начальным оформлением до загрузки предпочтений. */
+/* Базовые цвета прежней палитры «Петроль и фарфор». */
 :root {
   --bg: #e9f0ef;
   --sidebar: #f5f8f4;
@@ -100,6 +100,47 @@
   --palette-on-accent: #182854;
   --ok: #ace0c1;
   --series-expense: #dfbad8;
+}
+
+:root[data-palette="pulse"] {
+  --bg: #e0f6ed;
+  --sidebar: #ddf5eb;
+  --card: #fcfffd;
+  --text: #102e31;
+  --muted: #456568;
+  --border: #d3e6e1;
+  --fill-strong: #d9eee8;
+  --balance-start: #d0f0e2;
+  --balance-end: #eff8db;
+  --palette-accent: #103f3b;
+  --palette-on-accent: #ffffff;
+  --ok: #017451;
+  --series-expense: #506fc7;
+  --p-nav: #96deca;
+  --p-chosen: #ffffff;
+  --p-chosen-ink: #0e3431;
+  --p-line: #0ba47c;
+  --p-compare: #6684db;
+}
+:root[data-palette="pulse"][data-theme="dark"] {
+  --bg: #0b1c2c;
+  --sidebar: #122a3a;
+  --card: #162f44;
+  --text: #f3fbff;
+  --muted: #b0c6d6;
+  --border: #365266;
+  --fill-strong: #29475d;
+  --balance-start: #1d4055;
+  --balance-end: #112639;
+  --palette-accent: #ff9163;
+  --palette-on-accent: #301809;
+  --ok: #8becc4;
+  --series-expense: #acbffd;
+  --p-nav: #223d50;
+  --p-chosen: #a4ecd3;
+  --p-chosen-ink: #102e33;
+  --p-line: #92efc8;
+  --p-compare: #91b5e3;
 }
 
 /* Рабочие поверхности зависят от палитры даже при личном акцентном цвете. */

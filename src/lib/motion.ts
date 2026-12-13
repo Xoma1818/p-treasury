@@ -1,5 +1,9 @@
 import { useUi } from "./store";
 
+export function motionReduced() {
+  return document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 // Вводный эффект карточек и календаря включён только при первом открытии раздела.
 // При повторном посещении CSS видит data-seen и сразу показывает элементы.
 export function installSeenSections() {
@@ -32,13 +36,13 @@ export function moveRailMarker(previous: HTMLElement | null, current: HTMLElemen
     return;
   }
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  if (reduced.matches || !from || previous?.closest("ul") !== list ||
+  if (motionReduced() || !from || previous?.closest("ul") !== list ||
       from.top < clip.top || from.bottom > clip.bottom || from.left < clip.left || from.right > clip.right) return;
   const to = current.getBoundingClientRect();
   const animation = current.animate([
     { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` },
     { transform: "none" },
-  ], { duration: 185, easing: "cubic-bezier(.22,.8,.28,1)" });
+  ], { duration: 280, easing: "cubic-bezier(.22,.8,.28,1)" });
   const listeners = new AbortController();
   const stop = () => animation.cancel();
   reduced.addEventListener("change", stop, { signal: listeners.signal });

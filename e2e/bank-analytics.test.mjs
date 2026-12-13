@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { click, money, openSection, start, stop, waitText } from "./app.mjs";
+import { click, clickControl, money, openSection, selectValue, start, stop, waitText } from "./app.mjs";
 
 test("Счета из выписки и банковские итоги на Главной и в журнале", async () => {
   const { browser, dataDir } = await start(undefined, { homeDefaults: true });
   const field = name => browser.$(`[data-testid="${name}"]`);
+  const toggleHomeTransfers = async () =>
+    clickControl(browser, await field("home-bank-without-transfers"), "Без переводов на Главной");
   const invoke = (cmd, args = {}) => browser.executeAsync((command, input, done) => {
     window.__TAURI_INTERNALS__.invoke(command, input).then(done, error => done({ error: String(error) }));
   }, cmd, args);
@@ -62,7 +64,7 @@ test("Счета из выписки и банковские итоги на Г�
     await openSection(browser, "Главная");
     await field("home-bank-mode").click();
     await totals("home", "620", "205,30", "+414,70");
-    await field("home-bank-without-transfers").click();
+    await toggleHomeTransfers();
     await totals("home", "620", "155,30", "+464,70");
     await field("home-period-operations").click();
     await totals("txn", "620", "155,30", "+464,70");
@@ -91,16 +93,21 @@ test("Счета из выписки и банковские итоги на Г�
     assert.deepEqual(await rowAmounts(), before);
     assert.deepEqual(await accounts(), imported);
     await openSection(browser, "Главная");
-    await field("home-bank-without-transfers").click();
+    await toggleHomeTransfers();
     await totals("home", "620", "155,30", "+464,70");
     await changePeople("home", false);
     await totals("home", "620", "205,30", "+414,70");
-    await field("home-bank-account").selectByAttribute("value", card.id);
+    await selectValue(browser, await field("home-bank-account"), card.id);
     await totals("home", "600", "175,30", "+424,70");
-    await field("home-bank-without-transfers").click();
+    await toggleHomeTransfers();
     await totals("home", "600", "125,30", "+474,70");
-    await field("home-period-operations").click();
+    // С графика на выбранном счёте должны перейти дата, режим и исключение переводов.
+    const day = await browser.$('[data-testid="home-days"] .ps-days button:last-child');
+    await clickControl(browser, day, "Последний день графика");
     await totals("txn", "600", "125,30", "+474,70");
+    assert.equal(await browser.$('[name="dateFrom"]').getValue(), today);
+    assert.equal(await browser.$('[name="dateTo"]').getValue(), today);
+    assert.equal(await field("txn-bank-mode").getAttribute("aria-checked"), "true");
     const count = () => waitText(browser, '[data-testid="txn-count"]', /Показано 4 из 4/);
     await count();
     assert.equal(await field("txn-bank-without-transfers").getAttribute("aria-checked"), "true");
@@ -115,14 +122,14 @@ test("Счета из выписки и банковские итоги на Г�
     const originalReport = await report();
     const originalBudget = await budget();
     assert.equal(await includePurchase.getAttribute("aria-pressed"), "true");
-    await includePurchase.click();
+    await clickControl(browser, await includePurchase, "Не учитывать покупку");
     await totals("txn", "600", "50", "+550");
     await count();
     assert.equal(await includePurchase.getAttribute("aria-pressed"), "false");
     assert.equal((await report()).expense, originalReport.expense - 12530);
     assert.equal((await budget()).actualExpense, originalBudget.actualExpense - 12530);
     assert.deepEqual(await accounts(), imported);
-    await purchase.$('[data-testid="txn-analytics-reset"]').click();
+    await clickControl(browser, await purchase.$('[data-testid="txn-analytics-reset"]'), "Вернуть учёт покупки");
     await totals("txn", "600", "175,30", "+424,70");
     assert.deepEqual(await report(), originalReport);
     assert.deepEqual(await budget(), originalBudget);

@@ -1,16 +1,65 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LAYOUT, LEGACY_LAYOUT, overviewLayout, DEFAULT_SHOWN, moveBlock, parseLayout, placeBefore, resetLayout, toggleBlock, toggleHalf, toSetting, withOverspendSlot } from "./homeLayout";
+import {
+  DEFAULT_LAYOUT, LEGACY_LAYOUT, overviewLayout, pulseLayout, pulseRows, restorePulseWidth, DEFAULT_SHOWN,
+  moveBlock, parseLayout, placeBefore, resetLayout, toggleBlock, toggleHalf, toSetting, withOverspendSlot,
+} from "./homeLayout";
 
 describe("Главная по макету", () => {
   it("использует макет для нового бюджета, сохраняя прежнюю Главную для старой пустой настройки", () => {
     const fresh = parseLayout('{"v":3,"preset":"overview"}');
     expect(fresh).toEqual(DEFAULT_LAYOUT);
-    expect(fresh.order.filter(b => !fresh.hidden.includes(b)).slice(0, 3)).toEqual(["tiles", "accounts", "recent"]);
-    expect(fresh.half).toEqual(["tiles", "accounts"]);
+    expect(fresh.order.filter(b => !fresh.hidden.includes(b)).slice(0, 6)).toEqual(["free", "accounts", "days", "recent", "actions", "tiles"]);
+    expect(fresh.half).toEqual(["free", "accounts"]);
+    expect(fresh.composition).toBe("pulse");
     expect(parseLayout(toSetting(fresh))).toEqual(fresh);
     expect(parseLayout("")).toEqual(LEGACY_LAYOUT);
     expect(withOverspendSlot(["tiles", "accounts", "recent", "checks"], "overview"))
       .toEqual(["tiles", "accounts", "recent", "overspend", "checks"]);
+  });
+
+  it("примеряет «Пульс 2.0» поверх личной раскладки, не меняя её и слоты отключённых модулей", () => {
+    const personal = toggleHalf(toggleBlock(overviewLayout(LEGACY_LAYOUT), "quick"), "invest");
+    const source = toSetting(personal);
+    const model = pulseLayout(personal, personal.order.filter(block => block !== "invest"));
+    expect(toSetting(personal)).toBe(source);
+    expect(parseLayout(source)).toEqual(personal);
+    expect(model.order.indexOf("invest")).toBe(personal.order.indexOf("invest"));
+    expect(model.half).toContain("invest");
+    expect(model.hidden).toContain("quick");
+    expect(model.hidden).not.toContain("days");
+    expect(model.order.filter(block => block !== "invest").slice(0, 5)).toEqual(["free", "accounts", "days", "recent", "actions"]);
+    expect(pulseLayout(model, model.order.filter(block => block !== "invest"))).toEqual(model);
+    const edited = toggleBlock(moveBlock(model, "free", 1), "actions");
+    expect(parseLayout(toSetting(edited))).toEqual(edited);
+    const classic = overviewLayout(edited);
+    expect(classic.order).not.toContain("free");
+    expect(classic.order).not.toContain("actions");
+    expect(parseLayout(toSetting(classic))).toEqual(classic);
+  });
+
+  it("отличает ручную ширину графика от третьей колонки до и после сохранения", () => {
+    const preset = DEFAULT_LAYOUT;
+    expect(pulseRows(preset, preset.order).fitted("days")).toBe(true);
+    const half = toggleHalf(preset, "days");
+    expect(half.half).toContain("days");
+    expect(pulseRows(half, half.order).trio).toBe(false);
+    const full = parseLayout(toSetting(toggleHalf(half, "days")));
+    expect(full.half).not.toContain("days");
+    const rows = pulseRows(full, full.order);
+    expect(rows.pair).toBe(true);
+    expect(rows.fitted("days")).toBe(false);
+    expect(rows.trio).toBe(false);
+    expect(restorePulseWidth(full, "days")).toEqual(preset);
+  });
+
+  it("поочерёдно возвращает пропорции без потери ширины соседей", () => {
+    const changed = toggleHalf(toggleHalf(DEFAULT_LAYOUT, "free"), "recent");
+    const first = restorePulseWidth(changed, "free");
+    expect(pulseRows(first, first.order).pair).toBe(true);
+    expect(pulseRows(first, first.order).trio).toBe(false);
+    expect(first.manualWidths).toEqual(["recent"]);
+    expect(restorePulseWidth(first, "recent")).toEqual(DEFAULT_LAYOUT);
+    expect(resetLayout(changed)).toEqual(DEFAULT_LAYOUT);
   });
 
   it("сравнение v2 не меняет свой вариант, выбранный макет сохраняет прочие карточки", () => {
@@ -199,7 +248,7 @@ describe("совместимость объединённой строки и р
     const active = chosen.order.filter((b) => b !== "invest");
     const cleared = resetLayout(chosen, active);
     expect(cleared.order.indexOf("invest")).toBe(slot);
-    expect(cleared.half).toEqual(["tiles", "accounts", "invest"]);
+    expect(cleared.half).toEqual(["free", "accounts", "invest"]);
     expect(cleared.hidden).not.toContain("invest");
     expect(cleared.order.filter((b) => b !== "invest")).toEqual(DEFAULT_LAYOUT.order.filter((b) => b !== "invest"));
     expect(cleared.groupedMain).toBeUndefined();

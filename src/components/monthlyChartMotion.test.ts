@@ -3,6 +3,7 @@ import { animateMonthlySeries, type ChartHistory } from "./monthlyChartMotion";
 
 function plot() {
   const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("document", { documentElement: { dataset: {} } });
   vi.stubGlobal("matchMedia", () => media);
   vi.stubGlobal("CSS", { supports: () => true });
   let path = "M0 8L2 3";
@@ -44,10 +45,18 @@ it("продолжает быструю смену ряда с видимого 
   stop?.();
   expect(animation.cancel).toHaveBeenCalledOnce();
   change("M0 4L2 1");
-  expect(shape.animate).toHaveBeenLastCalledWith([{ d: mid }, { d: 'path("M0 4L2 1")' }], expect.objectContaining({ duration: 200 }));
+  expect(shape.animate).toHaveBeenLastCalledWith([{ d: mid }, { d: 'path("M0 4L2 1")' }], expect.objectContaining({ duration: 410 }));
   media.matches = true;
   media.dispatchEvent(new Event("change"));
   expect(animation.cancel).toHaveBeenCalledTimes(2);
   change("M0 6L2 1");
   expect(shape.animate).toHaveBeenCalledTimes(2);
+});
+
+it("не анимирует смену периода при уменьшении движения в Kazna", () => {
+  const { change, shape } = plot();
+  document.documentElement.dataset.motion = "reduce";
+  change("M0 9L2 7");
+  change("M0 8L2 3");
+  expect(shape.animate).not.toHaveBeenCalled();
 });

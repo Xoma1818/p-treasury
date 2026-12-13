@@ -1,17 +1,23 @@
-name: Сквозные тесты на Windows
+name: Сквозные тесты на Windows 11 x64
 
-# Те же e2e/*.test.mjs, что и в e2e.yml, но в настоящем окне Windows (WebView2 + msedgedriver).
-# Дорого (30–40 Windows-минут), поэтому только по кнопке и перед выпуском (решение OTTO 31.10).
 on:
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+      ref:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       suite:
-        description: Набор проверок (volume — только скорость)
+        description: Набор проверок (pr — интерфейс, full — ещё и большая база, volume — только скорость)
         type: choice
-        options: [full, volume]
+        options: [pr, full, volume]
         default: full
       ref:
-        description: Ветка, тег или коммит для проверки (по умолчанию — выбранная ветка)
+        description: Ветка, тег или коммит для проверки (по умолчанию выбранная ветка)
         required: false
 
 permissions:
@@ -22,64 +28,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Не оставляем ручной запуск в очереди без подключённой машины.
+  unavailable:
+    if: vars.KAZNA_WIN11_X64 != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "::error::Отдельная Windows 11 x64 не подключена. Запустите npm run check:e2e по docs/testing/windows-ui.md."
+          exit 1
+
   e2e:
-    name: Сквозные тесты в окне Windows
-    runs-on: windows-latest
+    name: Интерфейс и анимации · Windows 11 x64
+    if: vars.KAZNA_WIN11_X64 == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Windows, X64, kazna-win11-x64]
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - name: Проверка системы и коммита
+        run: |
+          ./scripts/check-windows-ui.ps1 -CheckPlatform
+          git log -1 --format='%H %s'
       - uses: actions/checkout@v5
-        if: ${{ inputs.suite != 'volume' }}
+        if: inputs.suite != 'volume'
         with:
-          # v0.16.0, schema 9. Immutable baseline for upgrade acceptance.
+          # v0.16.0, схема 9.
           ref: 98ddf2d4fb81e045a149af10d8dace195b2e81aa
           path: old
-      - name: Проверяемый коммит
-        shell: bash
-        run: git log -1 --format='%H %s'
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-e2e
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
-      - name: tauri-driver
-        run: cargo install tauri-driver --locked
-      - name: msedgedriver под версию WebView2
-        shell: pwsh
-        run: |
-          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          $ver = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
-          if (-not $ver) { $ver = (Get-Item "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe").VersionInfo.ProductVersion }
-          Write-Host "WebView2 $ver"
-          $dir = "$env:RUNNER_TEMP\msedgedriver"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $ok = $false
-          foreach ($h in 'https://msedgedriver.microsoft.com', 'https://msedgedriver.azureedge.net') {
-            try { Invoke-WebRequest "$h/$ver/edgedriver_win64.zip" -OutFile "$dir\d.zip"; $ok = $true; break } catch { Write-Host "нет на $h" }
-          }
-          if (-not $ok) { throw "не скачался msedgedriver $ver" }
-          Expand-Archive "$dir\d.zip" -DestinationPath $dir -Force
-          & "$dir\msedgedriver.exe" --version
-          Add-Content $env:GITHUB_PATH $dir
       - run: npm ci
-      - name: Интерфейс
-        run: npm run build
+      - run: npm run build
       - name: Приложение со встроенным интерфейсом
-        if: ${{ inputs.suite != 'volume' }}
+        if: inputs.suite != 'volume'
         run: cargo build -p budget-app --features custom-protocol --locked --quiet
       - name: Замена хранилища и история отмены
-        if: ${{ inputs.suite != 'volume' }}
+        if: inputs.suite != 'volume'
         run: cargo test -p budget-app --lib replacement_tests --features custom-protocol --locked
       - name: Адаптер WebDriver старой версии (только создание окна)
-        if: ${{ inputs.suite != 'volume' }}
+        if: inputs.suite != 'volume'
         run: node scripts/prepare-old-windows-e2e.mjs old
       - name: Старая версия 0.16.0
-        if: ${{ inputs.suite != 'volume' }}
+        if: inputs.suite != 'volume'
         working-directory: old
         shell: bash
         run: |
@@ -87,29 +86,18 @@ jobs:
           npx vite build --logLevel warn
           cargo build -p budget-app --features custom-protocol --locked --quiet
       - name: Выпускная сборка для проверки скорости
+        if: inputs.suite != 'pr'
         run: cargo build --release -p budget-app --features custom-protocol --locked --quiet
       - name: Большая база и тест производительности ядра
-        shell: bash
+        if: inputs.suite != 'pr'
         env:
           PTREASURY_VOLUME_DIR: ${{ runner.temp }}\kazna-volume
         run: cargo test --release -p budget-core --test volume --locked -- --ignored --nocapture
       - name: Повторный запуск и возврат Kazna из трея
-        if: ${{ inputs.suite != 'volume' && hashFiles('scripts/windows-single-instance.ps1') != '' }}
-        shell: pwsh
+        if: inputs.suite != 'volume'
         run: ./scripts/windows-single-instance.ps1 -AppPath ./target/debug/budget-app.exe
-      - name: Сквозные тесты
-        shell: bash
+      - name: Проверка WebView2 в одном окне
         env:
-          PTREASURY_OLD_BIN: ${{ github.workspace }}\old\target\debug\budget-app.exe
-          PTREASURY_REQUIRE_OLD: ${{ inputs.suite == 'volume' && '0' || '1' }}
           PTREASURY_VOLUME_DIR: ${{ runner.temp }}\kazna-volume
-          PTREASURY_REQUIRE_VOLUME: "1"
-          PTREASURY_VOLUME_BIN: ${{ github.workspace }}\target\release\budget-app.exe
-          PTREASURY_BIN: ${{ github.workspace }}\target\debug\budget-app.exe
           TEST_SUITE: ${{ inputs.suite }}
-        run: |
-          if [[ "$TEST_SUITE" == "volume" ]]; then
-            node --test e2e/volume.test.mjs
-          else
-            node --test --test-concurrency=1 e2e/*.test.mjs
-          fi
+        run: ./scripts/check-windows-ui.ps1 -Suite $env:TEST_SUITE

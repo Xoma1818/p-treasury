@@ -1979,7 +1979,7 @@ export interface TxnExtra {
 
 /** Итог выделенных или найденных операций в основной валюте (Г1). */
 export interface Sums {
-  daily?: Record<string, { total: number; missingRate: boolean }>;
+  daily?: Record<string, { total: number; expense: number; missingRate: boolean }>;
   baseCurrency: string;
   count: number;
   expense: number;

@@ -46,18 +46,26 @@ async function winCleanup() {
 }
 /** Windows: запускается ли программа сама по себе (без WebDriver). Проверяется один раз;
  *  если она сразу закрывается, сессия всё равно не создастся — тесты падают сразу, а не по таймауту. */
-let winProbe;
+const winProbes = new Map();
 function winProbeApp(bin, env) {
-  if (winProbe !== undefined) return winProbe;
+  const key = resolve(bin).toLowerCase();
+  if (winProbes.has(key)) return winProbes.get(key);
+  // node --test запускает каждый файл в своём процессе. В рамках одного
+  // последовательного прогона достаточно одного пробного запуска каждого EXE.
+  const marker = env.KAZNA_E2E_PROBE_DIR &&
+    join(env.KAZNA_E2E_PROBE_DIR, createHash("sha256").update(key).digest("hex") + ".ok");
+  if (marker && existsSync(marker)) return null;
   const dir = mkdtempSync(join(tmpdir(), "p-treasury-probe-"));
   const r = spawnSync(bin, [`--data-dir=${dir}`], { encoding: "utf8", timeout: 15000, env });
+  let winProbe = null;
   if (r.error?.code === "ETIMEDOUT") {
     console.error("# проверка запуска: программа работает 15 с — запускается нормально");
-    winProbe = null;
+    if (marker) writeFileSync(marker, "", { flag: "wx" });
   } else {
     winProbe = `программа закрылась сама: код ${r.status}, сигнал ${r.signal}, ошибка ${r.error?.message ?? "нет"}; stdout: ${(r.stdout || "").slice(-2000)}; stderr: ${(r.stderr || "").slice(-4000)}`;
     console.error(`# проверка запуска: ${winProbe}`);
   }
+  winProbes.set(key, winProbe);
   return winProbe;
 }
 
@@ -277,7 +285,31 @@ export function closeLikeUser(browser) {
   if (r.status !== 0) throw new Error(`не удалось закрыть окно: ${r.stderr}`);
 }
 
-/** Нажать пункт бокового меню по названию. */
+/** WebView2 может показать popover до события toggle и размещения меню под кнопкой. */
+export async function clickMoreChoice(browser, item) {
+  const trigger = await browser.$('[data-testid="nav-more"]');
+  if (!(await item.isDisplayed())) await trigger.click();
+  await browser.waitUntil(() => browser.execute((button, target) => {
+    const menu = target.closest('[role="menu"]');
+    return button.getAttribute("aria-expanded") === "true" && menu?.matches(":popover-open")
+      && !!menu.style.top && !!menu.style.left;
+  }, trigger, item), { timeout: 5000, interval: 50, timeoutMsg: "Меню «Ещё» не открылось под кнопкой" });
+  await item.scrollIntoView({ block: "nearest", inline: "nearest" });
+  await item.waitForStable({ timeout: 5000, interval: 50 });
+  await item.waitForClickable({ timeout: 5000 });
+  await item.click();
+  await browser.waitUntil(async () => (await trigger.getAttribute("aria-expanded")) === "false",
+    { timeout: 5000, interval: 50, timeoutMsg: "После выбора пункта меню «Ещё» осталось открытым" });
+}
+
+/** Старые версии показывали все разделы на панели. В новых часть находится в «Ещё». */
+export async function clickSection(browser, title) {
+  const item = await browser.$(`//nav//button[@aria-label="${title}" or normalize-space()="${title}"]`);
+  if ((await item.getAttribute("role")) === "menuitem") return clickMoreChoice(browser, item);
+  await item.click();
+}
+
+/** Нажать пункт меню по названию и дождаться раздела. */
 export async function openSection(browser, title) {
   // Если предыдущий тест упал с открытым диалогом, закрываем его, чтобы не ронять следующие.
   if (await browser.$('[role="dialog"]').isExisting()) {
@@ -286,13 +318,11 @@ export async function openSection(browser, title) {
     const ask = await browser.$('//*[@data-testid="unsaved-ask"]//button[normalize-space()="Закрыть"]');
     if (await ask.isExisting()) await ask.click();
   }
-  // Старые версии для проверки обновления содержат текст, а новые — доступное имя значка.
-  const item = await browser.$(`//nav//button[@aria-label="${title}" or normalize-space()="${title}"]`);
-  await item.click();
+  await clickSection(browser, title);
   await browser.$(`//main//h1[normalize-space()="${title}"]`).waitForDisplayed({ timeout: 5000 });
 }
 
-/** Выбрать оформление в меню панели; прежние версии показывали три отдельных кнопки. */
+/** Триггер нужен лишь в версиях с раскрывающимся меню темы. */
 export async function selectTheme(browser, mode) {
   const trigger = await browser.$('button[data-testid="theme-switch"]');
   if (await trigger.isExisting() && (await trigger.getAttribute("aria-expanded")) !== "true") {
@@ -305,6 +335,17 @@ export async function selectTheme(browser, mode) {
 
 /** Открыть пользовательский вид по его имени в списке панели. */
 export async function openSavedView(browser, name) {
+  // После обновления страницы сначала ждём навигацию. До монтирования React
+  // отсутствие «Ещё» нельзя считать признаком прежней версии.
+  await browser.$('[data-testid="nav-more"], [data-testid="nav-views"]').waitForExist({ timeout: 10000 });
+  const more = await browser.$('[data-testid="nav-more"]');
+  if (await more.isExisting()) {
+    await clickMoreChoice(browser, await browser.$('[data-testid="open-nav-views"]'));
+    const dialog = await browser.$('[role="dialog"] [data-testid="nav-views"]');
+    await dialog.waitForDisplayed();
+    await dialog.$(`button=${name}`).click();
+    return;
+  }
   const views = await browser.$('[data-testid="nav-views"]');
   const trigger = await views.$('button[aria-haspopup="menu"]');
   await trigger.waitForDisplayed();
@@ -320,7 +361,7 @@ export async function openSettings(browser, topic) {
   await openSection(browser, "Настройки");
   const tab = await browser.$(`[data-testid="settings-tab-${topic}"]`);
   await tab.waitForDisplayed({ timeout: 5000 });
-  await tab.click();
+  await clickControl(browser, tab, "Настройки · " + topic);
   await browser.waitUntil(async () => (await tab.getAttribute("aria-selected")) === "true");
 }
 
@@ -367,6 +408,16 @@ export async function choose(browser, name, visibleText) {
   const el = await field(browser, name);
   await el.waitForDisplayed({ timeout: 5000 });
   await el.selectByVisibleText(visibleText);
+}
+
+/** После закрытия окна настроек поле может попасть под закреплённое меню. */
+export async function selectValue(browser, el, value) {
+  await el.waitForExist({ timeout: 5000 });
+  await browser.execute(b => b.scrollIntoView({ block: "center", behavior: "instant" }), el);
+  await el.waitForClickable({ timeout: 5000 }).catch(async e => {
+    throw new Error(`Выбор недоступен: ${e.message}; ${await why(browser, el)}`);
+  });
+  await el.selectByAttribute("value", value);
 }
 
 /** Почему элемент не виден WebDriver: есть ли он, где он, что сверху, у кого из предков прозрачность. */
@@ -497,6 +548,23 @@ export async function waitText(browser, selector, re, timeout = 5000) {
       throw new Error(`Текст ${selector} не совпал с ${re}: «${last}»; ${info}`);
     });
   return last;
+}
+
+/** У подписей с overflow: hidden WebKit может вернуть пустой getText.
+ * Читаем отрисованный текст после проверки видимости, не меняя фокус строки. */
+export async function waitVisibleLabel(browser, selector, re) {
+  await browser.waitUntil(async () => {
+    const text = await browser.execute(s => {
+      const el = document.querySelector(s);
+      if (!el) return null;
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      const r = el.getBoundingClientRect();
+      const visible = r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight &&
+        r.right > 0 && r.left < innerWidth && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      return visible ? el.innerText : null;
+    }, selector);
+    return text !== null && re.test(text);
+  }, { timeout: 5000, timeoutMsg: `Не видна подпись ${selector} · ${re}` });
 }
 
 /** Как waitText, но по textContent: WebKit не отдаёт через getText текст обрезаемых меток календаря. */

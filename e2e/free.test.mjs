@@ -70,7 +70,8 @@ test("«Свободно до зарплаты» учитывает платеж
   await waitText(browser, '[data-testid="explain-row"][data-kind="payment"]', /Аренда/);
   await waitText(browser, '[data-testid="explain-row"][data-kind="reserve"]', /Резерв «Отпуск»/);
   await waitText(browser, '[data-testid="explain-total"]', money("30 000 ₽"));
-  await waitText(browser, '[data-testid="explain"] tfoot tr:last-child', /В среднем на день за период \(10 дн\.\)[\s\S]*3[\s\u00A0]000[\s\u00A0]₽/);
+  await waitText(browser, '[data-testid="explain-period"]', /10 дн\./);
+  await waitText(browser, '[data-testid="explain-per-day"]', money("3 000 ₽"));
   await browser.keys(["Control", "h"]);
   await waitText(browser, '[data-testid="explain-total"]', /•••/);
   assert.doesNotMatch(await browser.$('[data-testid="explain"]').getText(), /₽/);
@@ -181,7 +182,7 @@ test("случайный доход не меняет дату зарплаты 
   const planned = await waitText(browser, '[data-testid="home-free"]', money("29 310 ₽"));
   assert.ok(planned.includes(`до зарплаты ${day(10).split("-").reverse().join(".")}`));
   await browser.$('[data-testid="home-free"]').click();
-  await waitText(browser, '[data-kind="inflow"]', /Подарок/);
+  await waitText(browser, '[data-testid="explain-row"][data-kind="inflow"]', /Подарок/);
   await browser.keys("Escape");
   await invoke("delete_reminder", { id: salary });
   await invoke("set_setting", { key: "month_start_day", value: "15" });

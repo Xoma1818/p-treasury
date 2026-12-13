@@ -2,7 +2,7 @@
 // и итог недели, своя Главная, перетаскивание. Сценарии из docs/product/mvp-features.md («Версия 0.10»).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, fill, choose, chooseLike, click, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor } from "./app.mjs";
+import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, selectValue, fill, choose, chooseLike, click, clickControl, clickMoreChoice, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor, showAllHomeCards } from "./app.mjs";
 import { pointerDrag } from "./pointer-drag.mjs";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -147,7 +147,7 @@ test("Главная: «+ Расход ▾» и операция панелью 
   await openSection(browser, "Главная");
   // Доход и перевод — в меню у «+ Расход».
   assert.equal(await browser.$('//main//button[normalize-space()="+ Доход"]').isExisting(), false, "доход спрятан в меню");
-  await tap('[data-testid="add-menu-toggle"]');
+  await clickControl(browser, await browser.$('[data-testid="add-menu-toggle"]'), "Другие операции");
   await tap('//*[@role="menu"]//button[normalize-space()="+ Доход"]');
   await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
   await browser.keys("Escape");
@@ -264,11 +264,13 @@ test("Ctrl+K находит настройку и действие, правая
   await browser.$('[role="dialog"]').waitForExist({ reverse: true, timeout: 5000 });
   // «Возможности»: выключенные «Заметки» пропадают из меню и возвращаются.
   await openSettings(browser, "controls");
-  await tap('[name="module-notes"]');
-  await browser.$('//nav//button[normalize-space()="Заметки"]').waitForExist({ reverse: true, timeout: 5000 });
+  const notesToggle = await browser.$('[name="module-notes"]');
+  await clickControl(browser, notesToggle, "Выключить заметки");
+  await browser.waitUntil(async () => !(await notesToggle.isSelected()));
+  await browser.$('nav button[data-section="notes"]').waitForExist({ reverse: true, timeout: 5000 });
   await click(browser, "Включить всё", '//*[@data-testid="modules-card"]');
   assert.ok(await browser.$('[name="module-notes"]').isFocused(), "фокус у включённого модуля");
-  await browser.$('//nav//button[normalize-space()="Заметки"]').waitForExist({ timeout: 5000 });
+  await browser.$('nav button[data-section="notes"]').waitForExist({ timeout: 5000 });
 });
 
 test("своё меню и главная кнопка «+»: скрыть, переставить, вернуть как было (0.31)", async () => {
@@ -278,21 +280,16 @@ test("своё меню и главная кнопка «+»: скрыть, пе
     // Скрыть «Календарь»: пропадает из меню.
     await tap('[name="nav-calendar"]');
     await browser.$('//nav//button[normalize-space()="Календарь"]').waitForExist({ reverse: true, timeout: 5000 });
-    // «Счета» выше «Бюджета»: порядок меню меняется.
+    // После скрытия календаря и подъёма на строку «Счета» получат Ctrl+5.
     await tap('[data-testid="nav-order-accounts"] button[aria-label="Счета: выше"]');
-    await browser.waitUntil(
-      async () =>
-        browser.execute(() => {
-          const t = [...document.querySelectorAll('[data-testid="nav-list"] .nav-item')].map((b) => b.textContent.trim());
-          return t.indexOf("Счета") >= 0 && t.indexOf("Счета") < t.indexOf("Взгляд вперёд");
-        }),
-      { timeout: 5000, timeoutMsg: "Счета не поднялись в меню" },
-    );
+    await browser.keys(["Control", "5"]);
+    await browser.$('main[data-section="accounts"]').waitForDisplayed();
+    await openSettings(browser, "controls");
     // Главная кнопка — перевод; расход уходит в меню ▾.
     await choose(browser, "addMain", "Перевод");
     await openSection(browser, "Главная");
     await waitContent(browser, '[data-testid="add-main"]', /Перевод/);
-    await tap('[data-testid="add-menu-toggle"]');
+    await clickControl(browser, await browser.$('[data-testid="add-menu-toggle"]'), "Другие операции");
     await waitContent(browser, '[data-testid="add-menu"] [role="menu"]', /Расход[\s\S]*Доход/);
     await browser.keys("Escape");
   } finally {
@@ -308,6 +305,48 @@ test("своё меню и главная кнопка «+»: скрыть, пе
   await openSection(browser, "Настройки");
 });
 
+test("смена вкладок через «Ещё» не переназначает сочетания клавиш", async () => {
+  const tabs = () => browser.execute(() =>
+    [...document.querySelectorAll(".pulse-tab[data-section]")].map(b => b.dataset.section));
+  const edit = async () => {
+    await clickMoreChoice(browser, await browser.$('[data-testid="customize-tabs"]'));
+    await browser.$('[name="nav-tab-1"]').waitForDisplayed();
+  };
+  const before = await tabs();
+  try {
+    // Временный «Бюджет» на месте «Календаря» не должен закрепиться при замене другой вкладки.
+    await openSettings(browser, "controls");
+    await tap('[name="nav-calendar"]');
+    assert.equal((await tabs())[2], "budget");
+    await edit();
+    await choose(browser, "nav-tab-5", "Заметки");
+    await tap('[data-testid="save-tabs"]');
+    await tap('[name="nav-calendar"]');
+    assert.deepEqual(await tabs(), [...before.slice(0, 4), "notes"]);
+    await tap('[data-testid="nav-reset"]');
+    assert.deepEqual(await tabs(), before);
+    await edit();
+    await choose(browser, "nav-tab-1", "Бюджет");
+    await browser.keys("Escape");
+    await browser.$('[name="nav-tab-1"]').waitForExist({ reverse: true });
+    assert.deepEqual(await tabs(), before);
+    await edit();
+    await choose(browser, "nav-tab-1", "Бюджет");
+    await tap('[data-testid="save-tabs"]');
+    assert.deepEqual(await tabs(), ["budget", ...before.slice(1)]);
+    await openSection(browser, "Бюджет");
+    await browser.keys(["Control", "1"]);
+    await browser.$('main[data-section="home"]').waitForDisplayed();
+    await openSection(browser, "Бюджет");
+    await openSection(browser, "Главная");
+  } finally {
+    await openSettings(browser, "controls");
+    const reset = await browser.$('[data-testid="nav-reset"]');
+    if (await reset.isExisting()) await tap('[data-testid="nav-reset"]');
+    assert.deepEqual(await tabs(), before);
+  }
+});
+
 test("форма операции: комментарий без «Ещё», свой счёт по умолчанию (0.31)", async () => {
   await openSettings(browser, "controls");
   await browser.$('[data-testid="txn-form-card"]').waitForExist({ timeout: 5000 });
@@ -320,7 +359,7 @@ test("форма операции: комментарий без «Ещё», с�
       return opt.value;
     });
     const sel = await browser.$('[name="formAccount"]');
-    await sel.selectByAttribute("value", want);
+    await selectValue(browser, sel, want);
     await openSection(browser, "Главная");
     await click(browser, "+ Расход");
     await browser.$('[role="dialog"] [name="note"]').waitForDisplayed({ timeout: 5000 });
@@ -340,7 +379,7 @@ test("своя шапка «Операций»: выписку в «⋯», ша�
   await openSection(browser, "Операции");
   await browser.$('[data-testid="txn-import"]').waitForExist({ timeout: 5000 });
   try {
-    await tap('[data-testid="head-more"]');
+    await clickControl(browser, await browser.$('[data-testid="head-more"]'), "Ещё действия");
     await tap('[data-head="import"]');
     await browser.$('[data-testid="txn-import"]').waitForExist({ reverse: true, timeout: 5000 });
     // Скрытая кнопка не пропала: она в «⋯» и открывает то же окно.
@@ -349,7 +388,7 @@ test("своя шапка «Операций»: выписку в «⋯», ша�
     await browser.keys("Escape");
     await browser.$('[role="dialog"]').waitForExist({ reverse: true, timeout: 5000 });
     // Шаблон из примера — кнопкой в шапке.
-    await tap('[data-testid="head-more"]');
+    await clickControl(browser, await browser.$('[data-testid="head-more"]'), "Ещё действия");
     const tpl = await browser.$('[data-testid="head-menu"] [data-head^="tpl:"]');
     if (await tpl.isExisting()) {
       await tpl.click();
@@ -357,7 +396,9 @@ test("своя шапка «Операций»: выписку в «⋯», ша�
     }
   } finally {
     if (await browser.$('[role="dialog"]').isExisting()) await browser.keys("Escape");
-    if (!(await browser.$('[data-testid="head-menu"]').isExisting())) await tap('[data-testid="head-more"]');
+    if (!(await browser.$('[data-testid="head-menu"]').isExisting())) {
+      await clickControl(browser, await browser.$('[data-testid="head-more"]'), "Ещё действия");
+    }
     const reset = await browser.$('[data-testid="head-reset"]');
     if (await reset.isExisting()) await reset.click();
   }
@@ -431,14 +472,13 @@ test("свои клавиши: доход на Ctrl+I, занятое не пр�
 });
 
 test("своя Главная: скрыть карточку, переставить, вернуть как было", async () => {
-  await openSection(browser, "Главная");
+  await showAllHomeCards(browser);
   await browser.$('[data-testid="home-spend"]').waitForDisplayed({ timeout: 5000 });
   await click(browser, "Настроить Главную");
   await browser.$('//*[@data-block="templates"]//button[normalize-space()="Скрыть"]').click();
   await browser.$('[data-block="templates"]').waitForExist({ reverse: true, timeout: 5000 });
   const lower = await browser.$('button[aria-label="Ниже: Быстрый ввод"]');
-  await lower.waitForClickable({ timeout: 5000 });
-  await lower.click();
+  await clickControl(browser, lower, "Опустить быстрый ввод");
   await browser.waitUntil(async () => (await browser.$('[data-testid="home-block"]').getAttribute("data-block")) === "summary", {
     timeout: 5000,
     timeoutMsg: "«Быстрый ввод» не опустился ниже",
@@ -454,11 +494,13 @@ test("своя Главная: скрыть карточку, перестави
   assert.equal(await browser.$("main .home-block").getAttribute("data-block"), "reminders");
   await click(browser, "Настроить Главную");
   await tap('[data-testid="home-cards-default"]');
-  await browser.waitUntil(async () => (await browser.$('[data-testid="home-block"]').getAttribute("data-block")) === "tiles", { timeout: 5000 });
+  await browser.waitUntil(async () => (await browser.$('[data-testid="home-block"]').getAttribute("data-block")) === "free", { timeout: 5000 });
   await saveHomeEditor(browser);
-  await browser.$('.home-grid > [data-block="tiles"].half [data-testid="month-income"]').waitForExist();
-  const firstBlocks = await browser.execute(() => [...document.querySelectorAll('.home-grid > [data-block]')].slice(0, 3).map((el) => el.dataset.block));
-  assert.deepEqual(firstBlocks, ["tiles", "accounts", "recent"]);
+  await browser.$('.home-grid > [data-block="free"].half [data-testid="home-free"]').waitForDisplayed();
+  await browser.$('.home-grid > [data-block="accounts"].half [data-testid="home-account"]').waitForExist();
+  await browser.$('.home-grid > [data-block="tiles"]:not(.half) [data-testid="month-income"]').waitForExist();
+  const firstBlocks = await browser.execute(() => [...document.querySelectorAll('.home-grid > [data-block]')].slice(0, 6).map((el) => el.dataset.block));
+  assert.deepEqual(firstBlocks, ["free", "accounts", "days", "recent", "actions", "tiles"]);
   assert.equal(await browser.$('//main//h2[normalize-space()="Шаблоны"]').isExisting(), false);
   // Настройки открывают тот же редактор и каталог.
   await openSettings(browser, "appearance");
@@ -477,23 +519,57 @@ test("своя Главная: скрыть карточку, перестави
   await browser.$('[data-testid="home-spend"]').waitForDisplayed({ timeout: 5000 });
 });
 
-test("счёт, перетащенный на категорию «Куда тратите», открывает расход с этим счётом", async () => {
-  await browser.$('//*[@data-testid="spend-chip" and @data-category="Такси"]').click();
-  await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
-  const picked = (n) =>
-    browser.execute((name) => {
-      const s = document.querySelector(`[role="dialog"] select[name="${name}"]`);
-      return s.options[s.selectedIndex].text.trim();
-    }, n);
-  assert.equal(await picked("category"), "Такси");
-  await browser.keys("Escape");
-  await browser.$('[role="dialog"]').waitForExist({ timeout: 5000, reverse: true });
-  await pointerDrag(browser, '[data-testid="home-account"]:first-child', '[data-testid="spend-chip"][data-category="Общепит"]');
-  await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
-  assert.equal(await picked("category"), "Общепит");
-  assert.match(await picked("account"), /^Наличные/);
-  await browser.keys("Escape");
-});
+for (const pulse of [false, true]) {
+  test(`счёт, перетащенный на категорию «Куда тратите», открывает расход с этим счётом · ${pulse ? "Пульс 2.0" : "прежняя раскладка"}`, async t => {
+    if (pulse) {
+      // В Xvfb 1280×800 нижний край окна высотой 1000 недоступен указателю.
+      // Весь жест, включая автопрокрутку, должен проходить на видимом экране.
+      await resizeAppWindow(browser, 1200, 720);
+      t.after(() => resizeAppWindow(browser, 1280, 1000));
+    }
+    // У каждого варианта собственная подготовка, даже если проверка сброса остановилась в редакторе.
+    await showAllHomeCards(browser);
+    await browser.$('.home-account-list [data-testid="home-account"]').waitForDisplayed();
+    if (pulse) {
+      await click(browser, "Настроить Главную");
+      await tap('[data-testid="home-preview-open"]');
+      await tap('[data-testid="home-preview-pulse"]');
+      await saveHomeEditor(browser);
+      await browser.$('.pulse-account-rows [data-drag-source="spend-account"]').waitForDisplayed();
+    }
+
+    const source = '[data-testid="home-account"]:first-child';
+    const target = '[data-testid="spend-chip"][data-category="Общепит"]';
+    const cancel = async () => {
+      await browser.keys("Escape");
+      await browser.$('[role="dialog"]').waitForExist({ timeout: 5000, reverse: true });
+    };
+    const picked = async (name) => {
+      const field = await browser.$(`[role="dialog"] select[name="${name}"]`);
+      await field.waitForExist({ timeout: 5000 });
+      return browser.execute((el) => el.selectedOptions[0]?.text.trim(), field);
+    };
+    await clickControl(browser, await browser.$('[data-testid="spend-chip"][data-category="Такси"]'), "Такси");
+    assert.equal(await picked("category"), "Такси");
+    await cancel();
+    const handle = pulse ? source + ' button[data-drag-source="spend-account"]' : source;
+    await pointerDrag(browser, handle, target, { checkPageScroll: pulse });
+    assert.equal(await picked("category"), "Общепит");
+    assert.match(await picked("account"), /^Наличные/);
+    await cancel();
+
+    // После жеста новый клик или Enter по счёту по-прежнему открывает его журнал.
+    await clickControl(browser, await browser.$(source), "Наличные");
+    await waitText(browser, '[data-testid="chip-account"]', /Наличные/);
+    await openSection(browser, "Главная");
+    const button = await browser.$(source + " button");
+    await button.waitForExist({ timeout: 5000 });
+    await browser.execute(el => el.focus(), button);
+    await browser.keys("Enter");
+    await waitText(browser, '[data-testid="chip-account"]', /Наличные/);
+    await openSection(browser, "Главная");
+  });
+}
 
 test("таблица операций: столбец «Получатель», порядок по сумме, группы по категориям, как было (0.32)", async () => {
   await openSection(browser, "Операции");
@@ -590,7 +666,7 @@ test("готовые фильтры, «Найти похожие», слои д�
   const total = async () => Number(((await (await browser.$('[data-testid="txn-count"]')).getText()).match(/из\s+([\d\s ]+)/)?.[1] ?? "0").replace(/\D/g, ""));
   await openSection(browser, "Операции");
   await browser.$('[data-testid="txn-row"]').waitForExist({ timeout: 5000 });
-  await tap('//div[@data-testid="period"]//button[normalize-space()="Всё время"]');
+  await clickControl(browser, await browser.$('//div[@data-testid="period"]//button[normalize-space()="Всё время"]'), "Всё время");
   await waitText(browser, '[data-testid="txn-count"]', /из/);
   const all = await total();
   // Р3: готовые фильтры внутри «Фильтров», плашкой с крестиком.

@@ -1,0 +1,365 @@
+/* Верхние ряды «Пульса 2.0» занимают 2 + 1 и 1 + 1 + 1 колонки.
+   Остальные карточки продолжают использовать полную и половинную ширину. */
+.pulse-home {
+  --pulse-gap: clamp(12px, 1.18vw, 21px);
+  --pulse-pad: clamp(16px, 1.62vw, 28px);
+  container: pulse-home / inline-size;
+}
+.pulse-heading:not(:focus-within) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.pulse-home .home-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--pulse-gap);
+}
+.pulse-home .home-grid > .home-actions {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+.pulse-home .home-grid > .home-block {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  margin: 0;
+}
+.pulse-home .home-block > :is(.card, .tiles, .columns, .pulse-action-stack, .home-block-body) {
+  margin-bottom: 0;
+  flex: 1 1 auto;
+}
+.pulse-home :is(.pulse-accounts, .home-composed-recent, .pulse-shortcuts, .pulse-bills, .pulse-spend) {
+  padding: var(--pulse-pad);
+  min-width: 0;
+  margin-bottom: 0;
+}
+.pulse-home .home-grid > .home-block.half { grid-column: span 3; }
+@container pulse-home (min-width: 930px) {
+  .pulse-home [data-pulse-pair] > [data-block="free"].half { grid-column: span 4; }
+  .pulse-home [data-pulse-pair] > [data-block="accounts"].half { grid-column: span 2; }
+  .pulse-home [data-pulse-trio] > .home-block:is([data-block="days"], [data-block="recent"], [data-block="actions"]) {
+    grid-column: span 2;
+  }
+  .pulse-home [data-pulse-trio] > .home-block[data-block="days"] { grid-column: 1 / span 2; }
+}
+@container pulse-home (min-width: 680px) and (max-width: 929px) {
+  .pulse-home [data-pulse-trio] > .home-block:is([data-block="days"], [data-block="recent"]) { grid-column: span 3; }
+  .pulse-home [data-pulse-trio] > .home-block[data-block="days"] { grid-column: 1 / span 3; }
+  .pulse-home [data-pulse-trio] .pulse-action-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container pulse-home (max-width: 679px) {
+  .pulse-home .home-grid > .home-block.half { grid-column: 1 / -1; }
+}
+
+/* Полная сумма и кнопки доступны уже в первом кадре. */
+.pulse-home .pulse-hero {
+  container: pulse-hero / inline-size;
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-height: clamp(260px, 34vh, 354px);
+  padding: 26px clamp(22px, 3vw, 54px);
+  color: #103336;
+  background-color: #e2fbf2;
+  border-color: #ffffff52;
+}
+:root[data-theme="dark"] .pulse-home .pulse-hero {
+  color: #f3fbff;
+  background-color: #102b40;
+  border-color: #d3ecff30;
+}
+.pulse-free-content { width: 100%; }
+.pulse-home :where(.pulse-free-number, .pulse-total, .pulse-account-rows button, .pulse-bill, .pulse-shortcuts button) {
+  appearance: none;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pulse-home .pulse-free-number {
+  display: grid;
+  justify-items: start;
+  max-width: 75%;
+  font-size: clamp(1.15rem, 3cqi, 1.45rem);
+  font-weight: 560;
+  letter-spacing: -.03em;
+  border-radius: 12px;
+}
+.pulse-home .pulse-free-number .money {
+  font: 585 clamp(2.2rem, 8.15cqi, 5rem) / 1.08 var(--font-display);
+  letter-spacing: -.048em;
+  margin-block: 8px 11px;
+}
+.pulse-home :is(.pulse-free-number, .pulse-free-period, .pulse-total, .pulse-bill, .pulse-account-rows, .pulse-free-note) .money {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pulse-free-period {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  max-width: 72%;
+  font-size: 1rem;
+}
+.pulse-free-period strong { font-size: 1.08rem; font-weight: 600; }
+.pulse-free-period > span::before { content: "·"; margin-right: 14px; }
+.pulse-home .pulse-free-note {
+  display: block;
+  width: fit-content;
+  max-width: 80%;
+  padding: 5px 10px;
+  border-radius: 11px;
+  background: #fff3cc;
+  color: #6a3006;
+  margin: 8px 0 -12px;
+}
+.pulse-free-actions {
+  display: flex;
+  gap: 9px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: clamp(24px, 3.8vh, 42px);
+}
+.pulse-home .pulse-free-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 43px;
+  padding: 9px 18px;
+  border-radius: 36px;
+  font-size: 1rem;
+  font-weight: 570;
+}
+.pulse-home .pulse-free-actions .btn:not(.primary):not(.danger) {
+  border-color: #ffffff99;
+  background-color: #ffffff9e;
+  color: #103336;
+}
+:root[data-theme="dark"] .pulse-home .pulse-free-actions .btn:not(.primary):not(.danger) {
+  border-color: #c1e9ff3a;
+  background-color: #20394cdb;
+  color: #f3fbff;
+}
+.pulse-home .pulse-free-actions .btn:hover { filter: brightness(1.1); }
+@container pulse-hero (max-width: 510px) {
+  .pulse-home .pulse-free-number, .pulse-free-period { max-width: 100%; }
+  .pulse-free-period { flex-direction: column; }
+  .pulse-free-period > span::before { content: none; }
+  .pulse-free-actions { margin-top: 20px; }
+  .pulse-home .pulse-free-actions .btn { font-size: .92rem; padding: 7px 12px; min-height: 38px; }
+}
+
+/* Прогноз по карте учитывает минимальный остаток за срок. */
+.pulse-accounts, .pulse-bills, .pulse-shortcuts { container-type: inline-size; }
+.pulse-caption {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pulse-home .pulse-caption h2,
+.pulse-home .pulse-shortcuts h2,
+.pulse-home .home-composed-recent h2 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+.pulse-home .pulse-open {
+  flex-shrink: 0;
+  width: 31px;
+  height: 31px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--fill);
+}
+.pulse-accounts .tabs.small { border-radius: 24px; flex-wrap: wrap; }
+.pulse-accounts .tabs.small .tab { font-size: .91rem; border-radius: 22px; padding: 5px 11px; }
+.pulse-account-tools { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+.pulse-home .pulse-total {
+  margin: 8px 0;
+  font: 580 clamp(1.7rem, 9.4cqi, 2.6rem) / 1.16 var(--font-display);
+  letter-spacing: -.04em;
+  border-radius: 10px;
+  max-width: 100%;
+}
+.pulse-home .pulse-account-rows {
+  --account-height: 49px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  /* Три обычные строки и две разделительные линии. */
+  max-height: calc(3 * var(--account-height) + 2px);
+  padding-inline-end: 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.pulse-account-rows li + li,
+.pulse-bill + .pulse-bill { border-block-start: 1px solid var(--border); }
+.pulse-home .pulse-account-rows [data-drag-source] { cursor: grab; }
+.pulse-home .pulse-account-rows button,
+.pulse-home .pulse-bill {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) fit-content(56%);
+  padding: 8px 1px;
+  min-height: var(--account-height, 49px);
+  font-weight: 540;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+.pulse-account-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+.pulse-account-name .cat-mark { flex-shrink: 0; border-radius: 11px; }
+.pulse-account-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 33px;
+  height: 33px;
+  border-radius: 11px;
+  color: var(--text);
+  background-color: #71d5ae45;
+}
+.pulse-account-icon[data-type="savings"] { background-color: #bf97fc45; }
+.pulse-account-icon[data-type="cash"] { background-color: #ff9a6845; }
+.pulse-account-icon[data-type="investment"] { background-color: #78b9fa45; }
+.pulse-account-icon[data-type="credit"] { background-color: #feca5a45; }
+.pulse-home :is(.pulse-bill, .pulse-account-rows) .money { text-align: end; font-weight: 600; }
+.pulse-home :is(.pulse-bill, .pulse-account-name) small { font-size: .9rem; display: block; color: var(--muted); font-weight: 450; margin-top: 2px; }
+.pulse-home .pulse-account-rows button:hover, .pulse-home .pulse-bill:hover { background-color: var(--hover); border-radius: 10px; }
+.pulse-projection { margin-top: 8px; }
+.pulse-projection .account-warning { margin: 6px 0 0; font-size: .87rem; }
+
+/* В компактной ленте сохраняем настоящие строки журнала, меню и раскрытие чека. */
+.pulse-home .home-composed-recent { min-width: 0; overflow-wrap: anywhere; }
+.pulse-home .home-composed-recent .txn-table {
+  display: block;
+  padding-inline-end: 6px;
+  max-height: 19.8rem;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.pulse-home .home-composed-recent .txn-table tbody { display: block; }
+.pulse-home .home-composed-recent tr[data-txn-id] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .86fr) fit-content(47%);
+  grid-template-areas: "name name amount" "date account amount";
+  column-gap: 5px;
+  align-items: center;
+  padding-block: 8px;
+  min-height: 56px;
+  border-bottom: 1px solid var(--border);
+}
+.pulse-home .home-composed-recent tr[data-txn-id] td { border: 0; padding: 0; min-width: 0; white-space: normal; }
+.pulse-home .home-composed-recent tr[data-txn-id] td:first-child { grid-area: date; }
+.pulse-home .home-composed-recent tr[data-txn-id] td:nth-child(2) { grid-area: name; }
+.pulse-home .home-composed-recent tr[data-txn-id] td:nth-child(3) { grid-area: account; }
+.pulse-home .home-composed-recent tr[data-txn-id] td.num { grid-area: amount; text-align: end; }
+.pulse-home .home-composed-recent tr[data-txn-id] :is(.date,.sub) {
+  width: auto;
+  font-size: .9rem;
+  line-height: 1.3;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pulse-home .home-composed-recent .main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 1rem; }
+.pulse-home .home-composed-recent .main .cat-mark { border-radius: 7px; flex-shrink: 0; }
+
+/* В новой раскладке это одна перемещаемая карточка. */
+.pulse-action-stack {
+  min-width: 0;
+  display: grid;
+  gap: var(--pulse-gap);
+}
+.pulse-home .pulse-shortcuts {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 18px;
+  padding-block: clamp(19px, 2vw, 30px);
+  color: #f2fffc;
+  background: linear-gradient(135deg, #0d2125, #133b36);
+}
+:root[data-theme="dark"] .pulse-home .pulse-shortcuts {
+  background: linear-gradient(135deg, #132e38, #0d2230);
+}
+.pulse-home .pulse-shortcuts h2 { color: inherit; }
+.pulse-shortcuts > div {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: 6px;
+}
+.pulse-home .pulse-shortcuts button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  font-size: .89rem;
+  font-weight: 510;
+  text-align: center;
+  border-radius: 12px;
+}
+.pulse-shortcuts button span {
+  display: grid;
+  place-items: center;
+  height: 41px;
+  width: 41px;
+  border-radius: 14px;
+  color: #172f30;
+  background: #ff9a68;
+}
+.pulse-shortcuts [data-kind="income"] span { background: #96eac9; }
+.pulse-shortcuts [data-kind="transfer"] span { background: #c9bcff; }
+.pulse-shortcuts [data-kind="payments"] span { background: #ffe198; }
+.pulse-home .pulse-bill { grid-template-columns: auto minmax(0, 1fr) fit-content(46%); }
+.pulse-bill > svg {
+  background-color: var(--accent-soft);
+  color: var(--text);
+  padding: 8px;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+}
+@container (max-width: 270px) {
+  .pulse-shortcuts > div { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 14px; }
+  .pulse-home .pulse-account-rows button,
+  .pulse-home .pulse-bill { display: flex; flex-wrap: wrap; }
+  .pulse-home :is(.pulse-account-rows, .pulse-bill) .money { margin-left: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes pulse-shortcut-in {
+    from { transform: scale(.74); opacity: .4; }
+    70% { transform: scale(1.05); }
+  }
+  :root:not([data-motion="reduce"]) .pulse-shortcuts button span {
+    animation: pulse-shortcut-in 285ms ease-out var(--shortcut-delay, 160ms) backwards;
+  }
+  .pulse-shortcuts [data-kind="income"] { --shortcut-delay: 192ms; }
+  .pulse-shortcuts [data-kind="transfer"] { --shortcut-delay: 224ms; }
+  .pulse-shortcuts [data-kind="payments"] { --shortcut-delay: 256ms; }
+  :root:not([data-motion="reduce"]) :is(.pulse-shortcuts button span, .pulse-home .pulse-open svg) { transition: transform .18s ease-out; }
+  :root:not([data-motion="reduce"]) .pulse-shortcuts button:hover span { transform: translateY(-2px); }
+  :root:not([data-motion="reduce"]) .pulse-shortcuts button:active span { transform: scale(.93); }
+  :root:not([data-motion="reduce"]) .pulse-home .pulse-open:hover svg { transform: translate(1px, -1px); }
+}

@@ -22,7 +22,9 @@ import { api } from "../lib/api";
 import { formatDate, monthTitle, today } from "../lib/dates";
 import { FreeBalance, PurchaseDialog } from "../components/PurchasePreview";
 import { useAccounts, useBudget, useMonthOf, useSettings } from "../lib/queries";
-import { overviewLayout, parseLayout, toSetting, type HomeBlock, type HomeLayout } from "../lib/homeLayout";
+import { overviewLayout, parseLayout, pulseLayout, toSetting, type HomeBlock, type HomeLayout } from "../lib/homeLayout";
+import { PulseAccounts, PulseActions, PulseFree } from "./PulseHomeCards";
+import { PulseSpendChart } from "./PulseSpendChart";
 import { HomeCardGrid, HomeLayoutTools, type HomeVariant } from "../components/HomeCards";
 import { currentBudgetGeneration, withBudgetWrite, watchBudgetGeneration } from "../lib/uiPrefs";
 import { useAction } from "../lib/useAction";
@@ -48,6 +50,7 @@ import "./homeComposition.css";
 type HomeDraft = {
   mine: HomeLayout;
   overview?: HomeLayout;
+  pulse?: HomeLayout;
   variant: HomeVariant;
   preview: boolean;
   baseline: string;
@@ -112,10 +115,10 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     onSuccess: () => client.invalidateQueries({ queryKey: ["settings"], exact: true }),
   });
   const personal = draft?.mine ?? parseLayout(settings?.home_layout);
-  const model = draft?.overview ?? (draft?.preview || draft?.variant === "overview"
-    ? overviewLayout(personal, personal.order.filter(modules.blockOn))
-    : undefined);
-  const layout = draft?.variant === "overview" && model ? model : personal;
+  const editable = personal.order.filter(modules.blockOn);
+  const layout = draft?.variant === "pulse" ? draft.pulse ?? pulseLayout(personal, editable)
+    : draft?.variant === "overview" ? draft.overview ?? overviewLayout(personal, editable)
+    : personal;
   // Р2: плитки доходов и расходов — за месяц, неделю или с зарплаты.
   const homeKind: HomePeriodKind = settings?.home_period === "week" || settings?.home_period === "payday" ? settings.home_period : "month";
   const week = useFine().week;
@@ -159,10 +162,10 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     save.setError(null);
     setAnnouncement(message);
   };
-  const startEditing = () => {
+  const startEditing = (preview = false) => {
     if (!settings || currentBudgetGeneration() !== generation) return;
     const current = parseLayout(settings.home_layout);
-    setDraft({ mine: current, variant: "mine", preview: false, baseline: toSetting(current) });
+    setDraft({ mine: current, variant: preview ? "pulse" : "mine", preview, baseline: toSetting(current) });
     save.setError(null);
     setAnnouncement("");
   };
@@ -173,7 +176,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     }
   }, [homeEditorRequested, settings, editing, clearHomeEditorRequest]);
   useEffect(() => {
-    if (editing) cancelButton.current?.focus({ preventScroll: true });
+    if (editing) cancelButton.current?.focus();
   }, [editing]);
   const edit = editing ? { busy: save.busy, update: updateDraft } : null;
   const monthName = period ? monthTitle(period.month).toLowerCase() : "";
@@ -202,7 +205,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       showTransactions({ dateFrom: tileFrom, dateTo: tileTo, types: [type], counted: true });
     }
   };
-  const visible = (block: HomeBlock) => modules.blockOn(block) && !layout.hidden.includes(block);
+  const visible = (block: HomeBlock) => layout.order.includes(block) && modules.blockOn(block) && !layout.hidden.includes(block);
   const recent = useQuery({
     queryKey: ["transactions", "recent"],
     queryFn: () => api.listTransactions({ limit: 8 }),
@@ -225,7 +228,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const sparks = homeKind === "month";
   const hasBalanceChart = spark.balance.length > 1;
 
-  const overview = layout.composition === "overview";
+  const pulse = layout.composition === "pulse";
+  const overview = pulse || layout.composition === "overview";
   const balanceMain = (
     <div className="home-balance-main">
       <div className="tile-label">
@@ -249,7 +253,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
           view={includeOwnTransfers ? "turnover" : undefined} />)}
     </div>
   );
-  const freeBalance = <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
+  const freeBalance = !visible("free") && <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
   const balanceNotes = (
     <>
       {totals.data && (totals.data.missingRates.length > 0 || cbrUsed) && (
@@ -380,6 +384,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   );
 
   const blocks: Record<HomeBlock, React.ReactNode> = {
+    free: <PulseFree date={date} showForecast={!visible("accounts")} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />,
+    actions: <PulseActions date={date} onPayments={() => setExplain("free")} />,
     quick: (
           <div className="card quick-card">
             <span className="quick-hint">
@@ -391,7 +397,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     summary: period ? <SummaryCard period={period} dailyLimit={limitBlock === "summary" && budgetToday} /> : null,
     figures: <FiguresCard />,
     trend: period ? <TrendCard period={period} /> : null,
-    days: <DaysCard />,
+    days: pulse ? <PulseSpendChart date={date} bankAccount={bankAccount} includeOwnTransfers={includeOwnTransfers} /> : <DaysCard />,
     goals: <GoalsCard />,
     subs: <SubscriptionsCard />,
     tiles: overview ? (
@@ -430,7 +436,11 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     invest: <InvestCard />,
     templates: <TemplatesCard />,
     spend: <SpendCard />,
-    accounts: (
+    accounts: pulse ? (
+      <PulseAccounts date={date} total={totals.data} totalError={totals.error} showForecast={visible("free") || !visible("tiles")}
+        onBalance={() => setExplain("balance")} onFree={() => setExplain("free")}
+        bankMode={bankMode} withoutTransfers={bankWithoutTransfers} editing={editing} />
+    ) : (
             <div className={overview ? "card home-composed-accounts" : "card"}>
               <div className={overview ? "home-composed-heading" : undefined}>
                 <h2>
@@ -473,9 +483,10 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
                   Последние операции
                   <Hint of="home.recent" />
                 </h2>
-                {(overview || includeOwnTransfers || bankMode) && <button type="button" className="btn small primary" data-testid="home-all-transactions"
+                {(overview || includeOwnTransfers || bankMode) && <button type="button" className={pulse ? "icon-btn pulse-open" : "btn small primary"}
+                  title="Все операции" aria-label="Все операции" data-testid="home-all-transactions"
                   onClick={() => showTransactions({ includeOwnTransfers, bankMode: bankMode || undefined, bankWithoutTransfers: bankMode ? bankWithoutTransfers : undefined })}>
-                  Все операции <ArrowUpRight size={15} aria-hidden="true" />
+                  {!pulse && "Все операции "}<ArrowUpRight size={pulse ? 18 : 15} aria-hidden="true" />
                 </button>}
               </div>
               {!visible("tiles") && periodPicker}
@@ -559,32 +570,38 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     ),
   };
 
+  const actions = editing ? (
+    <div className="home-actions">
+      <button type="button" className="btn" ref={cancelButton} disabled={save.busy} data-testid="home-cancel"
+        onClick={() => finishEditing("Изменения отменены.")}>Отмена</button>
+      <button type="button" className="btn primary" ref={saveButton} disabled={save.busy} aria-busy={save.busy} data-testid="home-save"
+        onClick={() => save.run(layout, draft.baseline)}>{save.busy ? "Сохраняем…" : "Сохранить"}</button>
+    </div>
+  ) : (
+    <div className="home-actions">
+      {!pulse && settings && <button type="button" className="link" data-testid="home-try-pulse" onClick={() => startEditing(true)}>
+        Примерить «Пульс 2.0»
+      </button>}
+      <button type="button" className="btn" ref={openButton} disabled={!settings} onClick={() => startEditing()} data-testid="home-customize">
+        Настроить Главную
+      </button>
+      <AddMenu />
+    </div>
+  );
   return (
-    <section className="screen wide home-screen" inert={replacing} aria-busy={replacing || undefined}>
-      <div className="screen-head home-screen-head">
+    <section className={pulse ? "screen wide home-screen pulse-home" : "screen wide home-screen"} inert={replacing} aria-busy={replacing || undefined}>
+      <div className={pulse && !editing ? "pulse-heading" : "screen-head home-screen-head"}>
         <ScreenTitle id="home" />
-        {editing ? (
-          <div className="home-actions">
-            <button type="button" className="btn" ref={cancelButton} disabled={save.busy} data-testid="home-cancel"
-              onClick={() => finishEditing("Изменения отменены.")}>Отмена</button>
-            <button type="button" className="btn primary" ref={saveButton} disabled={save.busy} aria-busy={save.busy} data-testid="home-save"
-              onClick={() => save.run(layout, draft.baseline)}>{save.busy ? "Сохраняем…" : "Сохранить"}</button>
-          </div>
-        ) : (
-          <div className="home-actions">
-            <button type="button" className="btn" ref={openButton} disabled={!settings} onClick={startEditing} data-testid="home-customize">
-              Настроить Главную
-            </button>
-            <AddMenu />
-          </div>
-        )}
+        {(!pulse || editing) && actions}
       </div>
-
       {draft && edit && (
         <HomeLayoutTools layout={layout} edit={edit} saveButton={saveButton}
-          variant={draft.variant} preview={draft.preview} sameLayout={draft.preview && !!model && toSetting(personal) === toSetting(model)}
+          variant={draft.variant} preview={draft.preview} sameLayout={draft.preview && draft.variant !== "mine" && toSetting(personal) === toSetting(layout)}
           onSelect={variant => setDraft(current => current && { ...current, variant })}
-          onPreview={preview => setDraft(current => current && { ...current, preview })} />
+          onPreview={preview => setDraft(current => current && {
+            ...current, preview,
+            variant: preview && current.variant === "mine" && current.mine.composition !== "pulse" ? "pulse" : current.variant,
+          })} />
       )}
       {editing && <ErrorText error={save.error} />}
       <span className="sr-only" role="status" data-testid="move-result" aria-atomic="true">{announcement}</span>
@@ -628,6 +645,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
 
       <HomeCardGrid layout={layout} childrenByBlock={blocks} overspendRef={setOverspendSlot}
+        toolbar={pulse && !editing && actions}
         edit={draft?.preview ? null : edit} preview={draft?.preview ? draft.variant : undefined} />
       {purchase && !replacing && <PurchaseDialog date={date} onClose={() => setPurchase(false)} />}
       {explain && (explain === "free" || explain === "balance" || (tileFrom && tileTo)) && (

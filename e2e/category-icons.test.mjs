@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addHomeCard, click, money, openSection, saveHomeEditor, start, stop, waitText } from "./app.mjs";
+import { addHomeCard, click, clickControl, money, openSection, saveHomeEditor, start, stop, waitText } from "./app.mjs";
 
 const id = name => `[data-testid="${name}"]`;
 
@@ -75,7 +75,7 @@ test("цветные категории на Главной, в журнале �
   const row = id("cat-row") + '[data-category="Аптеки"]';
   await browser.$(row + ' [data-icon="pill"]').waitForExist();
   await waitText(browser, row, money("650 ₽"));
-  await browser.$(row + " .cat-link").click();
+  await clickControl(browser, await browser.$(row + " .cat-link"), "Аптеки");
   await waitText(browser, id("txn-count"), /1 из 1/);
   assert.deepEqual(await ledger(), before);
 });
