@@ -49,7 +49,10 @@ function WalletSummary() {
         {lines.map(line => (
           <section className="card wallet-card" key={line.id}>
             <h3>{line.name}<WalletCards size={21} aria-hidden /></h3>
-            <strong>{amount(line, line.before.start)}</strong>
+            <div className="wallet-start">
+              <span className="muted small">На сегодня, {formatDate(forecast.today)}</span>
+              <strong>{amount(line, line.before.start)}</strong>
+            </div>
             <dl>
               <div><dt>В резерве</dt><dd>{amount(line, line.reserved)}</dd></div>
               <div><dt>В конце срока</dt><dd>{amount(line, line.before.closing)}</dd></div>
@@ -222,6 +225,11 @@ export function Accounts() {
       <div className="card">
         {visible.length === 0 && <p className="muted">Счетов пока нет.</p>}
         <table className="table accounts-table">
+          {visible.length > 0 && (
+            <caption>Остатки по всем записям
+              <span className="muted small">Включая операции с будущей датой. Для инвестиций показана последняя оценка.</span>
+            </caption>
+          )}
           {sections.map(({ group, items }) => (
             <tbody key={group?.id ?? "none"} data-testid="account-section" data-group={group?.name ?? ""}>
               {(group || groups.length > 0) && (

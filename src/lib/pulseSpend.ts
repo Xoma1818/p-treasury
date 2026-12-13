@@ -1,9 +1,21 @@
-import type { CategoryReport, Period, ReportFilter, Sums, TxnFilter } from "./api";
-import { addDays, monthGenitive } from "./dates";
+import type { CalendarDay, CalendarMonth, CategoryReport, Period, ReportFilter, Sums, TxnFilter } from "./api";
+import { addDays, formatDate, monthGenitive } from "./dates";
+import { formatMoney, HIDDEN_AMOUNT } from "./money";
 import type { TxnJump } from "./store";
 
 export type SpendPeriod = "month" | "week";
 export type SpendRange = { from: string; to: string };
+
+/** Нулевая сумма после возврата ещё не означает, что покупок за день не было. */
+export function heatDayLabel(day: Pick<CalendarDay, "date" | "expense" | "noSpend">,
+  calendar: Pick<CalendarMonth, "currencySymbol" | "minorUnits">, today: string, hidden: boolean) {
+  const date = formatDate(day.date);
+  if (day.date > today) return date;
+  const amount = hidden ? HIDDEN_AMOUNT : formatMoney(Math.abs(day.expense), calendar.currencySymbol, calendar.minorUnits);
+  const description = day.expense < 0 ? "возвраты превысили расходы на " + amount
+    : day.noSpend ? "без трат" : "расходы за вычетом возвратов " + amount;
+  return date + " · " + description;
+}
 
 /** Сравниваем равные отрезки. Лишние дни длинного месяца не заимствуем из текущего. */
 export function spendRanges(day: string, period: SpendPeriod, month: Period, previous: Period) {

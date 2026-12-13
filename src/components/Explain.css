@@ -1,0 +1,37 @@
+.explain-free {
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.explain-free p { margin: 0 0 12px; }
+.explain-free-summary {
+  margin: 0 0 12px;
+  background: var(--fill);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.explain-free-summary > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(55%);
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 14px;
+}
+.explain-free-summary > div:first-child { padding-top: 10px; }
+.explain-free-summary > div:last-child { padding-bottom: 10px; }
+.explain-free-summary dd { margin: 0; text-align: end; font-weight: 600; }
+.explain-free-summary .explain-free-total {
+  margin-top: 5px;
+  border-block: 1px solid var(--border);
+  background: var(--accent-soft);
+  font: 600 1.2rem/1.45 var(--font-display);
+}
+.explain-free .explain-table th {
+  padding-top: 10px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+  white-space: normal;
+}
+.explain-free .explain-table .num,
+.explain-free .money { white-space: normal; }

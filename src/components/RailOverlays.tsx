@@ -116,6 +116,17 @@ type MenuChoice = {
   pick: () => void;
 };
 
+/** В меню и в диалоге видов стрелки ходят по кругу. Tab обрабатывает их контейнер. */
+export function moveButtonFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const items = [...event.currentTarget.querySelectorAll("button")];
+  const at = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (at < 0) return;
+  const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length,
+    Home: 0, End: items.length - 1 }[event.key];
+  if (next !== undefined) { event.preventDefault(); items[next].focus(); }
+}
+
 export function RailMenu({ label, className, testId, icon, choices, current }: {
   label: string; className: string; testId: string; icon: ReactNode; choices: MenuChoice[]; current?: string;
 }) {
@@ -150,11 +161,7 @@ export function RailMenu({ label, className, testId, icon, choices, current }: {
       trigger.current?.focus();
       return;
     }
-    const items = [...event.currentTarget.querySelectorAll("button")];
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: (at + 1) % items.length, ArrowUp: (at - 1 + items.length) % items.length,
-      Home: 0, End: items.length - 1 }[event.key];
-    if (next !== undefined) { event.preventDefault(); items[next]?.focus(); }
+    moveButtonFocus(event);
   };
   return <>
     <button ref={trigger} type="button" className={className} aria-label={label} aria-haspopup="menu"

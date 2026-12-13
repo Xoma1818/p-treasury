@@ -188,6 +188,7 @@
 }
 .pulse-accounts .tabs.small { border-radius: 24px; flex-wrap: wrap; }
 .pulse-accounts .tabs.small .tab { font-size: .91rem; border-radius: 22px; padding: 5px 11px; }
+.pulse-account-tools { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
 .pulse-home .pulse-total {
   margin: 8px 0;
   font: 580 clamp(1.7rem, 9.4cqi, 2.6rem) / 1.16 var(--font-display);
@@ -207,6 +208,7 @@
 }
 .pulse-account-rows li + li,
 .pulse-bill + .pulse-bill { border-block-start: 1px solid var(--border); }
+.pulse-home .pulse-account-rows [data-drag-source] { cursor: grab; }
 .pulse-home .pulse-account-rows button,
 .pulse-home .pulse-bill {
   display: grid;

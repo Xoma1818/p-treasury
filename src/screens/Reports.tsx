@@ -139,7 +139,8 @@ export function Reports() {
   });
   const { kind, anchor, custom } = report;
   const modules = useModules();
-  const tab = report.tab === "habits" && !modules.on("habits") ? "structure" : report.tab;
+  const tab = (report.tab === "habits" || report.tab === "subs") && !modules.on(report.tab)
+    ? "structure" : report.tab;
   const sectionRef = useRef<HTMLElement>(null);
   const returnSource = useRef(report.source);
   useEffect(() => {

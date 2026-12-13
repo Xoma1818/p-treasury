@@ -7,6 +7,7 @@ import { useUi } from "../lib/store";
 import { Modal } from "./Modal";
 import { BaseMoney, Money } from "./Money";
 import { addDays, formatDate, today } from "../lib/dates";
+import "./Explain.css";
 
 export type ExplainKind = "balance" | "income" | "expense" | "saldo" | "free";
 
@@ -23,7 +24,7 @@ export function ExplainDialog({ kind, on, from, to, onClose }: { kind: ExplainKi
   return (
     <Modal title={TITLE[kind]} onClose={onClose} wide>
       <div data-testid="explain" data-kind={kind}>
-        {kind === "free" ? <FreeParts /> : kind === "balance" ? <BalanceParts on={on} onClose={onClose} /> : kind === "saldo" ? <Saldo from={from} to={to} onClose={onClose} /> : <PeriodParts kind={kind} from={from} to={to} onClose={onClose} />}
+        {kind === "free" ? <FreeParts on={on} /> : kind === "balance" ? <BalanceParts on={on} onClose={onClose} /> : kind === "saldo" ? <Saldo from={from} to={to} onClose={onClose} /> : <PeriodParts kind={kind} from={from} to={to} onClose={onClose} />}
       </div>
       <div className="actions">
         <span className="spacer" />
@@ -202,34 +203,65 @@ function Saldo({ from, to, onClose }: { from: string; to: string; onClose: () =>
   );
 }
 
-function FreeParts() {
-  const plan = useQuery(freeBalanceQuery(today()));
+function FreeParts({ on }: { on: string }) {
+  const plan = useQuery(freeBalanceQuery(on));
   const data = plan.data?.before;
-  const currency = useCurrencies().data?.find((c) => c.code === data?.baseCurrency);
-  if (plan.isError) return <p className="error" role="alert">{String(plan.error)}</p>;
-  if (!data || !plan.data) return <p className="muted" role="status">Считаем свободный остаток…</p>;
-  if (!currency) return <p className="muted">Загружаем данные валюты…</p>;
+  const currencies = useCurrencies();
+  const currency = currencies.data?.find((c) => c.code === data?.baseCurrency);
+  const error = plan.error ?? currencies.error;
+  if (error) return <p className="error" role="alert">{String(error)}</p>;
+  if (!data || !plan.data || currencies.isPending) return <p className="muted" role="status">Считаем свободный остаток…</p>;
+  if (!currency) return <p className="error" role="alert">Не удалось определить основную валюту.</p>;
   const money = { symbol: currency.symbol, currencyCode: data.baseCurrency, minorUnits: currency.minorUnits };
   const end = addDays(data.until, -1);
+  const { inflows, salaryTitle } = plan.data;
+  const hasDetails = inflows.length + data.payments.length + data.reserves.length > 0;
   return (
-    <>
-      <p className="muted">
-        {plan.data.salaryTitle !== null
-          ? `Зарплата «${plan.data.salaryTitle}» ожидается ${formatDate(data.until)}. В расчёт она не входит.`
-          : "В ближайшие 62 дня зарплата не запланирована. Считаем по последний день бюджетного месяца."}{" "}
-        Зарплату определяем по категории или названию дохода в напоминании или операции с будущей датой.
+    <div className="explain-free">
+      <p data-testid="explain-period">
+        <strong>С {formatDate(data.today)} по {formatDate(end)} · {data.days} дн.</strong>{" "}
+        {salaryTitle !== null
+          ? `Зарплата «${salaryTitle}» ожидается ${formatDate(data.until)}. В расчёт она не входит.`
+          : "В ближайшие 62 дня зарплата не запланирована. Считаем до конца бюджетного месяца."}
       </p>
+      {data.missingRates.length > 0 && <p className="hint warn">Неполный расчёт. Нет курса для {data.missingRates.join(", ")}. Суммы в этих валютах не вошли в итог.</p>}
+      <dl className="explain-free-summary">
+        <div data-testid="explain-group" data-kind="liquid">
+          <dt>Доступно сейчас</dt><dd><Money amount={data.liquid} {...money} /></dd>
+        </div>
+        <div data-testid="explain-group" data-kind="inflow">
+          <dt>Поступления</dt><dd><Money amount={data.inflowTotal} {...money} signed /></dd>
+        </div>
+        <div data-testid="explain-group" data-kind="payments">
+          <dt>Обязательства</dt><dd><Money amount={-data.paymentsTotal} {...money} /></dd>
+        </div>
+        <div data-testid="explain-group" data-kind="reserve">
+          <dt>Резерв к концу срока</dt><dd><Money amount={-data.reservedTotal} {...money} /></dd>
+        </div>
+        <div className="explain-free-total">
+          <dt>Свободно</dt><dd data-testid="explain-total"><Money amount={data.free} {...money} /></dd>
+        </div>
+        <div>
+          <dt>В среднем в день</dt><dd data-testid="explain-per-day"><Money amount={data.perDay} {...money} /></dd>
+        </div>
+      </dl>
       <p className="muted">
-        Берём остатки наличных, дебетовых и накопительных счетов, включённых в прогноз. С {formatDate(data.today)} по {formatDate(end)} прибавляем ожидаемые поступления и вычитаем платежи и резервы. Валютные суммы пересчитываем по курсу на сегодня.
+        К остаткам наличных, дебетовых и накопительных счетов, включённых в прогноз, прибавляем ожидаемые поступления. Вычитаем платежи и резервы. Валютные суммы пересчитываем по курсу на сегодня.
       </p>
-      <table className="table explain-table">
-        <tbody>
-          <tr data-testid="explain-row">
-            <td>Деньги сегодня</td>
-            <td className="num">
-              <Money amount={data.liquid} {...money} />
-            </td>
-          </tr>
+      {hasDetails && <table className="table explain-table" aria-label="Подробности расчёта">
+        {inflows.length > 0 && <tbody>
+          <tr><th colSpan={2} scope="rowgroup">Поступления</th></tr>
+          {inflows.map((p, i) => (
+            <tr key={i} data-testid="explain-row" data-kind="inflow">
+              <td>{p.title} <span className="muted">{formatDate(p.date)}</span></td>
+              <td className="num">
+                <Money amount={p.amount} {...money} signed />
+              </td>
+            </tr>
+          ))}
+        </tbody>}
+        {data.payments.length > 0 && <tbody>
+          <tr><th colSpan={2} scope="rowgroup">Обязательства</th></tr>
           {data.payments.map((p, i) => (
             <tr key={`p${i}`} data-testid="explain-row" data-kind="payment">
               <td>
@@ -240,14 +272,9 @@ function FreeParts() {
               </td>
             </tr>
           ))}
-          {plan.data.inflows.map((p, i) => (
-            <tr key={`i${i}`} data-testid="explain-row" data-kind="inflow">
-              <td>{p.title} <span className="muted">{formatDate(p.date)}</span></td>
-              <td className="num">
-                <Money amount={p.amount} {...money} signed />
-              </td>
-            </tr>
-          ))}
+        </tbody>}
+        {data.reserves.length > 0 && <tbody>
+          <tr><th colSpan={2} scope="rowgroup">Резерв к концу срока</th></tr>
           {data.reserves.map((r) => (
             <tr key={r.goalId} data-testid="explain-row" data-kind="reserve">
               <td>
@@ -258,25 +285,9 @@ function FreeParts() {
               </td>
             </tr>
           ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th>Свободно</th>
-            <th className="num" data-testid="explain-total">
-              <Money amount={data.free} {...money} />
-            </th>
-          </tr>
-          <tr>
-            <td className="muted">
-              В среднем на день за период ({data.days} дн.)
-            </td>
-            <td className="num">
-              <Money amount={data.perDay} {...money} />
-            </td>
-          </tr>
-        </tfoot>
-      </table>
-      {data.missingRates.length > 0 && <p className="hint warn">Расчёт включает только суммы, для которых есть курс. Отсутствует курс для {data.missingRates.join(", ")}.</p>}
-    </>
+        </tbody>}
+      </table>}
+      <p className="hint">Зарплату определяем по категории или названию дохода в напоминании или операции с будущей датой.</p>
+    </div>
   );
 }

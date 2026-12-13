@@ -156,6 +156,40 @@
 .ps-list span { overflow-wrap: anywhere; }
 .ps-list b, .ps-list .money { margin-left: auto; }
 .ps-list button[data-picked] { background: var(--hover); }
+/* До насыщенного акцента цифры остаются в основном цвете текста. */
+:is(.heat, .heat-scale) .heat-cell.l1 { background: color-mix(in srgb, var(--accent) 15%, var(--bg)); }
+:is(.heat, .heat-scale) .heat-cell.l2 { background: color-mix(in srgb, var(--accent) 29%, var(--bg)); }
+:is(.heat, .heat-scale) .heat-cell.l3 { background: color-mix(in srgb, var(--accent) 43%, var(--bg)); color: var(--text); }
+.heat button.heat-cell {
+  appearance: none;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  font-weight: 550;
+  font-size: .88rem;
+  cursor: pointer;
+}
+.heat button.heat-cell.future { border: 1px dashed var(--border-strong); background: transparent; }
+.heat button.heat-cell[aria-current="date"] { box-shadow: inset 0 0 0 1.5px currentColor; }
+.heat button.heat-cell:is(:hover, :focus-visible) { outline: 2px solid var(--text); outline-offset: 1px; }
+.heat-legend .heat-scale { display: inline-flex; gap: 4px; align-items: center; }
+.pulse-spend .heat {
+  flex: 1;
+  grid-template-rows: auto;
+  grid-auto-rows: minmax(26px, 1fr);
+  gap: 5px;
+  margin: 0;
+}
+.pulse-spend .heat-cell { height: auto; }
+.pulse-spend .heat-head, .pulse-spend .heat-legend, .pulse-spend .heat-legend .small { font-size: .86rem; }
+.pulse-spend .heat-legend {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px;
+  margin: 0;
+}
+.pulse-spend .heat-scale .heat-cell { width: .84em; height: .84em; }
 @container (width < 300px) {
   .ps-head { gap: 4px; }
   .pulse-spend .ps-head h2 { font-size: 1.05rem; }
@@ -165,6 +199,7 @@
   .ps-ring { width: 38%; }
   .ps-categories { gap: 2%; }
   .ps-list button { font-size: .85rem; }
+  .pulse-spend .heat-scale { gap: 3px; }
 }
 @container (width < 232px) {
   .ps-categories { flex-direction: column; }
@@ -182,6 +217,7 @@
 @keyframes ps-grow { from { transform: scaleY(0); } }
 @keyframes ps-ring { from { stroke-dasharray: 0 100; } }
 @media (forced-colors: active) {
+  .heat button.heat-cell[aria-current="date"] { border: 2px solid Highlight; }
   .ps-area { fill: none; }
   .ps-stroke, .ps-ring circle { stroke: CanvasText; }
   .ps-chart svg > g:first-of-type .ps-stroke { stroke: Highlight; }

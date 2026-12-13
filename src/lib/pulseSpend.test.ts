@@ -1,11 +1,32 @@
 import { describe, expect, it } from "vitest";
 import type { Sums } from "./api";
 import { journalTransactionFilter } from "./journalFilters";
-import { reportExpenseFilter, reportSpendRanges, sameExpense, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges } from "./pulseSpend";
+import { heatDayLabel, reportExpenseFilter, reportSpendRanges, sameExpense, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges } from "./pulseSpend";
 
 const march = { month: "2026-03", start: "2026-03-01", end: "2026-03-31" };
 const february = { month: "2026-02", start: "2026-02-01", end: "2026-02-28" };
 const mode = { bank: false, bankWithoutTransfers: false, includeOwnTransfers: false };
+
+describe("Пульс · тепловая карта календаря", () => {
+  const cal = { currencySymbol: "€", minorUnits: 2 };
+  const day = { date: "2026-03-08", expense: 0, noSpend: false };
+  it("отличает ноль после возврата от дня без покупок по признаку календаря", () => {
+    expect(heatDayLabel(day, cal, day.date, false)).toContain("расходы за вычетом возвратов 0");
+    expect(heatDayLabel({ ...day, noSpend: true }, cal, day.date, false)).toContain("без трат");
+  });
+  it("показывает превышение возвратов в валюте календаря и скрывает сумму в подсказке", () => {
+    const refund = { ...day, expense: -13764 };
+    const shown = heatDayLabel(refund, cal, day.date, false);
+    expect(shown).toContain("возвраты превысили расходы на 137,64");
+    expect(shown).toContain("€");
+    const hidden = heatDayLabel(refund, cal, day.date, true);
+    expect(hidden).toContain("•••");
+    expect(hidden).not.toMatch(/137|64|€/);
+  });
+  it("не выдаёт предварительные данные будущего дня за фактические расходы", () => {
+    expect(heatDayLabel({ ...day, expense: 850 }, cal, "2026-03-07", false)).toBe("08.03.2026");
+  });
+});
 
 describe("Пульс · периоды графика", () => {
   it("отсчитывает дни с начала бюджетного месяца, даже если изменился год", () => {

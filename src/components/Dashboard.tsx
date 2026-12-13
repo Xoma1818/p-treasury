@@ -1,5 +1,5 @@
 import { AGGREGATE_STALE_MS } from "../lib/queryPolicy";
-import { weekdayIndex } from "../lib/fine";
+import { CalendarHeat } from "./CalendarHeat";
 import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { api, type MonthsReport, type Period } from "../lib/api";
@@ -263,61 +263,12 @@ export function TrendCard({ period }: { period: Period }) {
 
 /** «Траты по дням»: клетки месяца, чем ярче — тем больше потрачено. */
 export function DaysCard() {
-  const month = today().slice(0, 7);
-  const cal = useQuery({ queryKey: ["calendar", month], queryFn: () => api.calendarMonth(month) }).data;
+  const date = today();
   const settings = useSettings().data;
-  const hidden = !settings || settings.hide_amounts === "1";
-  if (!cal) return <div className="card" data-testid="home-days" />;
-  const max = Math.max(...cal.days.map((d) => d.expense), 1);
-  const lead = weekdayIndex(new Date(`${cal.days[0].date}T00:00:00`).getDay());
-  const t = today();
-  const noSpend = cal.days.filter((d) => d.noSpend).length;
-  const level = (v: number) => (v <= 0 ? 0 : Math.min(4, Math.ceil((v / max) * 4)));
   return (
     <div className="card" data-testid="home-days">
-      <div className="notes-head">
-        <h2>
-          Траты по дням, {monthTitle(month).toLowerCase()}
-          <Hint of="home.days" />
-        </h2>
-        <span className="muted small">
-          {noSpend} {plural(noSpend, "день", "дня", "дней")} без трат
-        </span>
-      </div>
-      <div className="heat">
-        {["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((w) => (
-          <span key={w} className="heat-head">
-            {w}
-          </span>
-        ))}
-        {Array.from({ length: lead }, (_, i) => (
-          <span key={`e${i}`} />
-        ))}
-        {cal.days.map((d) => {
-          const future = d.date > t;
-          const amount = hidden ? "•••" : formatShort(Math.abs(d.expense), cal.currencySymbol, cal.minorUnits);
-          const description = d.expense < 0 ? `возвраты превысили расходы на ${amount}`
-            : d.noSpend ? "без трат" : `расходы за вычетом возвратов ${amount}`;
-          return (
-            <span
-              key={d.date}
-              className={future ? "heat-cell future" : `heat-cell l${level(d.expense)}`}
-              title={future ? undefined : `${Number(d.date.slice(8))}: ${description}`}
-              data-testid="heat-cell"
-            >
-              {Number(d.date.slice(8))}
-            </span>
-          );
-        })}
-      </div>
-      <div className="heat-legend muted small">
-        меньше <i className="heat-cell l0" /> <i className="heat-cell l1" /> <i className="heat-cell l2" /> <i className="heat-cell l3" /> <i className="heat-cell l4" /> больше
-      </div>
+      <CalendarHeat date={date} hidden={!settings || settings.hide_amounts === "1"}
+        title={<h2>Траты по дням, {monthTitle(date).toLowerCase()}<Hint of="home.days" /></h2>} />
     </div>
   );
-}
-
-function formatShort(minor: number, symbol: string, minorUnits: number) {
-  const v = Math.round(minor / 10 ** minorUnits);
-  return `${v.toLocaleString("ru-RU")} ${symbol}`;
 }

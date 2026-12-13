@@ -6,6 +6,7 @@ import {
 import { useState } from "react";
 import { AccountForecastControl } from "../components/AccountForecast";
 import { accountLook, LookMark } from "../components/CategoryMark";
+import { Hint } from "../components/Hint";
 import { BaseMoney, Money } from "../components/Money";
 import { ErrorText } from "../components/Modal";
 import { PendingStatus } from "../components/PendingStatus";
@@ -14,6 +15,7 @@ import { firstRisk, incompleteForecast } from "../lib/accountForecast";
 import type { Account, Totals } from "../lib/api";
 import { addDays, formatDate } from "../lib/dates";
 import { spendAccount } from "../lib/directDrag";
+import { useModules } from "../lib/modules";
 import { freeBalanceQuery } from "../lib/purchase";
 import { useAccounts, useSettings } from "../lib/queries";
 import { useUi } from "../lib/store";
@@ -97,8 +99,13 @@ export function PulseAccounts({ date, total, totalError, showForecast, onBalance
               onClick={() => setAvailable(!!index)}>{label}</button>
           ))}
         </div>
-        <button type="button" className="icon-btn pulse-open" data-testid="home-all-accounts"
-          aria-label="Все счета" title="Все счета" onClick={() => go("accounts")}><ArrowUpRight size={18} aria-hidden="true" /></button>
+        <div className="pulse-account-tools">
+          <Hint title="Счета">
+            Нажмите на счёт, чтобы открыть его операции. Чтобы записать расход, перетащите счёт на категорию в карточке «Куда тратите». Её можно добавить в «Настроить Главную».
+          </Hint>
+          <button type="button" className="icon-btn pulse-open" data-testid="home-all-accounts"
+            aria-label="Все счета" title="Все счета" onClick={() => go("accounts")}><ArrowUpRight size={18} aria-hidden="true" /></button>
+        </div>
       </div>
       <button type="button" className="pulse-total" onClick={available ? onFree : onBalance} aria-haspopup="dialog">
         <span className="sr-only">{available ? "Как посчитан свободный остаток" : "Как посчитан общий баланс"}</span>
@@ -113,9 +120,12 @@ export function PulseAccounts({ date, total, totalError, showForecast, onBalance
           const line = projected.get(a.id);
           const amount = available ? (line?.open ? line.before.available : null) : a.value ?? a.balance;
           return (
-            <li key={a.id} data-testid="home-account" {...(!editing ? spendAccount.source(a.id) : {})}>
-              <button type="button" onClick={() => showTransactions({ accountId: a.id, bankMode: bankMode || undefined,
+            <li key={a.id} data-testid="home-account">
+              <button type="button" {...(!editing ? spendAccount.source(a.id) : {})}
+                title="Открыть операции по счёту или перетащить счёт на категорию в «Куда тратите»"
+                onClick={() => showTransactions({ accountId: a.id, bankMode: bankMode || undefined,
                 bankWithoutTransfers: bankMode ? withoutTransfers : undefined })}>
+                <span className="sr-only">Операции по счёту </span>
                 <span className="pulse-account-name">
                   <AccountMark account={a} />
                   <span>{a.name}{!available && !a.includeInTotal && <small>Вне баланса</small>}</span>
@@ -146,7 +156,9 @@ export function PulseActions({ date, onPayments }: { date: string; onPayments: (
   const go = useUi(s => s.go);
   const open = useUi(s => s.openTxnForm);
   const openDay = useUi(s => s.openCalendarDay);
-  const payments = plan?.before.payments;
+  const showDebts = useModules().on("debts");
+  // Скрываем только строки карточки. Обязательства остаются в прогнозе.
+  const payments = plan?.before.payments.filter(payment => showDebts || payment.kind !== "debt");
   return (
     <div className="pulse-action-stack">
       <section className="card pulse-shortcuts">
@@ -169,12 +181,14 @@ export function PulseActions({ date, onPayments }: { date: string; onPayments: (
         </div>
         <ErrorText error={error && String(error)} />
         {!plan && <PendingStatus busy={isFetching}>Загружаем платежи…</PendingStatus>}
-        {plan && !payments?.length && <p className="hint">{plan.salaryTitle ? "До зарплаты" : "До конца месяца"} нет платежей в прогнозе.</p>}
+        {plan && !payments?.length && <p className="hint">{plan.before.payments.length
+          ? "Нет платежей для показа."
+          : (plan.salaryTitle ? "До зарплаты" : "До конца бюджетного месяца") + " нет платежей в прогнозе."}</p>}
         {plan && payments?.slice(0, 2).map((payment, index) => {
           // Запланированное списание без записи в календаре есть только в расшифровке.
           const inCalendar = payment.kind === "debt" || payment.kind === "reminder" || payment.kind === "cleared";
           return (
-            <button type="button" className="pulse-bill" key={index} data-date={payment.date}
+            <button type="button" className="pulse-bill" key={index} data-date={payment.date} data-kind={payment.kind}
               onClick={inCalendar ? () => openDay(payment.date) : onPayments}
               title={inCalendar ? "Открыть день в календаре" : "Показать платежи в расчёте свободного остатка"}
               aria-haspopup={inCalendar ? undefined : "dialog"}>

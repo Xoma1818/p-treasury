@@ -12,7 +12,7 @@ import { Brand } from "./Brand";
 import { HideAmountsSwitch } from "./Convenience";
 import { DecorativeIcon } from "./DecorativeIcon";
 import { Modal } from "./Modal";
-import { RailMenu, RailTooltip } from "./RailOverlays";
+import { moveButtonFocus, RailMenu, RailTooltip } from "./RailOverlays";
 import { SectionIcon } from "./SectionIcon";
 import { TabSettings } from "./TabSettings";
 
@@ -83,7 +83,7 @@ export function Sidebar() {
             <button type="button" className="pulse-home-link" aria-label="На главную" onClick={() => visit("home")}>
               <Brand />
             </button>
-            <button type="button" className="pulse-tool" aria-label="Поиск" data-rail-tip="Поиск"
+            <button type="button" id="nav-search" className="pulse-tool" aria-label="Поиск" data-rail-tip="Поиск"
               onClick={() => setPalette(true)} data-testid="open-palette">
               <DecorativeIcon icon={Search} />
             </button>
@@ -128,9 +128,9 @@ export function Sidebar() {
       }} onClose={() => setDialog(null)} />}
       {dialog === "views" && (
         <Modal title="Мои виды" onClose={() => setDialog(null)}>
-          <div data-testid="nav-views" className="pulse-views">
-            {views.map(view => (
-              <button key={view.id} type="button" className="btn"
+          <div data-testid="nav-views" className="pulse-views" onKeyDown={moveButtonFocus}>
+            {views.map((view, index) => (
+              <button key={view.id} type="button" className="btn" autoFocus={index === 0}
                 onClick={() => { setDialog(null); openView(view); }}>
                 <DecorativeIcon icon={view.kind === "report" ? ChartColumn : ListFilter} />
                 {view.name}

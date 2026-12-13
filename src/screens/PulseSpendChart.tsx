@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChartColumn, ChartPie, ChartSpline, ChevronDown } from "lucide-react";
+import { CalendarDays, ChartColumn, ChartPie, ChartSpline, ChevronDown } from "lucide-react";
 import { useId, useState } from "react";
 import { create } from "zustand";
+import { CalendarHeat } from "../components/CalendarHeat";
 import { useCategoryMap } from "../components/CategoryMark";
 import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
 import { BaseMoney } from "../components/Money";
@@ -9,7 +10,7 @@ import { useFlowSums } from "../components/TransferTotals";
 import { api, type CategoryReport, type Period, type ReportFilter, type Sums } from "../lib/api";
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
 import { shareUnavailable } from "../lib/categoryShares";
-import { addDays, formatDate } from "../lib/dates";
+import { addDays, formatDate, monthTitle } from "../lib/dates";
 import { reportExpenseFilter, sameExpense, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges,
   type SpendMode, type SpendPeriod, type SpendPoint, type SpendRange } from "../lib/pulseSpend";
 import { useMonthOf, useSettings } from "../lib/queries";
@@ -21,6 +22,7 @@ const graphs = [
   ["curve", ChartSpline, "Линии"],
   ["bars", ChartColumn, "Столбцы"],
   ["ring", ChartPie, "Категории"],
+  ["heat", CalendarDays, "Тепловая карта"],
 ] as const;
 type Graph = typeof graphs[number][0];
 // При возврате из журнала сохраняем вид и период, без данных конкретного бюджета.
@@ -56,15 +58,16 @@ function SpendBody({ date, month, prev, mode, hidden }: {
 }) {
   const { period, view } = useGraph();
   const { current, previous } = spendRanges(date, period, month, prev);
-  const now = useFlowSums(spendFilter(current, mode), mode.includeOwnTransfers, mode.bankWithoutTransfers, true);
-  const then = useFlowSums(spendFilter(previous, mode), mode.includeOwnTransfers, mode.bankWithoutTransfers, true);
+  const heat = view === "heat";
+  const ring = view === "ring";
+  // Карта использует календарный месяц и все счета Kazna, независимо от периода
+  // и банковских фильтров графика. В кольце видна только структура Kazna.
+  const compare = !heat && !(ring && (mode.bank || mode.includeOwnTransfers));
+  const now = useFlowSums(spendFilter(current, mode), mode.includeOwnTransfers, mode.bankWithoutTransfers, true, compare);
+  const then = useFlowSums(spendFilter(previous, mode), mode.includeOwnTransfers, mode.bankWithoutTransfers, true, compare);
   const showTransactions = useUi(s => s.showTransactions);
   const before = then.data;
   const sums = now.data;
-  const ring = view === "ring";
-  // В кольце показываем структуру Kazna. Сумму с другим составом операций
-  // (аналитику банка или оборот) рядом с этой разбивкой не выводим.
-  const separateCategories = ring && (mode.bank || mode.includeOwnTransfers);
   const noBankRows = sums && before && "sourceRows" in sums && "sourceRows" in before &&
     !sums.sourceRows && !sums.manualRows && !before.sourceRows && !before.manualRows &&
     !sums.expense && !before.expense && !sums.missingRates.length && !before.missingRates.length;
@@ -72,21 +75,22 @@ function SpendBody({ date, month, prev, mode, hidden }: {
   return <>
     <div className="ps-head">
       <h2>{ring ? "Категории" : "Траты по дням"}</h2>
-      <label className="ps-period">
+      {heat ? <span className="ps-scope">{monthTitle(date)}</span> : <label className="ps-period">
         <span>{spendLabel(current)}</span><ChevronDown size={14} aria-hidden />
         <select value={period} aria-label="Период графика расходов"
           onChange={e => useGraph.setState({ period: e.target.value as SpendPeriod })}>
           <option value="month">С начала бюджетного месяца</option>
           <option value="week">Последние 7 дней</option>
         </select>
-      </label>
+      </label>}
     </div>
-    {!separateCategories && <ChartStatus query={now} loading="Считаем траты…" />}
-    <TrendCaption sums={separateCategories ? undefined : sums} before={separateCategories ? undefined : before}
+    {compare && <ChartStatus query={now} loading="Считаем траты…" />}
+    <TrendCaption sums={compare ? sums : undefined} before={compare ? before : undefined}
       hidden={hidden} current={current} previous={previous}
       mode={mode} view={view} onView={next => useGraph.setState({ view: next })} />
-    {!separateCategories && (!ring || then.isError) && <ChartStatus query={then} loading="Загружаем сравнение…" />}
-    {ring ? <SpendCategories key={key} range={current} accountId={mode.accountId} hidden={hidden} />
+    {compare && (!ring || then.isError) && <ChartStatus query={then} loading="Загружаем сравнение…" />}
+    {heat ? <CalendarHeat date={date} hidden={hidden} />
+      : ring ? <SpendCategories key={key} range={current} accountId={mode.accountId} hidden={hidden} />
       : noBankRows ? <p className="ps-empty">За оба периода нет данных для режима «Как в банке». Загрузите выписку или выключите этот режим.</p>
       : sums && before && <DailyPlot key={key + view} current={spendDates(current, sums)}
         previous={spendDates(previous, before)} currency={sums.baseCurrency} bars={view === "bars"}
@@ -117,7 +121,7 @@ export function ReportDailySpend({ period, ranges, fullMonth, filter, report, vi
     <ChartStatus query={fullMonth && !month.data ? month : then} loading="Загружаем сравнение…" />
     {stale && <p className="ps-empty">График недоступен. Не удалось сверить дневные суммы с итогом по категориям.</p>}
     {ready && <TrendCaption sums={now.data} before={then.data} hidden={hidden} current={current} previous={previous}
-      view={view} onView={next => { if (next !== "ring") setView(next); }} />}
+      view={view} onView={next => { if (next === "curve" || next === "bars") setView(next); }} />}
     {ready && then.data.missingRates.length === 0 && <DailyPlot key={view} reportSource
       current={spendDates(current, now.data)} previous={spendDates(previous, then.data)}
       currency={report.baseCurrency} bars={view === "bars"} open={open} />}
@@ -140,16 +144,17 @@ function TrendCaption({ sums, before, hidden, current, previous, mode, view, onV
         {delta.toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero" })}
       </span>}
     </div>}
-    {!ring && mode && (mode.bank || mode.includeOwnTransfers) && <small className="ps-scope">
+    {!ring && view !== "heat" && mode && (mode.bank || mode.includeOwnTransfers) && <small className="ps-scope">
       {mode.bank ? (mode.bankWithoutTransfers ? "Как в банке · без переводов" : "Как в банке") : "С исходящими переводами"}
     </small>}
     <div className="ps-controls">
-      {ring ? <small>{mode?.bank || mode?.includeOwnTransfers ? "Категории Kazna без своих переводов" : "Расходы по категориям"}</small>
+      {view === "heat" ? <small>Календарь Kazna · все счета без своих переводов</small>
+        : ring ? <small>{mode?.bank || mode?.includeOwnTransfers ? "Категории Kazna без своих переводов" : "Расходы по категориям"}</small>
         : <div className="ps-labels">
           <span>{spendLabel(current)}</span><span>{spendLabel(previous)}</span>
         </div>}
       <div className="ps-views" role="group" aria-label="Вид графика трат">
-        {graphs.map(([type, Icon, label]) => (mode || type !== "ring") && <button key={type} type="button" aria-label={label} title={label}
+        {graphs.map(([type, Icon, label]) => (mode || type === "curve" || type === "bars") && <button key={type} type="button" aria-label={label} title={label}
           aria-pressed={type === view} onClick={() => onView(type)}>
           <Icon size={16} aria-hidden />
         </button>)}

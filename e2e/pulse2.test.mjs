@@ -63,6 +63,35 @@ test("без выписки банк показывает подсказку, к
   await press('[data-testid="home-bank-mode"]');
 });
 
+test("тепловая карта сохраняет период графика и открывает выбранный стрелками день", async () => {
+  await openSection(browser, "Главная");
+  const chart = '[data-testid="home-days"]';
+  const period = chart + ' select[aria-label="Период графика расходов"]';
+  const heat = chart + ' button[aria-label="Тепловая карта"]';
+  await browser.$(period).selectByAttribute("value", "week");
+  await press(heat);
+  const cell = chart + ' [data-testid="heat-cell"]';
+  await field("heat-count").waitForDisplayed();
+  assert.match(await field("heat-count").getText(), /\d+ .+ без трат/);
+  const current = await browser.$(cell + '[aria-current="date"]').getAttribute("data-date");
+  const [year, month] = current.split("-").map(Number);
+  assert.equal((await browser.$$(cell)).length, new Date(year, month, 0).getDate());
+  assert.equal(await browser.$(period).isExisting(), false);
+  await press('[data-testid="hide-amounts"]');
+  await browser.waitUntil(async () => !(await browser.$(cell).getAttribute("title")).includes("₽"));
+  await press('[data-testid="hide-amounts"]');
+  await press(chart + ' button[aria-label="Линии"]');
+  assert.equal(await browser.$(period).getValue(), "week");
+  await press(heat);
+  await browser.$(cell).waitForDisplayed();
+  await browser.execute(s => document.querySelector(s).focus(), cell);
+  await browser.keys("ArrowDown");
+  const eighth = current.slice(0, 8) + "08";
+  assert.ok(await browser.$(cell + '[data-date="' + eighth + '"]').isFocused());
+  await browser.keys("Enter");
+  await browser.$('[data-testid="cal-day"][data-date="' + eighth + '"][aria-pressed="true"]').waitForDisplayed();
+});
+
 test("свободная сумма скрывается, выбор уменьшенного движения переживает перезагрузку", async () => {
   await openSection(browser, "Главная");
   const amount = () => field("home-free").getText();

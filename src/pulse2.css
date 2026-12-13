@@ -40,9 +40,27 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
 .layout .content > .screen.wide, .layout .content > .screen.pulse-home { max-width: 1660px; }
 .screen > .screen-head { gap: 12px; }
 .layout .screen-head { margin-block-end: 18px; }
-.layout .screen-title h1, .settings-heading { font-weight: 610; letter-spacing: -.04em; }
-.screen .screen-hint { line-height: 1.4; }
-.layout .screen h2, .wizard h2, .modal h2 { font-weight: 610; letter-spacing: -.03em; }
+.layout .screen-title h1, .settings-heading {
+  font-size: clamp(2rem, 2.5vw, 2.65rem);
+  font-weight: 610;
+  letter-spacing: -.035em;
+  line-height: 1.16;
+}
+.screen .screen-hint { line-height: 1.45; }
+.layout .screen h2, .wizard h2, .modal h2 { font-weight: 610; letter-spacing: -.02em; line-height: 1.3; }
+.layout .screen :where(.card, .settings-section, .wallet-heading) > h2 {
+  font-size: clamp(1.14rem, 1.2vw, 1.25rem);
+}
+.layout .screen :where(.hint, .sub, .tile-label, .table th, .small.muted) {
+  font-size: .93rem;
+  line-height: 1.4;
+}
+.layout .screen .table th { font-weight: 580; }
+.layout .screen :is(.tile-value, .wallet-start strong) {
+  font-family: var(--font-display);
+  letter-spacing: -.025em;
+  line-height: 1.18;
+}
 .layout :is(.money, .tile-value, .amount, .cal-day) { font-variant-numeric: tabular-nums; }
 .layout .screen .card:not(.modal *, .pulse-hero, .pulse-shortcuts, .home-budget-today, .budget-today) {
   background-color: var(--p-panel);

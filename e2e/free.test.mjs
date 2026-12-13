@@ -70,7 +70,8 @@ test("«Свободно до зарплаты» учитывает платеж
   await waitText(browser, '[data-testid="explain-row"][data-kind="payment"]', /Аренда/);
   await waitText(browser, '[data-testid="explain-row"][data-kind="reserve"]', /Резерв «Отпуск»/);
   await waitText(browser, '[data-testid="explain-total"]', money("30 000 ₽"));
-  await waitText(browser, '[data-testid="explain"] tfoot tr:last-child', /В среднем на день за период \(10 дн\.\)[\s\S]*3[\s\u00A0]000[\s\u00A0]₽/);
+  await waitText(browser, '[data-testid="explain-period"]', /10 дн\./);
+  await waitText(browser, '[data-testid="explain-per-day"]', money("3 000 ₽"));
   await browser.keys(["Control", "h"]);
   await waitText(browser, '[data-testid="explain-total"]', /•••/);
   assert.doesNotMatch(await browser.$('[data-testid="explain"]').getText(), /₽/);

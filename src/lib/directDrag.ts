@@ -47,9 +47,12 @@ function directDrag<T>(kind: string) {
   function start(event: ReactPointerEvent<HTMLElement>, item: T) {
     const source = event.currentTarget;
     const hit = event.target instanceof Element ? event.target : null;
+    // A row can itself be a button. Controls nested in a draggable row
+    // still own their press, e.g. the edit and delete buttons.
+    const control = hit?.closest('button, a, input, select, textarea, [contenteditable="true"]');
     if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch" || event.shiftKey || event.ctrlKey || event.metaKey ||
         hit?.closest("[data-drag-source]") !== source ||
-        hit.closest('button, a, input, select, textarea, [contenteditable="true"]')) return;
+        (control && (control !== source || control.tagName !== "BUTTON"))) return;
     cancelCurrent?.();
     const controller = new AbortController();
     const listen = { capture: true, signal: controller.signal };

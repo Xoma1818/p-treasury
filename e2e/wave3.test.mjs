@@ -2,7 +2,7 @@
 // и итог недели, своя Главная, перетаскивание. Сценарии из docs/product/mvp-features.md («Версия 0.10»).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, fill, choose, chooseLike, click, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor } from "./app.mjs";
+import { start, stop, resizeAppWindow, openSection, openSettings, selectTheme, fill, choose, chooseLike, click, clickControl, save, waitText, waitContent, money, openMore, addHomeCard, saveHomeEditor, showAllHomeCards } from "./app.mjs";
 import { pointerDrag } from "./pointer-drag.mjs";
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -471,7 +471,7 @@ test("свои клавиши: доход на Ctrl+I, занятое не пр�
 });
 
 test("своя Главная: скрыть карточку, переставить, вернуть как было", async () => {
-  await openSection(browser, "Главная");
+  await showAllHomeCards(browser);
   await browser.$('[data-testid="home-spend"]').waitForDisplayed({ timeout: 5000 });
   await click(browser, "Настроить Главную");
   await browser.$('//*[@data-block="templates"]//button[normalize-space()="Скрыть"]').click();
@@ -494,11 +494,13 @@ test("своя Главная: скрыть карточку, перестави
   assert.equal(await browser.$("main .home-block").getAttribute("data-block"), "reminders");
   await click(browser, "Настроить Главную");
   await tap('[data-testid="home-cards-default"]');
-  await browser.waitUntil(async () => (await browser.$('[data-testid="home-block"]').getAttribute("data-block")) === "tiles", { timeout: 5000 });
+  await browser.waitUntil(async () => (await browser.$('[data-testid="home-block"]').getAttribute("data-block")) === "free", { timeout: 5000 });
   await saveHomeEditor(browser);
-  await browser.$('.home-grid > [data-block="tiles"].half [data-testid="month-income"]').waitForExist();
-  const firstBlocks = await browser.execute(() => [...document.querySelectorAll('.home-grid > [data-block]')].slice(0, 3).map((el) => el.dataset.block));
-  assert.deepEqual(firstBlocks, ["tiles", "accounts", "recent"]);
+  await browser.$('.home-grid > [data-block="free"].half [data-testid="home-free"]').waitForDisplayed();
+  await browser.$('.home-grid > [data-block="accounts"].half [data-testid="home-account"]').waitForExist();
+  await browser.$('.home-grid > [data-block="tiles"]:not(.half) [data-testid="month-income"]').waitForExist();
+  const firstBlocks = await browser.execute(() => [...document.querySelectorAll('.home-grid > [data-block]')].slice(0, 6).map((el) => el.dataset.block));
+  assert.deepEqual(firstBlocks, ["free", "accounts", "days", "recent", "actions", "tiles"]);
   assert.equal(await browser.$('//main//h2[normalize-space()="Шаблоны"]').isExisting(), false);
   // Настройки открывают тот же редактор и каталог.
   await openSettings(browser, "appearance");
@@ -517,23 +519,50 @@ test("своя Главная: скрыть карточку, перестави
   await browser.$('[data-testid="home-spend"]').waitForDisplayed({ timeout: 5000 });
 });
 
-test("счёт, перетащенный на категорию «Куда тратите», открывает расход с этим счётом", async () => {
-  await browser.$('//*[@data-testid="spend-chip" and @data-category="Такси"]').click();
-  await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
-  const picked = (n) =>
-    browser.execute((name) => {
-      const s = document.querySelector(`[role="dialog"] select[name="${name}"]`);
-      return s.options[s.selectedIndex].text.trim();
-    }, n);
-  assert.equal(await picked("category"), "Такси");
-  await browser.keys("Escape");
-  await browser.$('[role="dialog"]').waitForExist({ timeout: 5000, reverse: true });
-  await pointerDrag(browser, '[data-testid="home-account"]:first-child', '[data-testid="spend-chip"][data-category="Общепит"]');
-  await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
-  assert.equal(await picked("category"), "Общепит");
-  assert.match(await picked("account"), /^Наличные/);
-  await browser.keys("Escape");
-});
+for (const pulse of [false, true]) {
+  test(`счёт, перетащенный на категорию «Куда тратите», открывает расход с этим счётом · ${pulse ? "Пульс 2.0" : "прежняя раскладка"}`, async () => {
+    // У каждого варианта собственная подготовка, даже если проверка сброса остановилась в редакторе.
+    await showAllHomeCards(browser);
+    await browser.$('.home-account-list [data-testid="home-account"]').waitForDisplayed();
+    if (pulse) {
+      await click(browser, "Настроить Главную");
+      await tap('[data-testid="home-preview-open"]');
+      await tap('[data-testid="home-preview-pulse"]');
+      await saveHomeEditor(browser);
+      await browser.$('.pulse-account-rows [data-drag-source="spend-account"]').waitForDisplayed();
+    }
+
+    const source = '[data-testid="home-account"]:first-child';
+    const target = '[data-testid="spend-chip"][data-category="Общепит"]';
+    const cancel = async () => {
+      await browser.keys("Escape");
+      await browser.$('[role="dialog"]').waitForExist({ timeout: 5000, reverse: true });
+    };
+    const picked = async (name) => {
+      const field = await browser.$(`[role="dialog"] select[name="${name}"]`);
+      await field.waitForExist({ timeout: 5000 });
+      return browser.execute((el) => el.selectedOptions[0]?.text.trim(), field);
+    };
+    await clickControl(browser, await browser.$('[data-testid="spend-chip"][data-category="Такси"]'), "Такси");
+    assert.equal(await picked("category"), "Такси");
+    await cancel();
+    await pointerDrag(browser, source, target);
+    assert.equal(await picked("category"), "Общепит");
+    assert.match(await picked("account"), /^Наличные/);
+    await cancel();
+
+    // После жеста новый клик или Enter по счёту по-прежнему открывает его журнал.
+    await clickControl(browser, await browser.$(source), "Наличные");
+    await waitText(browser, '[data-testid="chip-account"]', /Наличные/);
+    await openSection(browser, "Главная");
+    const button = await browser.$(source + " button");
+    await button.waitForExist({ timeout: 5000 });
+    await browser.execute(el => el.focus(), button);
+    await browser.keys("Enter");
+    await waitText(browser, '[data-testid="chip-account"]', /Наличные/);
+    await openSection(browser, "Главная");
+  });
+}
 
 test("таблица операций: столбец «Получатель», порядок по сумме, группы по категориям, как было (0.32)", async () => {
   await openSection(browser, "Операции");
