@@ -313,6 +313,9 @@ export async function selectTheme(browser, mode) {
 
 /** Открыть пользовательский вид по его имени в списке панели. */
 export async function openSavedView(browser, name) {
+  // После обновления страницы сначала ждём навигацию. До монтирования React
+  // отсутствие «Ещё» нельзя считать признаком прежней версии.
+  await browser.$('[data-testid="nav-more"], [data-testid="nav-views"]').waitForExist({ timeout: 10000 });
   const more = await browser.$('[data-testid="nav-more"]');
   if (await more.isExisting()) {
     await more.click();

@@ -555,7 +555,8 @@ for (const pulse of [false, true]) {
     await clickControl(browser, await browser.$('[data-testid="spend-chip"][data-category="Такси"]'), "Такси");
     assert.equal(await picked("category"), "Такси");
     await cancel();
-    await pointerDrag(browser, source, target, { checkPageScroll: pulse });
+    const handle = pulse ? source + ' button[data-drag-source="spend-account"]' : source;
+    await pointerDrag(browser, handle, target, { checkPageScroll: pulse });
     assert.equal(await picked("category"), "Общепит");
     assert.match(await picked("account"), /^Наличные/);
     await cancel();
