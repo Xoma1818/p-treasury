@@ -1,0 +1,29 @@
+.month-snapshot {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-block: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.month-review .month-snapshot h3, .month-snapshot p { margin: 0; }
+.month-scope summary { color: var(--accent); cursor: pointer; font-weight: 600; width: fit-content; }
+.month-scope[open] > * + * { margin-top: 8px; }
+.month-table-wrap { overflow-x: auto; }
+.month-snapshot table.explain { margin: 0; }
+.month-snapshot .explain tr:nth-child(3) td { border-top: 1px solid var(--border); }
+.month-snapshot table.explain .num { white-space: normal; font-variant-numeric: tabular-nums; }
+.month-snapshot .money { white-space: normal; }
+.month-sources { margin: 4px 0; padding: 0; list-style: none; }
+.month-source { display: grid; gap: 4px; padding-block: 10px; border-block-start: 1px solid var(--border); }
+.month-source .link { justify-self: start; text-align: left; }
+.month-contribution { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; }
+.month-contribution > span:first-child { color: var(--muted); }
+@container (max-width: 470px) {
+  .month-snapshot table.explain :is(th,td) { padding-inline: 3px; font-size: .85rem; }
+  .month-snapshot .month-table-wrap table { min-width: 340px; }
+}

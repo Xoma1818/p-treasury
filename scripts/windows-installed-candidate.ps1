@@ -1,9 +1,11 @@
 # Проверка настоящих NSIS-установщиков в отдельном одноразовом профиле GitHub.
 param(
-    [Parameter(Mandatory)][ValidateSet('clean','upgrade')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('clean','upgrade','inapp')][string]$Mode,
     [Parameter(Mandatory)][string]$CandidateInstaller,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
-    [string]$OldInstaller
+    [string]$OldInstaller,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$CandidateVersion,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$OldVersion
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) {
@@ -17,6 +19,29 @@ if (!$evidence.StartsWith($runnerTemp + '\', [StringComparison]::OrdinalIgnoreCa
 }
 $scratch = Join-Path $runnerTemp ('kazna-installer-' + [guid]::NewGuid().ToString('N'))
 $repo = Split-Path $PSScriptRoot -Parent
+
+if ((Get-Content (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).version -ne $CandidateVersion) {
+    throw 'Версия кандидата отличается от package.json.'
+}
+# Разрешённые пары, номера схем и проверенные исходные установщики.
+switch ("$OldVersion-$CandidateVersion") {
+    '0.42.1-0.42.8' {
+        $sourceHash = 'e546c60af79e121677d10536aec1f7ca371a3bb5d8bf956f233c97cccf7d62bf'
+        $oldSchema = 31
+        $newSchema = 32
+    }
+    { $_ -in '0.54.0-0.55.0','0.54.0-0.55.1' } {
+        $sourceHash = '6b198e989682dc4735be9f7dc5c541c0ec679c9eac972e5b80d34a9da6adb039'
+        $oldSchema = 43
+        $newSchema = 44
+    }
+    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0' } {
+        $sourceHash = '96d2996b3993d7f2231a420fcced4b1adbb7f7e8784e3f6a9ede73e9e8c5065b'
+        $oldSchema = 44
+        $newSchema = if ($CandidateVersion -eq '0.56.0') { 45 } else { 44 }
+    }
+    default { throw "Для перехода $OldVersion → $CandidateVersion нет проверенного сценария." }
+}
 
 function Get-Registration([string]$name) {
     foreach ($view in [Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32) {
@@ -49,10 +74,13 @@ function Install-Kazna([string]$setup, [string]$version) {
 
 function Read-Window([string]$phase, [string]$exe) {
     $resultPath = Join-Path $scratch "$phase.json"
-    & node (Join-Path $repo 'e2e/installed-candidate.mjs') $phase $exe $scratch $resultPath | Out-Host
+    $version = if ($phase -eq 'seed-old') { $OldVersion } else { $CandidateVersion }
+    $schema = if ($phase -eq 'seed-old') { $oldSchema } else { $newSchema }
+    $folder = if ($schema -ge 39) { Join-Path (Split-Path $exe -Parent) 'saves' } else { $dataDir }
+    & node (Join-Path $repo 'e2e/installed-candidate.mjs') $phase $exe $scratch $resultPath $version $schema $oldSchema | Out-Host
     if ($LASTEXITCODE) { throw "Оконный сценарий $phase завершился с ошибкой." }
     $result = Get-Content -LiteralPath $resultPath -Encoding utf8 -Raw | ConvertFrom-Json
-    if (!$result.dbPath -or [IO.Path]::GetFullPath($result.dbPath) -ne (Join-Path $dataDir 'budget.db')) {
+    if (!$result.dbPath -or [IO.Path]::GetFullPath($result.dbPath) -ne (Join-Path $folder 'budget.db')) {
         throw 'Установленная программа открыла другую базу.'
     }
     if (Get-Process -Name Kazna -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
@@ -64,11 +92,15 @@ function Read-Window([string]$phase, [string]$exe) {
 if ((Test-Path -LiteralPath $dataDir) -or (Get-Registration 'Kazna') -or (Get-Registration 'P-Treasury')) {
     throw 'В профиле уже есть данные или установленное приложение. Нужна чистая машина.'
 }
-foreach ($variable in 'PTREASURY_DATA_DIR','PTREASURY_DB','PTREASURY_BIN') {
+foreach ($variable in 'PTREASURY_DATA_DIR','PTREASURY_DB','PTREASURY_BIN','PTREASURY_UPDATE_URL','PTREASURY_VAULT_DIR') {
     if ([Environment]::GetEnvironmentVariable($variable)) { throw "Для штатного запуска сбросьте $variable." }
 }
-if ($Mode -eq 'upgrade' -and (!$OldInstaller -or (Get-FileHash -LiteralPath $OldInstaller).Hash -ne 'e546c60af79e121677d10536aec1f7ca371a3bb5d8bf956f233c97cccf7d62bf')) {
-    throw 'Нужен официальный установщик Kazna 0.42.1 с ожидаемой контрольной суммой.'
+if ($Mode -ne 'clean' -and (!$OldInstaller -or (Get-FileHash -LiteralPath $OldInstaller).Hash -ne $sourceHash)) {
+    throw "Нужен официальный установщик Kazna $OldVersion с ожидаемой контрольной суммой."
+}
+if ($Mode -eq 'inapp' -and ("$OldVersion-$CandidateVersion" -ne '0.55.0-0.56.0' -or
+    !(Test-Path -LiteralPath "$CandidateInstaller.sig" -PathType Leaf))) {
+    throw 'Для проверки в настройках нужен подписанный установщик 0.56.0 и исходная 0.55.0.'
 }
 [void][IO.Directory]::CreateDirectory($scratch)
 [void][IO.Directory]::CreateDirectory($evidence)
@@ -79,8 +111,8 @@ $report = [ordered]@{
     osArchitecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
     installerSHA256 = (Get-FileHash -LiteralPath $CandidateInstaller).Hash
 }
-if ($Mode -eq 'upgrade') {
-    $oldExe = Install-Kazna $OldInstaller '0.42.1'
+if ($Mode -ne 'clean') {
+    $oldExe = Install-Kazna $OldInstaller $OldVersion
     $old = Read-Window 'seed-old' $oldExe
     $baseline = Join-Path $scratch 'before.db'
     # SQLite backup учитывает оставшийся WAL и создаёт самостоятельный снимок.
@@ -88,19 +120,55 @@ if ($Mode -eq 'upgrade') {
     if ($LASTEXITCODE) { throw 'Не удалось зафиксировать исходную базу.' }
     $report.oldVersion = $old.version
 }
-$exe = Install-Kazna $CandidateInstaller '0.42.8'
+if ($Mode -eq 'inapp') {
+    . (Join-Path $PSScriptRoot 'windows-update-settings.ps1')
+    $exe = $oldExe
+    $report.update = Invoke-KaznaSettingsUpdate -Exe $exe -Installer $CandidateInstaller -Scratch $scratch -Evidence $evidence
+    $updated = Get-Registration 'Kazna'
+    if (!$updated -or $updated.Version -ne $CandidateVersion -or (Join-Path $updated.Folder 'Kazna.exe') -ne $exe) {
+        throw 'Регистрация программы после обновления не соответствует версии или пути.'
+    }
+} else {
+    $exe = Install-Kazna $CandidateInstaller $CandidateVersion
+}
 if ($Mode -eq 'clean') {
     $current = Read-Window 'verify-clean' $exe
 } else {
     if ($exe -ne $oldExe) { throw 'Обновление установилось в другую папку.' }
-    $current = Read-Window 'verify-upgrade' $exe
-    if (!$current.preMigrationBackup) { throw 'Программа не сообщила путь предмиграционной копии.' }
+    $migration = @()
+    if ($Mode -eq 'inapp') {
+        # Применение миграции уже произошло в окне после автоперезапуска.
+        $system = Join-Path (Split-Path $exe -Parent) 'backups/system'
+        $saved = @(Get-ChildItem -LiteralPath $system -Filter "before-update-v$oldSchema-*.db" -File)
+        $appBackup = @(Get-ChildItem -LiteralPath $system -Filter 'before-app-update-*.db' -File)
+        # 0.55.0 сохраняет копию перед каждой попыткой, включая обрыв и неверную подпись.
+        if ($saved.Count -ne 1 -or $appBackup.Count -ne 3) { throw "Получено $($saved.Count) предмиграционных копий и $($appBackup.Count) страховок установки." }
+        $migration = @($saved[0].FullName)
+        $report.update.installBackups = $appBackup.Count
+        $current = Read-Window 'verify-restarted' $exe
+        Copy-Item -LiteralPath (Join-Path $scratch 'after-settings.png') -Destination $evidence
+    } else {
+        $current = Read-Window 'verify-upgrade' $exe
+        if ($oldSchema -lt $newSchema) {
+            if (!$current.preMigrationBackup) { throw 'Программа не сообщила путь предмиграционной копии.' }
+            $migration += $current.preMigrationBackup
+        }
+    }
     # В журнале Actions вывод Python перенаправлен; системная кодировка Windows может быть cp1252.
     $env:PYTHONIOENCODING = 'utf-8'
-    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') $baseline $current.dbPath $current.preMigrationBackup
-    if ($LASTEXITCODE) { throw 'Сверка данных после обновления не прошла.' }
+    $checks = if ($Mode -eq 'inapp') { $appBackup } else { 'nsis' }
+    foreach ($check in $checks) {
+        $argsBackup = @()
+        if ($Mode -eq 'inapp') { $argsBackup = @('--preinstall', $check.FullName) }
+        & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') $baseline $current.dbPath @migration @argsBackup --schemas $oldSchema $newSchema
+        if ($LASTEXITCODE) { throw 'Сверка данных после обновления не прошла.' }
+    }
     $report.preserved = $true
+    $report.oldSchema = $oldSchema
 }
+$report.schema = $current.schemaVersion
+$report.balance = $current.accountBalanceMinor
+$report.transactions = $current.transactionCount
 $report.version = $current.version
 $report.installedSHA256 = (Get-FileHash -LiteralPath $exe).Hash
 $report | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence "$Mode.json")

@@ -1,9 +1,20 @@
 import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { DecorativeIcon } from "./DecorativeIcon";
 
 const FOCUSABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]';
 const DIALOG = '[role="dialog"][aria-modal="true"]';
+type Navigate = () => void;
+const requestClose = new WeakMap<Element, (next: Navigate) => void>();
+
+/** Сочетание не может закрыть несколько окон, прервать запись или обойти вопрос о черновике. */
+export function navigateFromShortcut(next: Navigate) {
+  if (document.querySelector('.settings-screen [aria-modal="true"], form[data-write-pending]')) return;
+  const dialogs = document.querySelectorAll(DIALOG);
+  if (dialogs.length === 0) next();
+  else if (dialogs.length === 1) requestClose.get(dialogs[0])?.(next);
+}
 
 function tabStops(dialog: HTMLElement) {
   return [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
@@ -44,12 +55,12 @@ export function Modal({
   focusClose?: boolean;
 }) {
   const [dirty, setDirty] = useState(false);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<{ next?: Navigate } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const askedFrom = useRef<HTMLElement | null>(null);
   const resumeEditing = () => {
-    setAsking(false);
+    setAsking(null);
     if (askedFrom.current?.isConnected) askedFrom.current.focus({ preventScroll: true });
   };
   // Блоки со своим сохранением (заметки) форму «грязной» не делают.
@@ -57,15 +68,26 @@ export function Modal({
     if (!(e.target instanceof Element && e.target.closest("[data-own-save]")))
       setDirty(true);
   };
-  const dismiss = (force = false) => {
+  const dismiss = (force = false, next?: Navigate) => {
     if (dismissDisabled) return;
     if (guardUnsaved && dirty && !force) {
-      if (!asking) askedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setAsking(true);
+      if (asking) return;
+      askedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setAsking({ next });
       return;
     }
-    onClose();
+    if (!next) return onClose();
+    // У следующей формы может быть тот же ключ. Убираем старый черновик до её открытия.
+    flushSync(onClose);
+    next();
   };
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    // У остальных окон свой сценарий завершения. Сначала закрываем их вручную.
+    if (!dialog || guardUnsaved === undefined || asking) return;
+    requestClose.set(dialog, next => dismiss(false, next));
+    return () => { requestClose.delete(dialog); };
+  });
   useLayoutEffect(() => {
     const dialog = box.current;
     if (!dialog) return;
@@ -147,8 +169,8 @@ export function Modal({
         ref={box}
         onKeyDown={trapTab}
         data-side={side || undefined}
-        onInputCapture={guardUnsaved ? markDirty : undefined}
-        onChangeCapture={guardUnsaved ? markDirty : undefined}
+        onInputCapture={guardUnsaved !== undefined ? markDirty : undefined}
+        onChangeCapture={guardUnsaved !== undefined ? markDirty : undefined}
       >
         <div className="modal-head">
           <h2>{title}</h2>
@@ -182,9 +204,10 @@ export function Modal({
               type="button"
               className="btn small danger"
               onClick={() => {
-                setAsking(false);
-                dismiss(true);
+                setAsking(null);
+                dismiss(true, asking.next);
               }}
+              disabled={dismissDisabled}
             >
               Закрыть
             </button>

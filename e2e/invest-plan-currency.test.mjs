@@ -62,6 +62,16 @@ async function pick(code) {
   await (await select()).selectByAttribute("value", code);
 }
 const reveal = () => push(dialog + ' [data-testid="form-amounts-toggle"]');
+// Ядро меняет валюту до завершения обновления запросов. Пока идёт обновление,
+// плашка блокирует следующую команду истории, даже если invest_month уже вернул новое значение.
+async function changeCurrencyHistory(key) {
+  await browser.keys(["Control", key]);
+  const bar = '[data-testid="undo-bar"]';
+  await waitText(browser, bar + ' [role="status"]', key === "z"
+    ? /Отменено: Валюта плана инвестиций/ : /Повторено: Валюта плана инвестиций/);
+  await waitText(browser, bar + ' button[aria-keyshortcuts][aria-disabled="false"]', key === "z" ? /Повторить/ : /Отменить/);
+}
+
 async function checkPlan(which, raw, code, onlyMonth) {
   const m = await progress(which);
   assert.deepEqual([m.plan.mode, m.plan.value, m.plan.currencyCode, m.plan.onlyMonth], ["amount", raw, code, onlyMonth]);
@@ -131,10 +141,10 @@ test("подтверждение только месяца обратимо и �
   }
   await checkPlan(month, 34567, "JPY", true);
   await checkPlan(nextMonth, 1234567, null, false);
-  await browser.keys(["Control", "z"]);
+  await changeCurrencyHistory("z");
   await browser.waitUntil(async () => (await progress(month)).plan.currencyCode === null);
   await checkPlan(month, 34567, null, true);
-  await browser.keys(["Control", "y"]);
+  await changeCurrencyHistory("y");
   await browser.waitUntil(async () => (await progress(month)).plan.currencyCode === "JPY");
   await browser.refresh();
   await checkPlan(month, 34567, "JPY", true);
@@ -156,10 +166,10 @@ test("подтверждение общего плана из следующег
   await save(browser, "Подтвердить валюту");
   await checkPlan(nextMonth, 1234567, "RUB", false);
   await checkPlan(month, 34567, "JPY", true);
-  await browser.keys(["Control", "z"]);
+  await changeCurrencyHistory("z");
   await browser.waitUntil(async () => (await progress(nextMonth)).plan.currencyCode === null);
   await checkPlan(month, 34567, "JPY", true);
-  await browser.keys(["Control", "y"]);
+  await changeCurrencyHistory("y");
   await browser.waitUntil(async () => (await progress(nextMonth)).plan.currencyCode === "RUB");
   await stop(browser);
   browser = undefined;

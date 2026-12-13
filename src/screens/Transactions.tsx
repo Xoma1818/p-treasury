@@ -44,8 +44,6 @@ function journalPeriod(from?: string, to?: string) {
 }
 
 export function Transactions() {
-  const accounts = useAccounts(true).data ?? [];
-  const categories = useCategories(true).data ?? [];
   const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport, balanceOrigin, returnToBalance } = useUi();
   const reviewOpen = useUi((s) => s.operationReview);
   const [from, to] = monthBounds(today());
@@ -53,16 +51,7 @@ export function Transactions() {
   const [search, setSearch] = useState("");
   const [minAmountDraft, setMinAmountDraft] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
-  const events = useQuery({ queryKey: ["events"], queryFn: api.listEvents }).data ?? [];
-  const tags = useQuery({ queryKey: ["tags"], queryFn: api.listTags }).data ?? [];
   const [sel, setSel] = useState<SelState>(EMPTY_SEL);
-  // Знаков после запятой у валюты: у иены их нет, у рубля два (суммы фильтров — в минимальных единицах).
-  const currencies = useCurrencies().data;
-  const settings = useSettings().data;
-  const baseCode = settings?.base_currency;
-  const showAmounts = !!settings && settings.hide_amounts !== "1";
-  const unitsOf = (code: string | undefined) => currencies?.find((c) => c.code === code)?.minorUnits ?? 2;
-  const baseScale = 10 ** unitsOf(baseCode);
 
   // Переход с фильтром со Счетов или Категорий: за всё время.
   useEffect(() => {
@@ -104,7 +93,21 @@ export function Transactions() {
   const scopeReady = !selectedSubscription || subscriptions.isSuccess;
   const activeFilter = useMemo(() => journalTransactionFilter(f, series?.paymentIds), [f, series]);
   const query = { ...activeFilter, sort: sortParam(table), limit };
+  // При открытии сначала подписываемся на саму страницу. Загрузка справочников
+  // фильтра, включая расчёт остатков архивных счетов, не нужна для её запроса.
   const page = useQuery({ queryKey: ["transactions", query], queryFn: () => api.listTransactions(query), enabled: scopeReady, placeholderData: f.subscription ? undefined : keepPreviousData, staleTime: AGGREGATE_STALE_MS });
+  const accounts = useAccounts(true).data ?? [];
+  const categories = useCategories(true).data ?? [];
+  const events = useQuery({ queryKey: ["events"], queryFn: api.listEvents }).data ?? [];
+  const tags = useQuery({ queryKey: ["tags"], queryFn: api.listTags }).data ?? [];
+  // Знаков после запятой у валюты: у иены их нет, у рубля два (суммы фильтров — в минимальных единицах).
+  const currencies = useCurrencies().data;
+  const settings = useSettings().data;
+  const baseCode = settings?.base_currency;
+  const showAmounts = !!settings && settings.hide_amounts !== "1";
+  const unitsOf = (code: string | undefined) => currencies?.find((c) => c.code === code)?.minorUnits ?? 2;
+  const baseScale = 10 ** unitsOf(baseCode);
+  const scaleReady = currencies?.some(c => c.code === baseCode) ?? false;
   const finding = !scopeReady || search !== (f.search ?? "") || page.isPlaceholderData;
   const exp = useExport(`Kazna — операции ${today()}`, (path) => api.exportTransactions({ ...activeFilter, search: search || undefined }, path), ["csv", "xlsx", "ofx"], scopeReady);
   // Импорт выписки: кнопкой или файлом, брошенным в окно (undefined — окно закрыто).
@@ -130,7 +133,10 @@ export function Transactions() {
   const set = (patch: Partial<JournalFilter>) => {
     setLimit(PAGE);
     const next = { ...f, ...patch };
-    if (!next.counted || next.dateFrom !== f.dateFrom || next.dateTo !== f.dateTo) delete next.budgetMonth;
+    if (!next.counted || next.dateFrom !== f.dateFrom || next.dateTo !== f.dateTo) {
+      delete next.budgetMonth;
+      delete next.countedDates;
+    }
     setF(next);
   };
 
@@ -243,7 +249,7 @@ export function Transactions() {
   };
   // Включённые фильтры — плашками с крестиком, видны и при свёрнутой панели.
   const chips: { id: string; label: string; clear: () => void }[] = [];
-  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: "Выборка из отчёта", clear: () => set({ paymentIds: undefined }) });
+  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: f.countedDates ? "Выборка из отчёта без дней паузы" : "Выборка из отчёта", clear: () => set({ paymentIds: undefined, countedDates: undefined }) });
   if (f.subscription) chips.push({ id: "chip-subscription", label: `Подписка · ${series?.payee ?? f.subscription.key} · ${f.subscription.currencyCode}`, clear: () => set({ subscription: undefined }) });
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
@@ -381,7 +387,7 @@ export function Transactions() {
             setSearch(e.target.value);
           }} />
           <BankSwitch screen="txn" checked={!!f.bankMode} onChange={on => setF(current => on
-            ? { ...current, bankMode: true, counted: undefined, budgetMonth: undefined, withoutTransfers: undefined }
+            ? { ...current, bankMode: true, counted: undefined, countedDates: undefined, budgetMonth: undefined, withoutTransfers: undefined }
             : { ...current, bankMode: undefined })} />
           {f.bankMode
             ? <BankSwitch screen="txn" transfers checked={!!f.bankWithoutTransfers} onChange={on => setF(current => ({ ...current, bankWithoutTransfers: on || undefined }))} />
@@ -451,11 +457,11 @@ export function Transactions() {
                   </button>
                 );
               })}
-              <button type="button" className={f.minAmount ? "tab active" : "tab"} aria-pressed={!!f.minAmount} title="Операции от суммы в основной валюте; валютные — по курсу" data-testid="quick-large" onClick={() => set({ minAmount: f.minAmount ? undefined : LARGE_DEFAULT * baseScale })}>
+              <button type="button" className={f.minAmount ? "tab active" : "tab"} disabled={!scaleReady && !f.minAmount} aria-pressed={!!f.minAmount} title="Операции от суммы в основной валюте; валютные — по курсу" data-testid="quick-large" onClick={() => set({ minAmount: f.minAmount ? undefined : LARGE_DEFAULT * baseScale })}>
                 Крупные
               </button>
             </div>
-            {!!f.minAmount && showAmounts && currencies && baseCode && (
+            {!!f.minAmount && showAmounts && scaleReady && (
               <label className="inline-field">
                 <span className="muted">от</span>
                 <input type="number" name="minAmount" data-testid="quick-large-amount" min={1} step={1000} value={minAmountDraft ?? f.minAmount / baseScale} onBlur={() => setMinAmountDraft(null)} onChange={(e) => {

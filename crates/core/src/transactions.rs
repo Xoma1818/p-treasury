@@ -334,11 +334,11 @@ fn update_fields(
         }
         crate::events::ensure_exists(conn, event)?;
     }
-    let account_change = old.kind == input.kind
-        && (old.account_id != input.account_id || old.to_account_id != c.to_account_id);
+    let type_change = old.kind != input.kind;
+    let account_change = old.account_id != input.account_id || old.to_account_id != c.to_account_id;
     // Внутри импорта транзакция уже открыта. Ручная правка смены счёта
     // сохраняет реквизиты и правило аналитики одним коммитом.
-    let tx = (account_change && conn.is_autocommit())
+    let tx = ((type_change || account_change) && conn.is_autocommit())
         .then(|| conn.unchecked_transaction())
         .transpose()?;
     crate::refunds::purchase_edited(
@@ -350,6 +350,11 @@ fn update_fields(
         c.category_id.as_deref(),
         &input.account_id,
     )?;
+    // В старой базе на новом счёте мог остаться выбор давно удалённой
+    // стороны перевода. После UPDATE она уже выглядит действующей.
+    if type_change {
+        crate::bank_inclusion::discard_obsolete(conn, id)?;
+    }
     conn.execute(
         "UPDATE transactions SET type = ?2, date = ?3, account_id = ?4, amount = ?5, category_id = ?6,
                 to_account_id = ?7, to_amount = ?8, payee = ?9, note = ?10, updated_at = ?11,
@@ -373,10 +378,14 @@ fn update_fields(
             event_id
         ],
     )?;
-    if account_change {
-        crate::bank_inclusion::change_account(conn, id, &old.account_id, &input.account_id)?;
-        if let (Some(old), Some(new)) = (&old.to_account_id, &c.to_account_id) {
-            crate::bank_inclusion::change_account(conn, id, old, new)?;
+    if type_change {
+        crate::bank_inclusion::discard_obsolete(conn, id)?;
+    } else if account_change {
+        let source = (old.account_id.as_str(), input.account_id.as_str());
+        if let (Some(from), Some(to)) = (old.to_account_id.as_deref(), c.to_account_id.as_deref()) {
+            crate::bank_inclusion::change_accounts(conn, id, &[source, (from, to)])?;
+        } else {
+            crate::bank_inclusion::change_account(conn, id, source.0, source.1)?;
         }
     }
     if let Some(tx) = tx {
@@ -561,6 +570,9 @@ pub struct Filter {
     /// распределённый расход попадает в список, если подходит хотя бы одна часть.
     /// В результате остаётся исходная операция с исходной суммой и датой.
     pub counted: bool,
+    /// В режиме отчёта включаем только эти даты учёта внутри интервала.
+    /// Например, цель по привычке может пропускать дни паузы.
+    pub counted_dates: Option<Vec<String>>,
     /// Включить исходные банковские стороны при отборе по датам и счёту.
     pub bank_mode: bool,
     /// Расшифровка факта конкретного бюджета, с его валютой и исключениями.
@@ -579,6 +591,15 @@ pub struct Filter {
     pub offset: Option<i64>,
 }
 
+impl Filter {
+    fn counted_dates_json(&self) -> Option<String> {
+        self.counted_dates
+            .as_ref()
+            .filter(|_| self.counted && !self.bank_mode)
+            .map(|dates| serde_json::json!(dates).to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
@@ -590,7 +611,7 @@ const SELECT: &str =
     "SELECT t.id, t.type, t.date, t.account_id, a.name, ca.symbol, ca.minor_units, t.amount,
         t.to_account_id, ta.name, ct.symbol, ct.minor_units, t.to_amount, t.category_id,
         CASE WHEN p.name IS NULL THEN c.name ELSE p.name || ' → ' || c.name END,
-        t.payee, t.note, t.debt_id, t.event_id, e.name, t.split_id, t.spread_months,
+        t.payee, t.note, t.debt_id, e.id, e.name, t.split_id, t.spread_months,
         (SELECT group_concat(name, char(31)) FROM
             (SELECT g.name FROM transaction_tags tt JOIN tags g ON g.id = tt.tag_id
              WHERE tt.transaction_id = t.id ORDER BY g.name)),
@@ -607,7 +628,8 @@ const SELECT: &str =
  LEFT JOIN currencies ct ON ct.code = ta.currency_code
  LEFT JOIN categories c ON c.id = t.category_id
  LEFT JOIN categories p ON p.id = c.parent_id
- LEFT JOIN events e ON e.id = t.event_id
+ LEFT JOIN events e ON e.id = CASE WHEN t.refund_of IS NULL THEN t.event_id
+                     ELSE (SELECT event_id FROM transactions WHERE id = t.refund_of) END
  LEFT JOIN operation_inclusion o ON o.transaction_id=CASE WHEN t.split_id IS NULL THEN t.id
      ELSE (SELECT min(part.id) FROM transactions part WHERE part.split_id=t.split_id) END
      AND o.account_id=t.account_id
@@ -662,15 +684,20 @@ pub fn get(conn: &Connection, id: &str) -> Result<Txn> {
         .ok_or(Error::NotFound("операция"))
 }
 
+const CLEARED: &str = "t.status = 'cleared'";
+const JOURNAL_EVENT: &str = "CASE WHEN t.refund_of IS NULL THEN t.event_id
+    ELSE (SELECT event_id FROM transactions WHERE id = t.refund_of) END";
+
 /// Условие WHERE и его параметры для фильтра.
 pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec<Value>)> {
-    let mut wh = vec!["t.status = 'cleared'".to_string()];
+    let mut wh = vec![CLEARED.to_string()];
     let counted = f.counted && !f.bank_mode;
     if counted {
         wh.push("t.id NOT IN (SELECT id FROM analytics_excluded_transactions)".into());
     }
     if counted && f.budget_month.is_some() {
-        wh.push(crate::budgets::ACTUAL_SCOPE.to_string());
+        wh.push(format!("{JOURNAL_EVENT} IS NULL"));
+        wh.push(crate::budgets::ACCOUNT_SCOPE.to_string());
     }
     let mut args: Vec<Value> = Vec::new();
     let mut arg = |v: Value| {
@@ -692,10 +719,14 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
             "t.date",
         )
     };
-    let date_bounds: Vec<_> = [(">=", &f.date_from), ("<=", &f.date_to)]
+    let mut date_bounds: Vec<_> = [(">=", &f.date_from), ("<=", &f.date_to)]
         .into_iter()
         .filter_map(|(op, date)| date.as_ref().map(|date| (op, arg(date.clone().into()))))
         .collect();
+    if let Some(dates) = f.counted_dates_json() {
+        let param = arg(dates.into());
+        date_bounds.push(("IN", format!("(SELECT value FROM json_each({param}))")));
+    }
     if f.bank_mode && (!date_bounds.is_empty() || f.account_id.is_some()) {
         // Видны и обычные операции, и обе реальные стороны выписки, даже
         // когда даты списания и зачисления одного перевода различаются.
@@ -749,7 +780,7 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
         wh.push(format!("(t.category_id = {p} OR c.parent_id = {p})"));
     }
     if let Some(e) = &f.event_id {
-        wh.push(format!("t.event_id = {}", arg(e.clone().into())));
+        wh.push(format!("{JOURNAL_EVENT} = {}", arg(e.clone().into())));
     }
     if let Some(p) = f.payee.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         wh.push(format!(
@@ -854,7 +885,10 @@ pub fn list(conn: &Connection, f: &Filter) -> Result<Page> {
     }
     if !f.bank_mode
         && f.counted
-        && (f.budget_month.is_some() || f.date_from.is_some() || f.date_to.is_some())
+        && (f.budget_month.is_some()
+            || f.date_from.is_some()
+            || f.date_to.is_some()
+            || f.counted_dates.is_some())
     {
         attach_period_shares(conn, &mut page.items, f)?;
     }
@@ -883,9 +917,10 @@ fn attach_period_shares(conn: &Connection, items: &mut [Txn], f: &Filter) -> Res
     let mut stmt = conn.prepare(
         "SELECT id, date, amount FROM txn_by_month
          WHERE spread_months IS NOT NULL AND id IN (SELECT value FROM json_each(?1))
-           AND (?2 IS NULL OR date >= ?2) AND (?3 IS NULL OR date <= ?3)",
+           AND (?2 IS NULL OR date >= ?2) AND (?3 IS NULL OR date <= ?3)
+           AND (?4 IS NULL OR date IN (SELECT value FROM json_each(?4)))",
     )?;
-    let mut rows = stmt.query(params![ids, f.date_from, f.date_to])?;
+    let mut rows = stmt.query(params![ids, f.date_from, f.date_to, f.counted_dates_json()])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
         let date: String = row.get(1)?;
@@ -913,12 +948,18 @@ fn attach_period_shares(conn: &Connection, items: &mut [Txn], f: &Filter) -> Res
 
 fn list_page(conn: &Connection, f: &Filter) -> Result<Page> {
     let (where_sql, args) = where_clause(conn, f)?;
+    // В «Последних операциях» и при сбросе фильтров для подсчёта и границ
+    // страницы достаточно проведённых строк. Справочники нужны только для
+    // фактической страницы. Любое дополнительное условие идёт обычным путём.
+    let source = if where_sql == CLEARED {
+        "transactions t"
+    } else {
+        "transactions t
+         JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
+         LEFT JOIN categories c ON c.id = t.category_id"
+    };
     let total: i64 = conn.query_row(
-        &format!(
-            "SELECT count(*) FROM transactions t
-             JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
-             LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}"
-        ),
+        &format!("SELECT count(*) FROM {source} WHERE {where_sql}"),
         params_from_iter(args.iter()),
         |r| r.get(0),
     )?;
@@ -955,9 +996,7 @@ fn list_page(conn: &Connection, f: &Filter) -> Result<Page> {
     // Даты на границах страницы берём по индексу (date, id): позиция по дате та же.
     let date_at = |pos: i64| -> Result<Option<String>> {
         let sql = format!(
-            "SELECT t.date FROM transactions t
-             JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
-             LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql}
+            "SELECT t.date FROM {source} WHERE {where_sql}
              ORDER BY t.date {dir}, t.id {dir} LIMIT 1 OFFSET {pos}"
         );
         Ok(conn
@@ -979,15 +1018,15 @@ fn list_page(conn: &Connection, f: &Filter) -> Result<Page> {
     let mut all = args.clone();
     all.push(first.clone().into());
     let pf = all.len();
-    let base: i64 = conn.query_row(
-        &format!(
-            "SELECT count(*) FROM transactions t
-             JOIN accounts a ON a.id = t.account_id JOIN currencies ca ON ca.code = a.currency_code
-             LEFT JOIN categories c ON c.id = t.category_id WHERE {where_sql} AND t.date {before} ?{pf}"
-        ),
-        params_from_iter(all.iter()),
-        |r| r.get(0),
-    )?;
+    let base: i64 = if offset == 0 {
+        0
+    } else {
+        conn.query_row(
+            &format!("SELECT count(*) FROM {source} WHERE {where_sql} AND t.date {before} ?{pf}"),
+            params_from_iter(all.iter()),
+            |r| r.get(0),
+        )?
+    };
     // Все строки дней от первой до последней даты страницы, в порядке экрана: чек подряд.
     let mut range = format!("t.date {after}= ?{pf}");
     if let Some(l) = last {
@@ -1255,6 +1294,7 @@ fn filtered_sums(
         // той же раскладки, что в отчётах, с курсом на дату учёта каждой части.
         let from = args.len() + 1;
         let to = from + 1;
+        let dates = to + 1;
         args.push(
             f.date_from
                 .as_deref()
@@ -1265,6 +1305,7 @@ fn filtered_sums(
                 .as_deref()
                 .map_or(Value::Null, |d| d.to_string().into()),
         );
+        args.push(f.counted_dates_json().map_or(Value::Null, Value::Text));
         let mut stmt = conn.prepare(&format!(
             "WITH matched AS (
                  SELECT t.id FROM transactions t
@@ -1276,6 +1317,7 @@ fn filtered_sums(
              WHERE p.id IN (SELECT id FROM matched)
                AND (?{from} IS NULL OR p.date >= ?{from})
                AND (?{to} IS NULL OR p.date <= ?{to})
+               AND (?{dates} IS NULL OR p.date IN (SELECT value FROM json_each(?{dates})))
              UNION ALL SELECT 'excluded', '', 0, '', NULL, count(*) FROM matched"
         ))?;
         let mut count = 0;
@@ -1747,6 +1789,33 @@ mod tests {
         check(c, &f.cash);
         // Старая сторона больше не влияет на ручную запись.
         assert!(crate::bank_inclusion::set(c, &id, Some(&f.card), Some(true)).is_err());
+    }
+
+    #[test]
+    fn operation_inclusion_swaps_both_sides_atomically() {
+        let mut f = fx();
+        let c = f.db.conn_mut();
+        let original = transfer(&f.card, &f.cash, 900, None);
+        let reversed = transfer(&f.cash, &f.card, 900, None);
+        let id = create(c, &original).unwrap();
+        crate::bank_inclusion::set(c, &id, Some(&f.card), Some(false)).unwrap();
+        crate::bank_inclusion::set(c, &id, Some(&f.cash), Some(true)).unwrap();
+        let check = |c: &Connection, first: &str| {
+            let row = get(c, &id).unwrap();
+            assert_eq!(row.account_id, first);
+            assert_eq!(row.inclusion_override, Some(false));
+            assert_eq!(row.to_inclusion_override, Some(true));
+            let sums = sum_filter_with_transfers(c, &Filter::default(), true).unwrap();
+            assert_eq!((sums.income, sums.expense), (900, 0));
+        };
+        check(c, &f.card);
+        update(c, &id, &reversed).unwrap();
+        check(c, &f.cash);
+        c.execute_batch("CREATE TEMP TRIGGER fail_second BEFORE INSERT ON operation_inclusion
+            WHEN EXISTS (SELECT 1 FROM operation_inclusion) BEGIN SELECT RAISE(ABORT,'учебный отказ'); END").unwrap();
+        assert!(update(c, &id, &original).is_err());
+        check(c, &f.cash);
+        assert_eq!(accounts::balance(c, &f.cash, None).unwrap(), -900);
     }
 
     #[test]
@@ -2349,6 +2418,56 @@ mod tests {
             &txn("expense", "2026-10-20", &f.cash, 200, Some(&f.food)),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn unfiltered_page_matches_full_journal_with_repeated_dates_and_planned_row() {
+        let f = fx();
+        let c = f.db.conn();
+        for date in [
+            "2026-10-02",
+            "2026-10-07",
+            "2026-10-07",
+            "2026-10-07",
+            "2026-10-09",
+        ] {
+            create(c, &txn("expense", date, &f.cash, 20, Some(&f.food))).unwrap();
+        }
+        let planned = create(
+            c,
+            &txn("expense", "2026-10-09", &f.cash, 200, Some(&f.food)),
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE transactions SET status='planned' WHERE id=?1",
+            [planned],
+        )
+        .unwrap();
+        create(c, &transfer(&f.card, &f.usd, 9_000, Some(100))).unwrap();
+        for filter in [
+            Filter::default(),
+            Filter {
+                category_id: Some(f.food),
+                ..Default::default()
+            },
+        ] {
+            let all = list_all(c, &filter).unwrap();
+            let mut ids = Vec::new();
+            for offset in [0, 2, 4, 6] {
+                let page = list(
+                    c,
+                    &Filter {
+                        limit: Some(2),
+                        offset: Some(offset),
+                        ..filter.clone()
+                    },
+                )
+                .unwrap();
+                assert_eq!(page.total as usize, all.len());
+                ids.extend(page.items.into_iter().map(|t| t.id));
+            }
+            assert_eq!(ids, all.into_iter().map(|t| t.id).collect::<Vec<_>>());
+        }
     }
 
     #[test]

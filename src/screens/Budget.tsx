@@ -17,7 +17,7 @@ import { ScreenTitle } from "../components/SectionIcon";
 import { Hint } from "../components/Hint";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, CornerDownRight } from "lucide-react";
-import { barLevel, usualLabel } from "../lib/budgetLevel";
+import { barLevel, limitDraft, usualLabel } from "../lib/budgetLevel";
 import { BudgetBar } from "../components/BudgetBar";
 import { LookMark, useCategoryMap } from "../components/CategoryMark";
 import { lookOf } from "../lib/categoryLook";
@@ -87,7 +87,9 @@ export function Budget() {
         )}
       </div>
       {review && month && <MonthReviewDialog month={month} onClose={() => setReview(false)} />}
-      {budget.error && <p className="error">{String(budget.error)}</p>}
+      {budget.error && <p role="alert" className="error">{String(budget.error)}{" "}
+        <button type="button" className="link" disabled={budget.isFetching} onClick={() => void budget.refetch()}>Обновить бюджет</button>
+      </p>}
       {mode === "year" && month && (
         <YearView
           year={Number(month.slice(0, 4))}
@@ -150,11 +152,13 @@ function Forecast({ b, minor }: { b: BudgetData; minor: number }) {
 
 function BudgetView({ b }: { b: BudgetData }) {
   const privacy = useFormAmounts(JSON.stringify([b.id, b.period.start, b.period.end, b.currencyCode]));
-  const minor = useCurrencies().data?.find((c) => c.code === b.currencyCode)?.minorUnits ?? 2;
+  const currencies = useCurrencies();
+  const minor = currencies.data?.find((c) => c.code === b.currencyCode)?.minorUnits;
   const sym = b.currencySymbol;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const remove = useAction(() => api.deleteBudget(b.id!));
   const spentInBudget = b.actualExpense - b.unbudgetedExpense;
+  if (minor == null) return <p role="status">{currencies.isPending ? "Загружаем валюту бюджета…" : `Недоступна валюта бюджета ${b.currencyCode}`}</p>;
 
   return (
     <>
@@ -483,43 +487,37 @@ function LimitInput({ budgetId, line, minor, focus, basis, days, concealed, mone
   concealed: boolean; money: (value: number) => React.ReactNode;
 }) {
   const kind = line.limitKind ?? "month";
-  const shown = kind === "week" ? (line.limitValue ?? 0) : kind === "percent" ? (line.limitValue ?? 0) : line.baseLimit;
+  const shown = kind === "month" ? line.baseLimit : (line.limitValue ?? 0);
   const toText = (v: number) => (kind === "percent" ? String(v / 100).replace(".", ",") : amountText(v, minor));
   const [text, setText] = useState(toText(shown));
   useEffect(() => setText(toText(shown)), [shown, kind, minor]); // eslint-disable-line react-hooks/exhaustive-deps
-  const save = useAction((limit: number | null) => api.setBudgetLimit(budgetId, line.categoryId, limit));
-  const saveKind = useAction((k: LimitKind, v: number) => api.setBudgetLimitKind(budgetId, line.categoryId, k, v));
+  const save = useAction((k: LimitKind, v: number | null) =>
+    v === null ? api.setBudgetLimit(budgetId, line.categoryId, v)
+      : api.setBudgetLimitKind(budgetId, line.categoryId, k, v),
+    undefined, { singleSubmit: true });
+  const draft = limitDraft(text, kind, minor, shown, save.busy);
   const commit = () => {
-    if (concealed) return;
-    if (text.trim() === "") return save.run(null);
-    if (kind === "percent") {
-      const pct = Number(text.replace(",", ".").replace("%", "").trim());
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) return setText(toText(shown));
-      const bp = Math.round(pct * 100);
-      if (bp !== shown) saveKind.run("percent", bp);
-      return;
-    }
-    const v = parseAmount(text, minor);
-    if (v === null || v < 0) return setText(toText(shown));
-    if (v === shown) return;
-    if (kind === "week") saveKind.run("week", v);
-    else save.run(v);
+    if (concealed || save.busy) return;
+    if (text.trim() === "") return save.run(kind, null);
+    if (draft.value === null || draft.value < 0) return setText(toText(shown));
+    if (draft.value !== shown) save.run(kind, draft.value);
   };
   // Смена вида пересчитывает текущий лимит, чтобы сумма на месяц не прыгала.
   const switchKind = (k: LimitKind) => {
+    if (concealed || !draft.canSwitch || k === kind) return;
     const month = line.baseLimit;
     const value = k === "week" ? Math.round((month * 7) / days) : k === "percent" ? (basis > 0 ? Math.round((month / basis) * 10_000) : 0) : month;
-    saveKind.run(k, Math.min(value, k === "percent" ? 10_000 : value));
+    save.run(k, k === "percent" ? Math.min(value, 10_000) : value);
   };
   const income = line.kind === "income";
   return (
-    <span className="limit-cell">
+    <span className="limit-cell" aria-busy={save.busy}>
       <span onBlur={commit} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}>
         {kind === "percent" ? (
-          <input name="limit" className="pct-input" inputMode="decimal" value={concealed ? HIDDEN_AMOUNT : text} readOnly={concealed}
+          <input name="limit" className="pct-input" inputMode="decimal" value={concealed ? HIDDEN_AMOUNT : text} readOnly={concealed} disabled={save.busy}
             onChange={(e) => setText(e.target.value)} aria-label="Доля дохода, %" autoFocus={focus} />
         ) : (
-          <AmountInput name="limit" value={text} onChange={setText} minorUnits={minor} autoFocus={focus} concealed={concealed} />
+          <AmountInput name="limit" value={text} onChange={setText} minorUnits={minor} autoFocus={focus} concealed={concealed} disabled={save.busy} />
         )}
       </span>
       {!income && (
@@ -530,7 +528,7 @@ function LimitInput({ budgetId, line, minor, focus, basis, days, concealed, mone
           value={kind}
           onChange={(e) => switchKind(e.target.value as LimitKind)}
           data-testid="limit-kind"
-          disabled={concealed}
+          disabled={concealed || !draft.canSwitch}
         >
           {(Object.keys(KIND_LABEL) as LimitKind[]).map((k) => (
             <option key={k} value={k}>
@@ -544,7 +542,7 @@ function LimitInput({ budgetId, line, minor, focus, basis, days, concealed, mone
           ≈ {money(line.baseLimit)} в месяц
         </span>
       )}
-      <ErrorText error={save.error ?? saveKind.error} />
+      <ErrorText error={save.error} />
     </span>
   );
 }

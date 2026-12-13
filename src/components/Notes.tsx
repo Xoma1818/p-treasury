@@ -145,11 +145,18 @@ export function NotesBlock({
     queryKey: partIds ? ["notes", filter, partIds] : ["notes", filter],
     queryFn: () => partIds ? loadReceiptNotes(api.listNotes, filter, partIds) : api.listNotes(filter),
   });
-  const [body, setBody] = useState("");
+  const [draft, setDraft] = useState({ body: "" });
   const add = useAction(
-    () => api.createNote({ ...initial, body, date: initial.date ?? null }),
-    () => setBody(""),
+    async (submitted: typeof draft) => {
+      await api.createNote({ ...initial, body: submitted.body, date: initial.date ?? null });
+      return submitted;
+    },
+    // Новая редакция может даже содержать такой же текст.
+    submitted => setDraft(current => current === submitted ? { body: "" } : current),
+    { singleSubmit: true },
   );
+  const canAdd = !disabled && !add.busy && !!draft.body.trim();
+  const submit = () => { if (canAdd) add.run(draft); };
   const remove = useAction((id: string) => api.deleteNote(id));
   return (
     <div className="notes-block" data-testid="notes-block" data-own-save>
@@ -169,18 +176,18 @@ export function NotesBlock({
           ref={inputRef}
           name="newNote"
           placeholder="Новая заметка"
-          value={body}
+          value={draft.body}
           disabled={disabled}
-          onChange={(e) => setBody(e.target.value)}
+          onChange={(e) => setDraft({ body: e.target.value })}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
               e.stopPropagation();
-              if (!disabled && body.trim()) add.run();
+              if (!e.repeat && !e.nativeEvent.isComposing) submit();
             }
           }}
         />
-        <button type="button" className="btn small" disabled={disabled || !body.trim() || add.busy} onClick={() => add.run()}>
+        <button type="button" className="btn small" disabled={!canAdd} onClick={submit}>
           Добавить
         </button>
       </div>

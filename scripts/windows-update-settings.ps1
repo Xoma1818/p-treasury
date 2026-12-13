@@ -1,0 +1,102 @@
+# Одноразовая Windows 11 GitHub. Никаких изменений публичного канала и ключа подписи приложения.
+using namespace System.Security.Cryptography
+using namespace System.Security.Cryptography.X509Certificates
+
+function Invoke-KaznaSettingsUpdate {
+    param([string]$Exe, [string]$Installer, [string]$Scratch, [string]$Evidence)
+    $ErrorActionPreference = 'Stop'
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $env:RUNNER_ARCH -ne 'ARM64' -or !$IsWindows -or $env:KAZNA_INSTALLER_QA -ne '1' -or
+        $env:GITHUB_REPOSITORY -ne 'Xoma1818/p-treasury' -or
+        (Get-CimInstance Win32_OperatingSystem).Caption -notmatch 'Windows 11') {
+        throw 'Для проверки обновления нужна одноразовая Windows 11 ARM64 проекта.'
+    }
+    # Приложение 0.55.0 требует HTTPS и проверяет цепочку через Windows.
+    # Доверие только конкретному серверному сертификату без прав CA. Ключ остаётся
+    # в памяти, передаётся локальному серверу через stdin, не попадает в команду или артефакты.
+    $rsa = [RSA]::Create(2048)
+    $store = [X509Store]::new([StoreName]::Root, [StoreLocation]::LocalMachine)
+    $now = [DateTimeOffset]::UtcNow
+    try {
+        $request = [CertificateRequest]::new('CN=127.0.0.1', $rsa, [HashAlgorithmName]::SHA256, [RSASignaturePadding]::Pkcs1)
+        $san = [SubjectAlternativeNameBuilder]::new()
+        $san.AddIpAddress([Net.IPAddress]::Loopback)
+        $request.CertificateExtensions.Add($san.Build())
+        $request.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($false,$false,0,$true))
+        $usages = [OidCollection]::new()
+        [void]$usages.Add([Oid]::new('1.3.6.1.5.5.7.3.1'))
+        $request.CertificateExtensions.Add([X509EnhancedKeyUsageExtension]::new($usages,$true))
+        $certificate = $request.CreateSelfSigned($now.AddMinutes(-1),$now.AddMinutes(9))
+        $public = [X509Certificate2]::new($certificate.RawData)
+        $store.Open([OpenFlags]::ReadWrite)
+        $store.Add($public)
+        try {
+            $test = Join-Path (Split-Path $PSScriptRoot -Parent) 'e2e/update-settings.mjs'
+            @{ cert = $public.ExportCertificatePem(); key = $rsa.ExportPkcs8PrivateKeyPem() } |
+                ConvertTo-Json -Compress | & node $test $Exe $Installer $Scratch $Evidence | Out-Host
+            if ($LASTEXITCODE) { throw 'Не удалось установить обновление через настройки.' }
+        } finally {
+            $store.Remove($public)
+        }
+    } finally {
+        $store.Dispose()
+        if ($public) { $public.Dispose() }
+        if ($certificate) { $certificate.Dispose() }
+        $rsa.Dispose()
+    }
+
+    $result = Get-Content -LiteralPath (Join-Path $Evidence 'settings-update.json') -Raw | ConvertFrom-Json
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    $restarted = $null
+    do {
+        $running = @(Get-Process -Name Kazna -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe })
+        if ($running.Count -eq 1 -and $running[0].Id -ne $result.oldPid -and
+            $running[0].MainWindowTitle -eq 'Kazna' -and $running[0].Responding -and
+            $running[0].WaitForInputIdle(1000)) {
+            $restarted = $running[0]
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (!$restarted) {
+        throw 'Новая версия не открыла окно автоматически.'
+    }
+    $unpacked = Join-Path $Scratch 'nsis'
+    & 7z.exe e -y "-o$unpacked" $Installer Kazna.exe | Out-Host
+    if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $Exe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $unpacked 'Kazna.exe')).Hash) {
+        throw 'Программа после перезапуска отличается от файла в подписанном NSIS.'
+    }
+    # Первый HWND может появиться ещё до готовности приложения. Проверяем базу
+    # именно в автоматически запущенной версии, до закрытия и нового WebDriver.
+    $appFolder = Split-Path $Exe -Parent
+    $liveDb = Join-Path $appFolder 'saves/budget.db'
+    $snapshot = Join-Path $Scratch 'restarted.db'
+    $copy = @'
+from pathlib import Path
+import sqlite3, sys
+with sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as src:
+    if src.execute('PRAGMA user_version').fetchone() != (45,):
+        sys.exit('Expected schema 45 after restart')
+    if src.execute("SELECT value FROM settings WHERE key='close_to_tray'").fetchone() != ('0',):
+        sys.exit('Expected exit on close for the test window')
+    with sqlite3.connect(sys.argv[2]) as dst:
+        src.backup(dst)
+'@
+    & python -c $copy $liveDb $snapshot
+    if ($LASTEXITCODE) { throw 'Не удалось прочитать бюджет перезапущенного приложения.' }
+    $saved = @(Get-ChildItem -LiteralPath (Join-Path $appFolder 'backups/system') -Filter 'before-update-v44-*.db' -File)
+    if ($saved.Count -ne 1) { throw 'Не найдена единственная копия перед миграцией.' }
+    $env:PYTHONIOENCODING = 'utf-8'
+    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') (Join-Path $Scratch 'before.db') $snapshot $saved[0].FullName --schemas 44 45 | Out-Host
+    if ($LASTEXITCODE) { throw 'Данные сразу после автоматического перезапуска не совпали.' }
+    $restarted.Refresh()
+    if ($restarted.HasExited -or $restarted.MainWindowTitle -ne 'Kazna' -or !$restarted.Responding) {
+        throw 'Главное окно недоступно после проверки базы.'
+    }
+    if (!$restarted.CloseMainWindow()) { throw 'Не удалось отправить запрос штатного закрытия.' }
+    if (!$restarted.WaitForExit(30000)) {
+        $restarted.Refresh()
+        throw "Обновлённое окно не закрылось за 30 с. Видимо: $($restarted.MainWindowHandle -ne 0), отвечает: $($restarted.Responding)."
+    }
+    return @{ automaticRestart = $true; oldPid = $result.oldPid; newPid = $restarted.Id; payloadVerified = $true; liveDatabaseChecked = $true }
+}

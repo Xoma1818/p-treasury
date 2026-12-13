@@ -21,3 +21,35 @@
   height: 10px;
   accent-color: var(--accent);
 }
+
+.habit-scope {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 12px;
+  margin-block: 10px 16px;
+}
+
+.habit-report .habit-scope label, .habit-report .habit-pause-reason {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.habit-report .habit-scope :is(input, select), .habit-report .habit-pause-reason input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.habit-pause-reason { margin-block: 16px; }
+.habit-archive summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.habit-snapshot, .habit-milestones {
+  margin-block-start: 16px;
+  border-top: 1px solid var(--border);
+  padding-block-start: 14px;
+}
+.habit-checkpoint-options { display: flex; gap: 6px; flex-wrap: wrap; }
+.habit-checkpoint-options [aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.habit-milestones > .habit-columns { margin-block-start: 8px; }
+.habit-pauses { overflow-wrap: anywhere; }
+.habit-report .reports-status .habit-goal-start { display: block; margin-inline: auto; }

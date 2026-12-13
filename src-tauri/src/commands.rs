@@ -45,6 +45,7 @@ use budget_core::onboarding::{self, Setup};
 use budget_core::quick::{self, Draft};
 use budget_core::receipts::{self, Receipt, ReceiptInput};
 use budget_core::reconciliation;
+use budget_core::reconciliation::edits::{self, Destination, Selection};
 use budget_core::refunds::{self, RefundInfo, RefundInput};
 use budget_core::reminders::{self, Key, Occurrence, Overview, ReminderInput};
 use budget_core::reports::{self, BalancesReport, CategoryReport, MonthsReport, PeriodSummary};
@@ -67,6 +68,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::AppState;
+use std::sync::atomic::Ordering;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -259,11 +261,29 @@ pub async fn load_cbr_rates(
     state: State<'_, AppState>,
     date: String,
 ) -> CmdResult<cbr::ImportResult> {
+    let generation = state.budget_generation.load(Ordering::SeqCst);
     let daily = download_cbr(&date).await?;
-    let result = with_undo(&state, "Курсы ЦБ РФ", |c| cbr::import(c, &daily))?;
-    // Время проверки — вне отмены: Ctrl+Z убирает курсы, а не факт проверки.
-    with_db(&state, |db| cbr::mark_checked(db.conn()))?;
-    Ok(result)
+    with_db(&state, |db| {
+        require_budget(&state, generation)?;
+        let result = state
+            .lock_undo()
+            .record(db.conn_mut(), "Курсы ЦБ РФ", |c| {
+                cbr::import(c, &daily)
+            })?;
+        // Отметка вне отмены, но в том же бюджете.
+        cbr::mark_checked(db.conn())?;
+        Ok(result)
+    })
+}
+
+/// Вызывать только под блокировкой базы, включая запись результата.
+fn require_budget(state: &AppState, generation: u64) -> budget_core::Result<()> {
+    if generation != state.budget_generation.load(Ordering::SeqCst) {
+        return Err(budget_core::Error::Validation(
+            "За время ожидания изменился бюджет. Повторите действие в нужном бюджете.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Действующие курсы по валютам и время последней проверки ЦБ (Настройки).
@@ -280,11 +300,21 @@ pub async fn auto_cbr_rates(
     state: State<'_, AppState>,
     date: String,
 ) -> CmdResult<Option<cbr::ImportResult>> {
-    if !with_db(&state, |db| cbr::auto_due(db.conn(), &date))? {
+    let generation =
+        with_db(&state, |db| {
+            Ok(cbr::auto_due(db.conn(), &date)?
+                .then(|| state.budget_generation.load(Ordering::SeqCst)))
+        })?;
+    let Some(generation) = generation else {
         return Ok(None);
-    }
+    };
     let daily = download_cbr(&date).await?;
-    with_db(&state, |db| cbr::auto_import(db.conn(), &date, &daily)).map(Some)
+    with_db(&state, |db| {
+        if require_budget(&state, generation).is_err() || !cbr::auto_due(db.conn(), &date)? {
+            return Ok(None);
+        }
+        cbr::auto_import(db.conn(), &date, &daily).map(Some)
+    })
 }
 
 async fn download_cbr(date: &str) -> CmdResult<cbr::Daily> {
@@ -369,8 +399,10 @@ pub fn update_account(
     id: String,
     input: AccountInput,
     options: Option<accounts::AccountOptions>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Изменение счёта", |c| {
+        edits::opening_change(c, &id, &input, confirmed_revision.as_deref())?;
         accounts::save_form(c, Some(&id), &input, options.as_ref()).map(|_| ())
     })
 }
@@ -537,8 +569,21 @@ pub fn similar_transfers(
 pub fn save_transfer_choice(
     state: State<AppState>,
     input: clarification::ChoiceInput,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Уточнение переводов", |c| {
+        edits::confirm(
+            c,
+            "save_transfer_choice",
+            Selection::Rows(
+                &std::iter::once(input.id.clone())
+                    .chain(input.selection.iter().map(|r| r.id.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         clarification::save_choice(c, input)
     })
 }
@@ -568,8 +613,17 @@ pub fn clarify_transfer(
     id: String,
     revision: String,
     own: Option<bool>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Уточнение перевода", |c| {
+        edits::confirm(
+            c,
+            "clarify_transfer",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         clarification::apply(c, &id, &revision, own)
     })
 }
@@ -682,11 +736,21 @@ pub fn set_category_spending_excluded(
     state: State<AppState>,
     id: String,
     excluded: bool,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(
         &state,
         "Учёт категории в расходах",
-        |c| categories::set_spending_excluded(c, &id, excluded),
+        |c| {
+            edits::confirm(
+                c,
+                "set_category_spending_excluded",
+                Selection::Category(&id),
+                Destination::default(),
+                confirmed_revision.as_deref(),
+            )?;
+            categories::set_spending_excluded(c, &id, excluded)
+        },
     )
 }
 
@@ -702,15 +766,37 @@ pub fn delete_category(
     state: State<AppState>,
     id: String,
     move_to: Option<String>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Удаление категории", |c| {
+        edits::confirm(
+            c,
+            "delete_category",
+            Selection::Category(&id),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         categories::delete(c, &id, move_to.as_deref())
     })
 }
 
 #[tauri::command(async)]
-pub fn merge_categories(state: State<AppState>, from: String, into: String) -> CmdResult<()> {
+pub fn merge_categories(
+    state: State<AppState>,
+    from: String,
+    into: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Объединение категорий", |c| {
+        edits::confirm(
+            c,
+            "merge_categories",
+            Selection::Category(&from),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         categories::merge(c, &from, &into)
     })
 }
@@ -743,8 +829,24 @@ pub fn create_transaction(
 }
 
 #[tauri::command(async)]
-pub fn move_transaction(state: State<AppState>, id: String, date: String) -> CmdResult<()> {
+pub fn move_transaction(
+    state: State<AppState>,
+    id: String,
+    date: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Перенос операции", |c| {
+        edits::confirm(
+            c,
+            "move_transaction",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination {
+                date: Some(&date),
+                ..Default::default()
+            },
+            confirmed_revision.as_deref(),
+        )?;
+
         transactions::move_to(c, &id, &date)
     })
 }
@@ -765,8 +867,25 @@ pub fn split_expense(
 }
 
 #[tauri::command(async)]
-pub fn update_transaction(state: State<AppState>, id: String, input: TxnInput) -> CmdResult<()> {
+pub fn update_transaction(
+    state: State<AppState>,
+    id: String,
+    input: TxnInput,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Изменение операции", |c| {
+        edits::confirm(
+            c,
+            "update_transaction",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination {
+                date: Some(&input.date),
+                account: Some(&input.account_id),
+                to: input.to_account_id.as_deref(),
+            },
+            confirmed_revision.as_deref(),
+        )?;
+
         transactions::update(c, &id, &input)
     })
 }
@@ -777,6 +896,7 @@ pub fn set_bank_operation_included(
     id: String,
     account_id: Option<String>,
     included: Option<bool>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     let label = match included {
         Some(true) => "Операция учитывается в аналитике",
@@ -784,16 +904,38 @@ pub fn set_bank_operation_included(
         None => "Возвращены исходные правила учёта",
     };
     with_undo(&state, label, |c| {
+        edits::confirm(
+            c,
+            "set_bank_operation_included",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         budget_core::bank_inclusion::set(c, &id, account_id.as_deref(), included)
     })
 }
 
 #[tauri::command(async)]
-pub fn set_unpaired_own_transfer(state: State<AppState>, id: String, own: bool) -> CmdResult<()> {
+pub fn set_unpaired_own_transfer(
+    state: State<AppState>,
+    id: String,
+    own: bool,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(
         &state,
         "Изменение вида перевода",
-        |c| transactions::set_unpaired_own_transfer(c, &id, own),
+        |c| {
+            edits::confirm(
+                c,
+                "set_unpaired_own_transfer",
+                Selection::Rows(std::slice::from_ref(&id)),
+                Destination::default(),
+                confirmed_revision.as_deref(),
+            )?;
+            transactions::set_unpaired_own_transfer(c, &id, own)
+        },
     )
 }
 
@@ -802,15 +944,36 @@ pub fn set_transaction_spending_excluded(
     state: State<AppState>,
     id: String,
     excluded: bool,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Учёт покупки в расходах", |c| {
+        edits::confirm(
+            c,
+            "set_transaction_spending_excluded",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         transactions::set_spending_excluded(c, &id, excluded)
     })
 }
 
 #[tauri::command(async)]
-pub fn delete_transaction(state: State<AppState>, id: String) -> CmdResult<()> {
+pub fn delete_transaction(
+    state: State<AppState>,
+    id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление операции", |c| {
+        edits::confirm(
+            c,
+            "delete_transaction",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         transactions::delete(c, &id)
     })
 }
@@ -1229,11 +1392,21 @@ pub fn apply_rule_history(
     state: State<AppState>,
     id: String,
     selection: Vec<rules::HistorySelection>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<usize> {
     with_undo(
         &state,
         "Применение правила к операциям",
-        |c| rules::apply_history(c, &id, &selection),
+        |c| {
+            edits::confirm(
+                c,
+                "apply_rule_history",
+                Selection::Rows(&selection.iter().map(|r| r.id.clone()).collect::<Vec<_>>()),
+                Destination::default(),
+                confirmed_revision.as_deref(),
+            )?;
+            rules::apply_history(c, &id, &selection)
+        },
     )
 }
 
@@ -1394,8 +1567,20 @@ pub fn update_event(state: State<AppState>, id: String, input: EventInput) -> Cm
 }
 
 #[tauri::command(async)]
-pub fn delete_event(state: State<AppState>, id: String) -> CmdResult<()> {
+pub fn delete_event(
+    state: State<AppState>,
+    id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление события", |c| {
+        edits::confirm(
+            c,
+            "delete_event",
+            Selection::Event(&id),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         events::delete(c, &id)
     })
 }
@@ -1406,8 +1591,17 @@ pub fn assign_event(
     state: State<AppState>,
     event_id: Option<String>,
     txn_ids: Vec<String>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<usize> {
     with_undo(&state, "Операции события", |c| {
+        edits::confirm(
+            c,
+            "assign_event",
+            Selection::Rows(&txn_ids),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         events::assign(c, event_id.as_deref(), &txn_ids)
     })
 }
@@ -1629,8 +1823,20 @@ pub fn update_debt_info(
 }
 
 #[tauri::command(async)]
-pub fn delete_debt(state: State<AppState>, id: String) -> CmdResult<()> {
+pub fn delete_debt(
+    state: State<AppState>,
+    id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление долга", |c| {
+        edits::confirm(
+            c,
+            "delete_debt",
+            Selection::Debt(&id),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         debts::delete(c, &id)
     })
 }
@@ -1643,8 +1849,20 @@ pub fn pay_debt(state: State<AppState>, id: String, input: PaymentInput) -> CmdR
 }
 
 #[tauri::command(async)]
-pub fn delete_debt_payment(state: State<AppState>, payment_id: String) -> CmdResult<()> {
+pub fn delete_debt_payment(
+    state: State<AppState>,
+    payment_id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление платежа", |c| {
+        edits::confirm(
+            c,
+            "delete_debt_payment",
+            Selection::Payment(&payment_id),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         debts::delete_payment(c, &payment_id)
     })
 }
@@ -1661,11 +1879,24 @@ pub fn update_debt_terms(
     state: State<AppState>,
     id: String,
     input: debts::TermsInput,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(
         &state,
         "Изменение условий займа",
-        |c| debts::update_terms(c, &id, &input),
+        |c| {
+            edits::confirm(
+                c,
+                "update_debt_terms",
+                Selection::Issue(&id),
+                Destination {
+                    date: Some(&input.issue_date),
+                    ..Default::default()
+                },
+                confirmed_revision.as_deref(),
+            )?;
+            debts::update_terms(c, &id, &input)
+        },
     )
 }
 
@@ -2284,6 +2515,7 @@ pub fn import_csv(
     bank_decisions: Option<csv_import::BankImportDecisions>,
     transfer_overrides: Option<csv_import::TransferOverrides>,
     restore_archived_accounts: Option<bool>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<import_log::Saved> {
     let restore = restore_archived_accounts.unwrap_or_default();
     let transfer_overrides = transfer_overrides.unwrap_or_default();
@@ -2310,7 +2542,7 @@ pub fn import_csv(
     let (_dir, snapshot) = verified_statement(Path::new(&path), raw_digest)?;
     let bank_decisions = bank_decisions.unwrap_or_default();
     with_undo(&state, "Импорт операций", |c| {
-        csv_import::import_reviewed(
+        csv_import::import_confirmed(
             c,
             &snapshot,
             skip_errors,
@@ -2322,6 +2554,7 @@ pub fn import_csv(
                 decisions: &bank_decisions,
                 overrides: &transfer_overrides,
             },
+            confirmed_revision.as_deref(),
         )
     })
 }
@@ -2409,20 +2642,24 @@ pub fn backup_now(state: State<AppState>, path: String) -> CmdResult<()> {
 }
 
 #[tauri::command(async)]
-pub fn inspect_backup(path: String) -> CmdResult<BackupInfo> {
-    backups::inspect(Path::new(&path)).map_err(|e| e.to_string())
+pub fn inspect_backup(path: String) -> CmdResult<backups::Reviewed<BackupInfo>> {
+    backups::review(Path::new(&path)).map_err(|e| e.to_string())
 }
 
 /// Восстановить из копии; возвращает путь к копии прежних данных.
 #[tauri::command(async)]
-pub fn restore_backup(app: AppHandle, state: State<AppState>, path: String) -> CmdResult<String> {
+pub fn restore_backup(
+    app: AppHandle,
+    state: State<AppState>,
+    path: String,
+    file_digest: String,
+) -> CmdResult<String> {
     let opts = state.open_options();
     crate::quick_window::during_replacement(&app, &state, || {
         let mut guard = state.lock_db();
         state.replace_data(&mut guard, |slot| {
             let db = slot.as_mut().map_err(|e| e.clone())?;
-            let safety = db
-                .restore_from(Path::new(&path), &opts)
+            let safety = backups::restore_reviewed(db, Path::new(&path), &file_digest, &opts)
                 .map_err(|e| e.to_string())?;
             Ok(safety.display().to_string())
         })
@@ -2511,28 +2748,38 @@ pub async fn check_update(app: tauri::AppHandle) -> CmdResult<UpdateInfo> {
     })
 }
 
-/// Скачать и поставить обновление. Перед этим — копия данных; после — перезапуск.
-#[tauri::command]
-pub async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    {
-        let opts = state.open_options();
-        let guard = state.lock_db();
-        let db = guard.as_ref().map_err(|e| e.clone())?;
-        let dest = opts
-            .backup_dir
-            .join(format!("before-app-update-{}.db", time::file_stamp()));
-        storage::backup_to(db.conn(), &dest).map_err(|e| e.to_string())?;
+fn confirm_version(expected: &str, offered: &str) -> CmdResult<()> {
+    if !expected.is_empty() && expected == offered {
+        return Ok(());
     }
+    Err("Появилась другая версия. Проверьте обновления ещё раз перед установкой.".into())
+}
+
+/// Сначала проверить предложение и получить подписанный файл. Копия нужна перед установкой.
+#[tauri::command]
+pub async fn install_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    expected_version: String,
+) -> CmdResult<()> {
+    let generation = state.budget_generation.load(Ordering::SeqCst);
     let Some(u) = updater(&app).map_err(updater_error)? else {
         return Err("адрес обновлений не задан".into());
     };
     let Some(update) = u.check().await.map_err(updater_error)? else {
         return Err("новой версии нет".into());
     };
-    update
-        .download_and_install(|_, _| {}, || {})
+    confirm_version(&expected_version, &update.version)?;
+    let bytes = update
+        .download(|_, _| {}, || {})
         .await
         .map_err(updater_error)?;
+    with_db(&state, |db| {
+        require_budget(&state, generation)?;
+        storage::backup_before_install(db.conn(), &state.open_options())?;
+        Ok(())
+    })?;
+    update.install(bytes).map_err(updater_error)?;
     app.restart();
 }
 
@@ -2545,6 +2792,13 @@ pub fn changelog() -> &'static str {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn pending_update_requires_the_version_the_user_saw() {
+        assert!(super::confirm_version("0.55.1", "0.55.1").is_ok());
+        assert!(super::confirm_version("0.55.1", "0.55.2").is_err());
+        assert!(super::confirm_version("", "").is_err());
+    }
 
     #[test]
     fn statement_import_rejects_replaced_file_and_keeps_preview_bytes() {
@@ -2859,17 +3113,72 @@ pub fn finish_habit_goal(state: State<AppState>, id: String, cancel: bool) -> Cm
 }
 
 #[tauri::command(async)]
+pub fn preview_habit_goal(
+    state: State<AppState>,
+    scope: habits::goal::Scope,
+    replace_id: Option<String>,
+) -> CmdResult<habits::goal::HabitGoal> {
+    with_db(&state, |db| {
+        habits::goal::preview(
+            db.conn(),
+            &scope,
+            replace_id.as_deref(),
+            &time::today_local(),
+        )
+    })
+}
+
+#[tauri::command(async)]
+pub fn create_habit_goal(
+    state: State<AppState>,
+    scope: habits::goal::Scope,
+    start: String,
+    target: i64,
+    replace_id: Option<String>,
+) -> CmdResult<()> {
+    with_undo(&state, "Цель на четыре недели", |c| {
+        habits::goal::create(
+            c,
+            &scope,
+            &start,
+            target,
+            replace_id.as_deref(),
+            &time::today_local(),
+        )
+    })
+}
+
+#[tauri::command(async)]
+pub fn pause_habit_goal(
+    state: State<AppState>,
+    id: String,
+    paused: bool,
+    reason: Option<String>,
+) -> CmdResult<()> {
+    with_undo(&state, "Пауза цели по привычке", |c| {
+        habits::goal::pause(c, &id, paused, reason.as_deref(), &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
+pub fn habit_goal_history(state: State<AppState>) -> CmdResult<Vec<habits::goal::HistoryEntry>> {
+    with_db(&state, |db| habits::goal::history(db.conn()))
+}
+
+#[tauri::command(async)]
 pub fn preview_purchase(
     state: State<AppState>,
     amount: Option<i64>,
     base_currency: Option<String>,
+    options: Option<budget_core::free_money::PurchaseOptions>,
 ) -> CmdResult<budget_core::free_money::PurchasePreview> {
     with_db(&state, |db| {
-        budget_core::free_money::preview_purchase(
+        budget_core::free_money::preview_card_purchase(
             db.conn(),
             &time::today_local(),
             amount,
             base_currency.as_deref(),
+            options.as_ref(),
         )
     })
 }
@@ -2947,6 +3256,18 @@ pub fn list_subscriptions(state: State<AppState>) -> CmdResult<SubscriptionsRepo
 }
 
 #[tauri::command(async)]
+pub fn set_subscription_state(
+    state: State<AppState>,
+    key: String,
+    currency_code: String,
+    status: String,
+) -> CmdResult<()> {
+    with_undo(&state, "Статус подписки", |c| {
+        subscriptions::set_state(c, &key, &currency_code, &status, &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
 pub fn hide_subscription(
     state: State<AppState>,
     key: String,
@@ -2990,8 +3311,10 @@ pub fn auto_import_dir(app: AppHandle) -> CmdResult<String> {
 /// Проверить папку сейчас (кнопка в Настройках).
 #[tauri::command(async)]
 pub fn auto_import_now(app: AppHandle, state: State<AppState>) -> CmdResult<ScanResult> {
+    let generation = state.budget_generation.load(Ordering::SeqCst);
     let dir = auto_import_dir(app)?;
     with_db(&state, |db| {
+        require_budget(&state, generation)?;
         auto_import::scan(db.conn_mut(), Path::new(&dir))
     })
 }
@@ -3026,8 +3349,21 @@ pub fn update_transaction_full(
     input: TxnInput,
     extra: TxnExtra,
     event_change: Option<transactions::EventChange>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Изменение операции", |c| {
+        edits::confirm(
+            c,
+            "update_transaction_full",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination {
+                date: Some(&input.date),
+                account: Some(&input.account_id),
+                to: input.to_account_id.as_deref(),
+            },
+            confirmed_revision.as_deref(),
+        )?;
+
         transactions::update_with_event(c, &id, &input, &extra, event_change.as_ref())
     })
 }
@@ -3037,8 +3373,17 @@ pub fn set_transaction_spread(
     state: State<AppState>,
     id: String,
     months: Option<i64>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Учитывать по месяцам", |c| {
+        edits::confirm(
+            c,
+            "set_transaction_spread",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         transactions::set_spread(c, &id, months)
     })
 }
@@ -3087,8 +3432,17 @@ pub fn bulk_set_category(
     state: State<AppState>,
     ids: Vec<String>,
     category_id: String,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<BulkResult> {
     with_undo(&state, "Категория у выбранных", |c| {
+        edits::confirm(
+            c,
+            "bulk_set_category",
+            Selection::Rows(&ids),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         bulk::set_category(c, &ids, &category_id)
     })
 }
@@ -3098,8 +3452,17 @@ pub fn bulk_set_payee(
     state: State<AppState>,
     ids: Vec<String>,
     payee: Option<String>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<BulkResult> {
     with_undo(&state, "Получатель у выбранных", |c| {
+        edits::confirm(
+            c,
+            "bulk_set_payee",
+            Selection::Rows(&ids),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         bulk::set_payee(c, &ids, payee.as_deref())
     })
 }
@@ -3109,8 +3472,20 @@ pub fn bulk_set_account(
     state: State<AppState>,
     ids: Vec<String>,
     account_id: String,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<BulkResult> {
     with_undo(&state, "Счёт у выбранных", |c| {
+        edits::confirm(
+            c,
+            "bulk_set_account",
+            Selection::Rows(&ids),
+            Destination {
+                account: Some(&account_id),
+                ..Default::default()
+            },
+            confirmed_revision.as_deref(),
+        )?;
+
         bulk::set_account(c, &ids, &account_id)
     })
 }
@@ -3121,13 +3496,23 @@ pub fn bulk_tag(
     ids: Vec<String>,
     tag: String,
     add: bool,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<BulkResult> {
     let label = if add {
         "Тег выбранным"
     } else {
         "Снять тег"
     };
-    with_undo(&state, label, |c| bulk::tag(c, &ids, &tag, add))
+    with_undo(&state, label, |c| {
+        edits::confirm(
+            c,
+            "bulk_tag",
+            Selection::Rows(&ids),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+        bulk::tag(c, &ids, &tag, add)
+    })
 }
 
 #[tauri::command(async)]
@@ -3136,8 +3521,20 @@ pub fn bulk_receipt_extra(state: State<AppState>, ids: Vec<String>) -> CmdResult
 }
 
 #[tauri::command(async)]
-pub fn bulk_delete(state: State<AppState>, ids: Vec<String>) -> CmdResult<BulkResult> {
+pub fn bulk_delete(
+    state: State<AppState>,
+    ids: Vec<String>,
+    confirmed_revision: Option<String>,
+) -> CmdResult<BulkResult> {
     with_undo(&state, "Удаление выбранных", |c| {
+        edits::confirm(
+            c,
+            "bulk_delete",
+            Selection::Rows(&ids),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         bulk::delete(c, &ids)
     })
 }
@@ -3160,15 +3557,40 @@ pub fn update_receipt(
     state: State<AppState>,
     split_id: String,
     input: ReceiptInput,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Изменение чека", |c| {
+        edits::confirm(
+            c,
+            "update_receipt",
+            Selection::Rows(std::slice::from_ref(&split_id)),
+            Destination {
+                date: Some(&input.date),
+                account: Some(&input.account_id),
+                to: None,
+            },
+            confirmed_revision.as_deref(),
+        )?;
+
         receipts::update(c, &split_id, &input)
     })
 }
 
 #[tauri::command(async)]
-pub fn delete_receipt(state: State<AppState>, split_id: String) -> CmdResult<()> {
+pub fn delete_receipt(
+    state: State<AppState>,
+    split_id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление чека", |c| {
+        edits::confirm(
+            c,
+            "delete_receipt",
+            Selection::Rows(std::slice::from_ref(&split_id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         receipts::delete(c, &split_id)
     })
 }
@@ -3199,8 +3621,17 @@ pub fn set_transaction_tags(
     state: State<AppState>,
     id: String,
     tags: Vec<String>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(&state, "Теги операции", |c| {
+        edits::confirm(
+            c,
+            "set_transaction_tags",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         budget_core::tags::edit_for(c, &id, &tags, None)
     })
 }
@@ -3213,15 +3644,40 @@ pub fn rename_tag(state: State<AppState>, id: String, name: String) -> CmdResult
 }
 
 #[tauri::command(async)]
-pub fn merge_tags(state: State<AppState>, from: String, into: String) -> CmdResult<()> {
+pub fn merge_tags(
+    state: State<AppState>,
+    from: String,
+    into: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Объединение тегов", |c| {
+        edits::confirm(
+            c,
+            "merge_tags",
+            Selection::Tag(&from),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         tags::merge(c, &from, &into)
     })
 }
 
 #[tauri::command(async)]
-pub fn delete_tag(state: State<AppState>, id: String) -> CmdResult<()> {
+pub fn delete_tag(
+    state: State<AppState>,
+    id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление тега", |c| {
+        edits::confirm(
+            c,
+            "delete_tag",
+            Selection::Tag(&id),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         tags::delete(c, &id)
     })
 }
@@ -3267,8 +3723,20 @@ pub fn dismiss_check(state: State<AppState>, key: String) -> CmdResult<()> {
 
 /// «Удалить второй» у дубля; отменяется Ctrl+Z.
 #[tauri::command(async)]
-pub fn delete_duplicate(state: State<AppState>, second_id: String) -> CmdResult<()> {
+pub fn delete_duplicate(
+    state: State<AppState>,
+    second_id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Удаление дубля", |c| {
+        edits::confirm(
+            c,
+            "delete_duplicate",
+            Selection::Rows(std::slice::from_ref(&second_id)),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         checks::delete_second(c, &second_id)
     })
 }
@@ -3307,12 +3775,13 @@ pub fn import_history(state: State<AppState>) -> CmdResult<Vec<Batch>> {
 
 /// Отменить импорт целиком (Ctrl+Z возвращает его).
 #[tauri::command(async)]
-pub fn import_undo(state: State<AppState>, id: String) -> CmdResult<usize> {
+pub fn import_undo(
+    state: State<AppState>,
+    id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<usize> {
     with_undo(&state, "Отмена импорта", |c| {
-        let tx = c.transaction()?;
-        let n = import_log::undo(&tx, &id)?;
-        tx.commit()?;
-        Ok(n)
+        import_log::undo_checked(c, &id, confirmed_revision.as_deref())
     })
 }
 
@@ -3330,11 +3799,21 @@ pub fn import_resolve_refund(
     state: State<AppState>,
     credit_id: String,
     purchase_id: Option<String>,
+    confirmed_revision: Option<String>,
 ) -> CmdResult<()> {
     with_undo(
         &state,
         "Уточнить возврат из выписки",
-        |c| budget_core::bank_import::late_refunds::resolve(c, &credit_id, purchase_id.as_deref()),
+        |c| {
+            edits::confirm(
+                c,
+                "import_resolve_refund",
+                Selection::Rows(std::slice::from_ref(&credit_id)),
+                Destination::default(),
+                confirmed_revision.as_deref(),
+            )?;
+            budget_core::bank_import::late_refunds::resolve(c, &credit_id, purchase_id.as_deref())
+        },
     )
 }
 
@@ -3344,8 +3823,20 @@ pub fn import_suggestions(state: State<AppState>) -> CmdResult<Vec<Suggestion>> 
 }
 
 #[tauri::command(async)]
-pub fn import_accept(state: State<AppState>, id: String) -> CmdResult<String> {
+pub fn import_accept(
+    state: State<AppState>,
+    id: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<String> {
     with_undo(&state, "Связать с выпиской", |c| {
+        edits::confirm(
+            c,
+            "import_accept",
+            Selection::Match(&id),
+            Destination::default(),
+            confirmed_revision.as_deref(),
+        )?;
+
         let tx = c.transaction()?;
         let kept = import_log::accept(&tx, &id)?;
         tx.commit()?;
@@ -3379,20 +3870,41 @@ pub fn create_refund(state: State<AppState>, input: RefundInput) -> CmdResult<St
 }
 
 #[tauri::command(async)]
-pub fn update_refund(state: State<AppState>, id: String, input: RefundInput) -> CmdResult<()> {
+pub fn update_refund(
+    state: State<AppState>,
+    id: String,
+    input: RefundInput,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
     with_undo(&state, "Изменение возврата", |c| {
+        edits::confirm(
+            c,
+            "update_refund",
+            Selection::Rows(std::slice::from_ref(&id)),
+            Destination {
+                date: Some(&input.date),
+                account: input.account_id.as_deref(),
+                to: None,
+            },
+            confirmed_revision.as_deref(),
+        )?;
+
         refunds::update(c, &id, &input)
     })
 }
 
 #[tauri::command(async)]
-pub fn month_review(state: State<AppState>, month: String) -> CmdResult<MonthReview> {
+pub fn month_review(
+    state: State<AppState>,
+    month: String,
+    account_ids: Option<Vec<String>>,
+) -> CmdResult<MonthReview> {
     with_db(&state, |db| {
         let today = time::today_local();
         if let Err(e) = month_review::remember_forecast(db.conn(), &today) {
             eprintln!("прогноз месяца не запомнен: {e}");
         }
-        month_review::get(db.conn(), &month, &today)
+        month_review::get_for_accounts(db.conn(), &month, &today, account_ids.as_deref())
     })
 }
 
@@ -3404,9 +3916,20 @@ pub fn suggested_month_review(state: State<AppState>) -> CmdResult<Option<String
 }
 
 #[tauri::command(async)]
-pub fn close_month(state: State<AppState>, month: String, note: Option<String>) -> CmdResult<()> {
+pub fn close_month(
+    state: State<AppState>,
+    month: String,
+    note: Option<String>,
+    account_ids: Option<Vec<String>>,
+) -> CmdResult<()> {
     with_undo(&state, "Месяц завершён", |c| {
-        month_review::close(c, &month, &time::today_local(), note.as_deref())
+        month_review::close_for_accounts(
+            c,
+            &month,
+            &time::today_local(),
+            note.as_deref(),
+            account_ids.as_deref(),
+        )
     })
 }
 

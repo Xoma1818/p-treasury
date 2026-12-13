@@ -162,37 +162,49 @@ pub fn create(conn: &Connection, input: &GoalInput) -> Result<String> {
 }
 
 pub fn update(conn: &Connection, id: &str, input: &GoalInput) -> Result<()> {
+    update_fields(conn, id, input, false)
+}
+
+fn update_fields(
+    conn: &Connection,
+    id: &str,
+    input: &GoalInput,
+    replace_funding: bool,
+) -> Result<()> {
     let (name, account, deadline) = check(conn, input)?;
-    let old: Option<(Option<String>, bool)> = conn
+    let old: Option<(Option<String>, bool, String, bool)> = conn
         .query_row(
-            "SELECT account_id, reserve FROM goals WHERE id = ?1",
+            "SELECT account_id, reserve, currency_code, monthly_amount IS NOT NULL FROM goals WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((old_account, old_reserve)) = old else {
+    let Some((old_account, old_reserve, old_currency, monthly)) = old else {
         return Err(Error::NotFound("цель"));
     };
+    if old_currency != input.currency_code {
+        let history: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM goal_deposits WHERE goal_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if history {
+            return invalid("у цели есть история пополнений, поэтому валюту изменить нельзя");
+        }
+        if monthly && !replace_funding && (account.is_none() || input.reserve) {
+            return invalid("укажите сумму ежемесячного пополнения в новой валюте цели");
+        }
+    }
     // Резерв без счёта (счёт удалили) считается обычной целью с отметками.
     let old_reserve = old_reserve && old_account.is_some();
-    if old_reserve != input.reserve || (input.reserve && old_account != account) {
-        let saved = deposits_sum(conn, id)?;
-        if saved != 0 {
-            if old_reserve && !input.reserve && account.is_some() {
-                return invalid(
-                    "сначала возьмите отложенное из резерва: у цели со счётом отметок не бывает",
-                );
-            }
-            if let (true, Some(acc)) = (input.reserve, &account) {
-                // reserved_on не содержит эту цель: она ещё не резерв на этом счёте.
-                let free = accounts::balance(conn, acc, Some(&time::today_local()))?
-                    - reserved_on(conn, acc)?;
-                if saved > free {
-                    return invalid(
-                        "на счёте не осталось столько свободных денег для этого резерва",
-                    );
-                }
-            }
+    if old_reserve && !input.reserve && account.is_some() && deposits_sum(conn, id)? != 0 {
+        return invalid(
+            "сначала возьмите отложенное из резерва: у цели со счётом отметок не бывает",
+        );
+    }
+    if input.reserve && (!old_reserve || old_account != account) {
+        if let Some(acc) = &account {
+            check_reserve(conn, acc, id, None)?;
         }
     }
     let n = conn.execute(
@@ -222,6 +234,18 @@ pub fn deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Res
     if amount == 0 {
         return invalid("введите сумму пополнения");
     }
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    add_deposit(conn, goal_id, date, amount)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn add_deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Result<()> {
     let row: Option<(Option<String>, bool)> = conn
         .query_row(
             "SELECT account_id, reserve FROM goals WHERE id = ?1",
@@ -231,21 +255,15 @@ pub fn deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Res
         .optional()?;
     match row {
         None => return Err(Error::NotFound("цель")),
-        Some((Some(acc), true)) => {
-            // Отложить можно не больше, чем свободно на счёте, и не меньше нуля.
-            if deposits_sum(conn, goal_id)? + amount < 0 {
-                return invalid("в резерве меньше, чем вы хотите взять");
-            }
-            let free = accounts::balance(conn, &acc, Some(date))? - reserved_on(conn, &acc)?;
-            if amount > free {
-                return invalid("на счёте не осталось столько свободных денег");
-            }
+        Some((Some(acc), true)) if amount > 0 => {
+            check_reserve(conn, &acc, goal_id, Some((date, amount)))?;
         }
         Some((Some(_), false)) => {
             return invalid("цель привязана к счёту: пополняйте сам счёт переводом")
         }
-        Some((None, _)) if amount < 0 => {
-            // Задняя дата не должна лишить покрытия и более позднее изъятие.
+        Some(_) if amount < 0 => {
+            // Резерв и ручная цель подчиняются одному правилу. Задняя дата
+            // не должна лишить покрытия и более позднее изъятие.
             let inserted = conn.execute(
                 "WITH movements(day, delta) AS (
                      SELECT date, amount FROM goal_deposits WHERE goal_id = ?2
@@ -265,12 +283,64 @@ pub fn deposit(conn: &Connection, goal_id: &str, date: &str, amount: i64) -> Res
             }
             return Ok(());
         }
-        Some((None, _)) => {}
+        Some(_) => {}
     }
     conn.execute(
         "INSERT INTO goal_deposits (id, goal_id, date, amount, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![ids::new_id(), goal_id, date, amount, time::now_utc()],
     )?;
+    Ok(())
+}
+
+/// При пополнении добавляется одна отметка, при переносе цели — вся её история.
+/// Сверяем конец каждого дня с движениями по счёту или резервам. Дни, на которые
+/// правка не влияет, не блокируют её из-за прежнего дефицита на счёте.
+fn check_reserve(
+    conn: &Connection,
+    account: &str,
+    goal: &str,
+    deposit: Option<(&str, i64)>,
+) -> Result<()> {
+    let opening: i64 = conn.query_row(
+        "SELECT opening_balance FROM accounts WHERE id = ?1",
+        [account],
+        |r| r.get(0),
+    )?;
+    // Как в accounts::balance, начальный остаток учитывается и до даты открытия.
+    let mut stmt = conn.prepare(
+        "WITH changes(day, cash, held, added) AS (
+             SELECT date, CASE WHEN type IN ('income','adjustment') THEN amount ELSE -amount END, 0, 0
+             FROM transactions WHERE account_id = ?1 AND status = 'cleared'
+             UNION ALL
+             SELECT date, to_amount, 0, 0 FROM transactions
+             WHERE to_account_id = ?1 AND type = 'transfer' AND status = 'cleared'
+             UNION ALL
+             SELECT d.date, 0, d.amount, 0 FROM goal_deposits d JOIN goals g ON g.id = d.goal_id
+             WHERE g.account_id = ?1 AND g.reserve = 1 AND g.archived = 0
+             UNION ALL
+             SELECT date, 0, 0, amount FROM goal_deposits WHERE goal_id = ?2 AND ?3 IS NULL
+             UNION ALL
+             SELECT ?3, 0, 0, ?4 WHERE ?3 IS NOT NULL
+         )
+         SELECT day, sum(cash), sum(held), sum(added) FROM changes GROUP BY day ORDER BY day",
+    )?;
+    let mut rows = stmt.query(params![
+        account,
+        goal,
+        deposit.map(|d| d.0),
+        deposit.map(|d| d.1)
+    ])?;
+    let (mut free, mut added) = (i128::from(opening), 0i128);
+    while let Some(row) = rows.next()? {
+        free += i128::from(row.get::<_, i64>(1)?) - i128::from(row.get::<_, i64>(2)?);
+        added += i128::from(row.get::<_, i64>(3)?);
+        if added > 0 && added > free {
+            let day: String = row.get(0)?;
+            return invalid(format!(
+                "к концу дня {day} на счёте не хватит денег для резерва"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -282,26 +352,72 @@ fn deposits_sum(conn: &Connection, goal_id: &str) -> Result<i64> {
     )?)
 }
 
-/// Сколько отложено в резервы на счёте (в валюте счёта).
+/// Сколько отложено в резервы на счёте к сегодняшней дате (в валюте счёта).
 pub fn reserved_on(conn: &Connection, account_id: &str) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(sum(d.amount), 0) FROM goal_deposits d JOIN goals g ON g.id = d.goal_id
-         WHERE g.reserve = 1 AND g.archived = 0 AND g.account_id = ?1",
-        [account_id],
+         WHERE g.reserve = 1 AND g.archived = 0 AND g.account_id = ?1 AND d.date <= ?2",
+        params![account_id, time::today_local()],
         |r| r.get(0),
     )?)
 }
 
-/// Резервы по счетам: id счёта → отложено (в валюте счёта).
+/// Резервы по счетам на сегодня в валюте каждого счёта.
 pub fn reserves_by_account(conn: &Connection) -> Result<Vec<(String, i64)>> {
     let mut stmt = conn.prepare(
         "SELECT g.account_id, COALESCE(sum(d.amount), 0) FROM goals g
-         LEFT JOIN goal_deposits d ON d.goal_id = g.id
+         LEFT JOIN goal_deposits d ON d.goal_id = g.id AND d.date <= ?1
          WHERE g.reserve = 1 AND g.archived = 0 AND g.account_id IS NOT NULL
          GROUP BY g.account_id",
     )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = stmt.query_map([time::today_local()], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) struct ReserveSchedule {
+    pub id: String,
+    pub name: String,
+    /// Зарезервировано к концу дня в валюте счёта. Сегодня включает всю историю.
+    pub balances: Vec<(String, i64)>,
+}
+
+/// Движения внутри цели не записываются в журнал. Сводим их отдельно по дням,
+/// сохраняя изъятия и пополнения только до границы прогноза.
+pub(crate) fn reserve_schedules(
+    conn: &Connection,
+    today: &str,
+    until: &str,
+) -> Result<std::collections::HashMap<String, Vec<ReserveSchedule>>> {
+    let mut stmt = conn.prepare(
+        "WITH changes AS (
+             SELECT g.id, g.name, g.account_id, g.deadline, g.created_at,
+                    max(d.date, ?1) AS day, sum(d.amount) AS delta
+             FROM goals g JOIN goal_deposits d ON d.goal_id = g.id
+             WHERE g.reserve = 1 AND g.archived = 0 AND g.account_id IS NOT NULL AND d.date < ?2
+             GROUP BY g.id, day
+         )
+         SELECT account_id, id, name, day, sum(delta) OVER (PARTITION BY id ORDER BY day)
+         FROM changes ORDER BY deadline IS NULL, deadline, created_at, id, day",
+    )?;
+    let mut result = std::collections::HashMap::<String, Vec<ReserveSchedule>>::new();
+    let mut rows = stmt.query(params![today, until])?;
+    while let Some(row) = rows.next()? {
+        let account = result.entry(row.get(0)?).or_default();
+        let id: String = row.get(1)?;
+        if account.last().is_none_or(|goal| goal.id != id) {
+            account.push(ReserveSchedule {
+                id,
+                name: row.get(2)?,
+                balances: Vec::new(),
+            });
+        }
+        account
+            .last_mut()
+            .unwrap()
+            .balances
+            .push((row.get(3)?, row.get::<_, i64>(4)?.max(0)));
+    }
+    Ok(result)
 }
 
 /// Все цели с прогрессом и прогнозом на `today`.
@@ -532,7 +648,7 @@ pub fn save_with_options(
     let tx = conn.transaction()?;
     let id = match id {
         Some(id) => {
-            update(&tx, id, input)?;
+            update_fields(&tx, id, input, funding.is_some())?;
             id.to_string()
         }
         None => create(&tx, input)?,
@@ -719,6 +835,56 @@ mod tests {
             (g.need_this_period, g.funding_mode.as_deref()),
             (None, None)
         );
+    }
+
+    #[test]
+    fn reserve_withdrawals_never_borrow_future_deposits() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let today = time::today_local();
+        let day = |n| (time::parse_date(&today).unwrap() + Duration::days(n)).to_string();
+        let mut card = accounts::tests::input("Карта", "debit", "RUB", 100_000);
+        card.opening_date = today.clone();
+        let account = accounts::create(c, &card).unwrap();
+        let mut input = goal("Резерв", 100_000, Some(account.clone()), None);
+        input.reserve = true;
+        let id = create(c, &input).unwrap();
+        deposit(c, &id, &day(1), 80_000).unwrap();
+        let unchanged = c.total_changes();
+        assert!(deposit(c, &id, &today, -50_000).is_err());
+        assert_eq!(c.total_changes(), unchanged);
+        assert_eq!(list(c, &today).unwrap()[0].saved, 0);
+        assert_eq!(reserved_on(c, &account).unwrap(), 0);
+        assert_eq!(reserves_by_account(c).unwrap(), [(account.clone(), 0)]);
+        assert_eq!(list(c, &day(1)).unwrap()[0].saved, 80_000);
+
+        deposit(c, &id, &day(2), -60_000).unwrap();
+        deposit(c, &id, &day(3), 60_000).unwrap();
+        // На день снятия денег хватает, но следующий день оказался бы в минусе.
+        assert!(deposit(c, &id, &day(1), -20_001).is_err());
+        deposit(c, &id, &day(1), -20_000).unwrap();
+        assert_eq!(list(c, &day(2)).unwrap()[0].saved, 0);
+        assert_eq!(
+            accounts::balance(c, &account, Some(&today)).unwrap(),
+            100_000
+        );
+    }
+
+    #[test]
+    fn tomorrow_release_does_not_make_more_money_available_today() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let account =
+            accounts::create(c, &accounts::tests::input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let mut input = goal("Резерв", 100_000, Some(account.clone()), None);
+        input.reserve = true;
+        let id = create(c, &input).unwrap();
+        deposit(c, &id, "2026-11-01", 80_000).unwrap();
+        deposit(c, &id, "2026-11-02", -50_000).unwrap();
+        assert!(deposit(c, &id, "2026-11-01", 20_001).is_err());
+        deposit(c, &id, "2026-11-01", 20_000).unwrap();
+        assert_eq!(list(c, "2026-11-01").unwrap()[0].saved, 100_000);
+        assert_eq!(list(c, "2026-11-02").unwrap()[0].saved, 50_000);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::transactions::TxnInput;
 use crate::{bank_import, import_log, money, Error, Result};
 
 pub mod profiles;
+mod repeat_choice;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(
@@ -26,6 +27,7 @@ pub mod profiles;
 pub enum BankImportDecision {
     Add,
     Skip,
+    RememberSkip,
     Link { transaction_id: String },
 }
 
@@ -40,6 +42,22 @@ pub enum OwnerSource {
     Manual,
     Rule,
     Ask,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeConflict {
+    pub remembered: bool,
+    pub can_remember: bool,
+    #[serde(skip)]
+    pub(crate) fingerprint: Option<String>,
+    pub existing_stamp: String,
+    pub existing_stamps: Vec<String>,
+    pub incoming_stamp: String,
+    pub payee: String,
+    // Включены в контрольный отпечаток плана, но не нужны окну.
+    #[serde(skip)]
+    pub(crate) sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +84,9 @@ pub struct Row {
     pub linked_to: Option<String>,
     /// Возможных совпадений, которые попросят подтверждения.
     pub maybe: usize,
+    /// Возможный повтор покупки, если Т-Банк уточнил время на секунду.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_conflict: Option<TimeConflict>,
     /// Строка уже загружена расходом или доходом, а это перевод своих денег:
     /// загрузка сделает ту запись переводом (заметки и теги остаются).
     pub to_transfer: bool,
@@ -174,6 +195,11 @@ fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::Reserve
         p.input.is_some() && p.convert.is_none() && !refunds.iter().any(|r| r.index == *i)
     });
     for (index, (_, row)) in plain.enumerate() {
+        if let Some(conflict) = &row.row.time_conflict {
+            reserved
+                .time_conflicts
+                .insert(index, conflict.sources.len());
+        }
         if row.row.owner_source == Some(OwnerSource::Ask) {
             reserved.review_owners.insert(index);
         } else if row.row.owner_source == Some(OwnerSource::Manual) {
@@ -210,14 +236,6 @@ fn reserved_sources(parsed: &[Parsed], refunds: &Refunds) -> import_log::Reserve
     reserved
 }
 
-fn read_text(path: &Path) -> Result<String> {
-    let bytes = fs::read(path)?;
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-    String::from_utf8(bytes.to_vec()).map_err(|_| {
-        Error::Validation("файл не в кодировке UTF-8: сохраните его как «CSV UTF-8»".into())
-    })
-}
-
 /// Таблица Excel (`.xlsx`, `.xls`, `.ods`): лист, где в первой строке есть
 /// «Дата», «Тип», «Счёт», «Сумма» (иначе первый лист). Даты — `ДД.ММ.ГГГГ`,
 /// числа — с точкой, как их понимает разбор суммы.
@@ -229,9 +247,9 @@ fn is_book(path: &Path) -> bool {
     })
 }
 
-fn book_rows(path: &Path) -> Result<Vec<Vec<String>>> {
-    use calamine::{open_workbook_auto, Data, Reader};
-    let mut book = open_workbook_auto(path)
+fn book_rows(bytes: &[u8]) -> Result<Vec<Vec<String>>> {
+    use calamine::{open_workbook_auto_from_rs, Data, Reader};
+    let mut book = open_workbook_auto_from_rs(std::io::Cursor::new(bytes))
         .map_err(|e| Error::Validation(format!("не удалось открыть Excel: {e}")))?;
     let cell = |d: &Data| match d {
         Data::DateTime(dt) => {
@@ -274,11 +292,14 @@ fn book_rows(path: &Path) -> Result<Vec<Vec<String>>> {
 }
 
 /// Строки файла по шаблону операций: CSV (`;` или `,`) или Excel.
-pub(crate) fn read_table(path: &Path) -> Result<Vec<Vec<String>>> {
+pub(crate) fn read_table(path: &Path, bytes: &[u8]) -> Result<Vec<Vec<String>>> {
     if is_book(path) {
-        return book_rows(path);
+        return book_rows(bytes);
     }
-    let text = read_text(path)?;
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        Error::Validation("файл не в кодировке UTF-8: сохраните его как «CSV UTF-8»".into())
+    })?;
     let first = text.lines().next().unwrap_or("");
     let delimiter = if first.matches(';').count() >= first.matches(',').count() {
         b';'
@@ -520,14 +541,6 @@ pub(crate) fn lookup(conn: &Connection) -> Result<Lookup> {
     })
 }
 
-/// Разбор CSV; строки с неизвестной категорией без похожей попадут в
-/// загрузку только после `create_categories` (сразу — в `parse`).
-pub(crate) fn parse(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>, Refunds)> {
-    let (mut parsed, extra) = parse_full(conn, path)?;
-    create_categories(conn, &mut parsed, &extra.categories)?;
-    Ok((parsed, extra.refunds))
-}
-
 /// Создать недостающие категории и проставить их строкам (`(номер строки в
 /// `parsed`, категория)`). Одинаковые имена создаются один раз.
 pub(crate) fn create_categories(
@@ -593,7 +606,14 @@ pub(crate) fn create_categories(
 
 /// Разбор без записи в базу: строки и категории, которые нужно создать.
 pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>, Extra)> {
-    let mut table = read_table(path)?.into_iter();
+    parse_table(conn, read_table(path, &fs::read(path)?)?)
+}
+
+pub(crate) fn parse_table(
+    conn: &Connection,
+    rows: Vec<Vec<String>>,
+) -> Result<(Vec<Parsed>, Extra)> {
+    let mut table = rows.into_iter();
     let headers: Vec<String> = table
         .next()
         .unwrap_or_default()
@@ -678,6 +698,7 @@ pub(crate) fn parse_full(conn: &Connection, path: &Path) -> Result<(Vec<Parsed>,
             category_source: None,
             source_note: None,
             maybe: 0,
+            time_conflict: None,
         };
         let mut new_cat: Option<NewCategory> = None;
         let mut shown: Option<String> = None;
@@ -1487,16 +1508,26 @@ fn parse_any(
     overrides: &TransferOverrides,
     restore: bool,
 ) -> Result<Parsed3> {
-    if let Some((bank, ops)) = bank_import::read(path)? {
+    let bytes = if fs::metadata(path)?.len() <= bank_import::MAX_FILE {
+        fs::read(path)?
+    } else {
+        Vec::new()
+    };
+    if let Some((bank, ops)) = if bytes.is_empty() {
+        None
+    } else {
+        bank_import::read_bytes(path, &bytes)?
+    } {
         if restore && bank != bank_import::Bank::Tbank {
             return invalid("восстановление счетов относится к выписке Т-Банка");
         }
         if ops.is_empty() {
             return invalid("в выписке нет проведённых операций");
         }
-        let (parsed, extra) = bank_import::parse_with_transfers(
+        let (mut parsed, extra) = bank_import::parse_with_transfers(
             conn, bank, &ops, account_id, self_id, overrides, restore,
         )?;
+        repeat_choice::identify(conn, &mut parsed, &bytes)?;
         return Ok((parsed, extra, Some((bank, ops))));
     }
     if restore || !overrides.is_empty() {
@@ -1693,6 +1724,10 @@ fn describe_plan(
                 (
                     &p.convert,
                     &p.rounding,
+                    p.row
+                        .time_conflict
+                        .as_ref()
+                        .map(|c| (&c.sources, &c.fingerprint)),
                     p.input.as_ref().map(|t| {
                         (
                             &t.account_id,
@@ -1797,6 +1832,18 @@ pub fn import_reviewed(
     self_id: Option<&str>,
     review: BankReview<'_>,
 ) -> Result<import_log::Saved> {
+    import_confirmed(conn, path, skip_errors, account_id, self_id, review, None)
+}
+
+pub fn import_confirmed(
+    conn: &mut Connection,
+    path: &Path,
+    skip_errors: bool,
+    account_id: Option<&str>,
+    self_id: Option<&str>,
+    review: BankReview<'_>,
+    approval: Option<&str>,
+) -> Result<import_log::Saved> {
     let BankReview {
         restore_archived_accounts,
         expected_plan,
@@ -1827,7 +1874,7 @@ pub fn import_reviewed(
             .into_iter()
             .filter(|a| {
                 a.lines.iter().any(|line| match decisions.get(line) {
-                    Some(BankImportDecision::Skip) => false,
+                    Some(BankImportDecision::Skip | BankImportDecision::RememberSkip) => false,
                     Some(BankImportDecision::Link { .. }) => {
                         rounding_targets.get(line).copied() == Some(a.account.id.as_str())
                     }
@@ -1839,7 +1886,10 @@ pub fn import_reviewed(
     } else if restore_archived_accounts || !decisions.is_empty() || !overrides.is_empty() {
         return invalid("сначала проверьте выписку в предпросмотре");
     }
-    let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, decisions)?;
+    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
+    let choices = repeat_choice::resolve(&tx, &data.0, decisions)?;
+    let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, &choices)?;
+    guard.check(&tx, expected_plan, approval)?;
     tx.commit()?;
     Ok(result)
 }
@@ -1881,18 +1931,40 @@ fn apply_parsed(
             "в файле строк с ошибками: {errors}; исправьте их или загрузите только правильные"
         ));
     }
+    // Не меняем даже временно счета и категории, пока не решены все
+    // расхождения времени. Это важно и при загрузке «без строк с ошибками».
+    if parsed.iter().any(|p| {
+        p.row.time_conflict.is_some()
+            && !matches!(
+                decisions.get(&p.row.line),
+                Some(BankImportDecision::Add | BankImportDecision::Skip)
+            )
+    }) {
+        return invalid(crate::import_log::BANK_REVIEW_REQUIRED);
+    }
+    // Если после ручного ответа в выписке остались только повторы, не
+    // создаём новую историю импорта и не переписываем исходное время.
+    let skipped_conflicts = parsed
+        .iter()
+        .filter(|p| {
+            p.row.time_conflict.is_some()
+                && matches!(decisions.get(&p.row.line), Some(BankImportDecision::Skip))
+        })
+        .count();
     // Повтор актуальной аналитической выписки уже целиком учтён.
     // Обычные CSV сохраняют прежний журнал явных попыток загрузки.
     if bank
         .as_ref()
         .is_some_and(|(_, ops)| ops.iter().any(|op| op.in_analytics.is_some()))
         && parsed.iter().all(|p| {
-            p.input.is_none()
+            (p.input.is_none()
                 && p.rounding.is_none()
                 && p.bank_legs.is_empty()
-                && (p.row.duplicate || p.row.error.is_some())
+                && (p.row.duplicate || p.row.error.is_some()))
+                || (p.row.time_conflict.is_some()
+                    && matches!(decisions.get(&p.row.line), Some(BankImportDecision::Skip)))
         })
-        && decisions.is_empty()
+        && decisions.len() == skipped_conflicts
     {
         return Ok(import_log::Saved {
             statement_accounts: statement_dates(conn, &parsed, decisions)?,

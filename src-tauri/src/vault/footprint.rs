@@ -122,13 +122,16 @@ fn subfolder(folder: Folder, name: &str) -> Option<Folder> {
     use Folder::*;
     match (folder, name) {
         (Vault, vault::HISTORY) => Some(History),
+        (Vault, "Пример") => Some(ArchivedVault),
         (ArchivedVault, vault::HISTORY) => Some(ArchivedHistory),
         (Vault, "archive") => Some(Archives),
         (Archives, s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
             Some(ArchivedVault)
         }
         (Vault | ArchivedVault, s)
-            if s == vault::EXCEL || (s.starts_with("Excel (") && s.ends_with(')')) =>
+            if s == vault::EXCEL
+                || (s.starts_with("Excel (") && s.ends_with(')'))
+                || s.starts_with("До синхронизации ") =>
         {
             Some(Excel)
         }
@@ -152,7 +155,7 @@ fn managed_file(folder: Folder, name: &str) -> Option<File> {
             .and_then(|n| n.rsplit_once(" - "))
             .is_some_and(|(stem, stamp)| {
                 !stem.is_empty()
-                    && chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H-%M-%S").is_ok()
+                    && chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H-%M-%S%.f").is_ok()
             }),
         System => {
             if main.starts_with("from-excel-") && main.ends_with(".db") {

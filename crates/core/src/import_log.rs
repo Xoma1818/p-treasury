@@ -104,6 +104,8 @@ pub(crate) struct ReservedSources {
     pub review_owners: HashSet<usize>,
     /// Явный выбор владельца требует отдельного согласия на привязку.
     pub manual_owners: HashSet<usize>,
+    /// Номера обычных покупок и число строк старой выписки со сдвигом времени.
+    pub time_conflicts: HashMap<usize, usize>,
 }
 
 /// Подходящие ручные записи для строки выписки. Если владелец требует
@@ -340,6 +342,11 @@ fn plan(
         .iter()
         .enumerate()
         .map(|(i, t)| {
+            if reserved.time_conflicts.contains_key(&i) {
+                // Это другая банковская строка или повтор. Не привязываем
+                // её автоматически к соседней ручной покупке.
+                return Ok(Vec::new());
+            }
             candidates(
                 conn,
                 t,
@@ -402,6 +409,9 @@ pub(crate) fn marks(
         .into_iter()
         .enumerate()
         .map(|(i, (list, sure))| {
+            if let Some(&count) = reserved.time_conflicts.get(&i) {
+                return Ok(Mark::Doubt(count, Vec::new()));
+            }
             Ok(match (list.first(), sure) {
                 (Some(c), true) => {
                     let s = side(conn, &c.id)?;
@@ -538,6 +548,7 @@ fn write_decisions<'a>(
     inputs: &'a [TxnInput],
     found: &'a [(Vec<Candidate>, bool)],
     review: Option<&BankReview<'_>>,
+    reserved: &ReservedSources,
 ) -> Result<Vec<WriteDecision<'a>>> {
     let mut used_candidates = HashSet::new();
     let mut decisions_used = 0;
@@ -546,7 +557,14 @@ fn write_decisions<'a>(
         .zip(found)
         .enumerate()
         .map(|(i, (input, (candidates, sure)))| {
-            let choice = if *sure {
+            let choice = if reserved.time_conflicts.contains_key(&i) {
+                decisions_used += 1;
+                match review.and_then(|r| r.decisions.get(&r.lines[i])) {
+                    Some(BankImportDecision::Add) => WriteDecision::Add,
+                    Some(BankImportDecision::Skip) => WriteDecision::Skip,
+                    _ => return invalid(BANK_REVIEW_REQUIRED),
+                }
+            } else if *sure {
                 WriteDecision::Link(&candidates[0], true)
             } else if let Some(review) = review.filter(|_| !candidates.is_empty()) {
                 decisions_used += 1;
@@ -569,7 +587,9 @@ fn write_decisions<'a>(
                             })?;
                         WriteDecision::Link(candidate, false)
                     }
-                    None => return invalid(BANK_REVIEW_REQUIRED),
+                    None | Some(BankImportDecision::RememberSkip) => {
+                        return invalid(BANK_REVIEW_REQUIRED)
+                    }
                 }
             } else if input.kind == "transfer" && !candidates.is_empty() {
                 return invalid(BANK_REVIEW_REQUIRED);
@@ -610,7 +630,7 @@ pub(crate) fn save_entries(
         review,
     } = entries;
     let found = plan(conn, bank.is_some(), inputs, reserved, unpaired_own)?;
-    let decisions = write_decisions(inputs, &found, review.as_ref())?;
+    let decisions = write_decisions(inputs, &found, review.as_ref(), reserved)?;
     let skipped = skipped
         + decisions
             .iter()
@@ -1309,6 +1329,13 @@ const SOURCE_KEYS: &str = "(SELECT json_group_array(json_object(
     FROM import_keys WHERE transaction_id = t.id)";
 const OWNER_SOURCE: &str = "(SELECT by_rule FROM transfer_decisions
     WHERE transaction_id=t.id AND account_id=t.account_id)";
+// SQLite 3.54 снимает подтип JSON с результата скалярного подзапроса.
+// Явно передаём массивы в json_object, иначе json_each при отмене получит
+// одну строку со всем списком вместо отдельных идентификаторов.
+const ATTACHED_IDS: &str = "'notes', json((SELECT json_group_array(id) FROM notes
+    WHERE transaction_id = t.id)),
+    'occurrences', json((SELECT json_group_array(id) FROM reminder_occurrences
+    WHERE transaction_id = t.id))";
 
 /// В старом снимке свойства нет. В новом null означает отсутствие ответа,
 /// 0 — ручное решение, 1 — решение по правилу на дату импорта.
@@ -1340,6 +1367,16 @@ fn restore_keys(conn: &Connection, id: &str, source: &str, path: &str) -> Result
     Ok(())
 }
 
+/// Отмена может восстановить исходное зачисление раньше даты объединённого перевода.
+pub fn undo_checked(conn: &mut Connection, id: &str, approval: Option<&str>) -> Result<usize> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
+    let count = undo(&tx, id)?;
+    guard.check_undo(&tx, id, approval)?;
+    tx.commit()?;
+    Ok(count)
+}
+
 /// Запомнить сторону перевода целиком (все колонки и теги) перед удалением.
 fn remember_side(conn: &Connection, transfer: &str, side_id: &str) -> Result<()> {
     let fields = txn_columns(conn)?
@@ -1357,10 +1394,7 @@ fn remember_side(conn: &Connection, transfer: &str, side_id: &str) -> Result<()>
                     json_object(
                       'ownerSource', {OWNER_SOURCE},
                       'keys', json({SOURCE_KEYS}),
-                      'notes', (SELECT json_group_array(id) FROM notes
-                                WHERE transaction_id = t.id),
-                      'occurrences', (SELECT json_group_array(id) FROM reminder_occurrences
-                                      WHERE transaction_id = t.id))
+                      {ATTACHED_IDS})
              FROM transactions t WHERE id = ?2"
         ),
         params![transfer, side_id],
@@ -1522,10 +1556,7 @@ fn remember_convert(
                      WHERE transaction_id = t.id),
                     json_object(
                       'ownerSource', {OWNER_SOURCE},
-                      'notes', (SELECT json_group_array(id) FROM notes
-                                WHERE transaction_id = t.id),
-                      'occurrences', (SELECT json_group_array(id) FROM reminder_occurrences
-                                      WHERE transaction_id = t.id)),
+                      {ATTACHED_IDS}),
                     {SOURCE_KEYS}
              FROM transactions t WHERE id = ?2"
         ),
@@ -2484,6 +2515,23 @@ mod tests {
         assert_eq!(r.suggested, 1);
         let s = suggestions(c).unwrap();
         assert_eq!(s[0].kind, "transfer");
+        // Перевод даст поступление десятого числа, хотя доход пришёл одиннадцатого.
+        c.execute(
+            "INSERT INTO account_reconciliations(account_id,statement_date,balance,revision)
+            VALUES (?1,'2026-10-10',0,'test')",
+            [&tbank],
+        )
+        .unwrap();
+        use crate::reconciliation::edits::{confirm, Selection};
+        let blocked = confirm(
+            c,
+            "import_accept",
+            Selection::Match(&s[0].id),
+            Default::default(),
+            None,
+        )
+        .unwrap_err();
+        assert!(blocked.to_string().starts_with("KAZNA_RECONCILED|"));
         let id = accept(c, &s[0].id).unwrap();
         let (kind, from, to): (String, String, String) = c
             .query_row(
@@ -2622,6 +2670,31 @@ mod tests {
     }
 
     #[test]
+    fn undo_guards_restored_rows_that_precede_the_transfer() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let c = db.conn_mut();
+        let (_, tbank, first, _, transfer) = merged(c, false);
+        c.execute(
+            "UPDATE import_merges SET row_json=json_set(row_json,'$.date','2026-10-09')
+            WHERE json_extract(row_json,'$.account_id')=?1",
+            [&tbank],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO account_reconciliations(account_id,statement_date,balance,revision)
+            VALUES (?1,'2026-10-09',0,'test')",
+            [&tbank],
+        )
+        .unwrap();
+        let first = first.unwrap();
+        let blocked = undo_checked(c, &first, None).unwrap_err().to_string();
+        assert!(blocked.starts_with("KAZNA_RECONCILED|"), "{blocked}");
+        assert!(crate::transactions::get(c, &transfer).is_ok());
+        undo_checked(c, &first, blocked.split('|').nth(1)).unwrap();
+        assert!(crate::transactions::get(c, &transfer).is_err());
+    }
+
+    #[test]
     fn undoing_both_imports_removes_merged_transfer() {
         let db = Storage::open_in_memory().unwrap();
         let c = db.conn();
@@ -2737,6 +2810,73 @@ mod tests {
     fn note_of(c: &Connection) -> Option<String> {
         c.query_row("SELECT transaction_id FROM notes", [], |r| r.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn undoing_conversion_restores_note_and_paid_reminder_to_absorbed_side() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let (a, b) = (account(c, "А"), account(c, "Б"));
+        let out = op(
+            "expense",
+            "2026-10-10",
+            &a,
+            500,
+            &cat(c, "Прочие расходы"),
+            "",
+        );
+        let inc = op(
+            "income",
+            "2026-10-10",
+            &b,
+            500,
+            &cat(c, "Прочие доходы"),
+            "",
+        );
+        let side = transactions::create(c, &out).unwrap();
+        let kept = transactions::create(c, &inc).unwrap();
+        c.execute(
+            "INSERT INTO notes(id,body,transaction_id,created_at,updated_at)
+             VALUES ('n','Оплата',?1,?2,?2)",
+            params![side, time::now_utc()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO reminders(id,title,start_at,created_at,updated_at)
+             VALUES ('r','Оплата','2026-10-10T09:00',?1,?1)",
+            [time::now_utc()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO reminder_occurrences(id,source,reminder_id,scheduled_at,status,transaction_id)
+             VALUES ('p','reminder','r','2026-10-10T09:00','done',?1)",
+            [&side],
+        )
+        .unwrap();
+        let paid = || {
+            c.query_row(
+                "SELECT transaction_id FROM reminder_occurrences WHERE status='done'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        let batch = save(c, Origin::Manual, "both.csv", None, &[], 0).unwrap();
+        let transfer = TxnInput {
+            kind: "transfer".into(),
+            category_id: None,
+            to_account_id: Some(b.clone()),
+            to_amount: Some(out.amount),
+            ..out
+        };
+        convert_to_transfer(c, &batch.import_id, &kept, transfer, Some(&side)).unwrap();
+        assert_eq!(note_of(c).as_ref(), Some(&kept));
+        assert_eq!(paid().as_ref(), Some(&kept));
+        undo(c, &batch.import_id).unwrap();
+        assert_eq!(note_of(c).as_ref(), Some(&side));
+        assert_eq!(paid().as_ref(), Some(&side));
+        assert_eq!((bal(c, &a), bal(c, &b)), (-500, 500));
     }
 
     #[test]

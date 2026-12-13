@@ -100,11 +100,30 @@ fn mark(conn: &Connection, month: &str, category: &str, level: i64) -> Result<()
 /// обновления базы в середине месяца) молча отмечает уже пройденные пороги
 /// текущего месяца: уведомления придут только о новых.
 pub fn pending(conn: &Connection, today: &str) -> Result<Vec<Alert>> {
+    deliver_pending(conn, today, |_| true)
+}
+
+/// При частичном отказе плагина повторяем только непринятые предупреждения.
+pub fn deliver_pending(
+    conn: &Connection,
+    today: &str,
+    send: impl Fn(&Alert) -> bool,
+) -> Result<Vec<Alert>> {
     let seeding = settings::get(conn, SEEDED_KEY)?.is_none();
     if !seeding && !enabled(conn)? {
         return Ok(Vec::new());
     }
     let out = crossed(conn, today)?;
+    for alert in &out {
+        if seeding || send(alert) {
+            for level in [WARN_PERCENT, 100]
+                .into_iter()
+                .filter(|v| *v <= alert.level)
+            {
+                mark(conn, &alert.month, &alert.category_id, level)?;
+            }
+        }
+    }
     if seeding {
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, '1')",
@@ -118,7 +137,7 @@ pub fn pending(conn: &Connection, today: &str) -> Result<Vec<Alert>> {
 /// Служебная отметка: пороги, пройденные до первой проверки, уже отмечены.
 pub const SEEDED_KEY: &str = "budget_alerts_seeded";
 
-/// Пороги, пройденные впервые; найденные сразу отмечаются.
+/// Пороги, о которых ещё не удалось сообщить.
 fn crossed(conn: &Connection, today: &str) -> Result<Vec<Alert>> {
     build(conn, today, |month, category, level| {
         let fresh = if level == 100 {
@@ -128,10 +147,6 @@ fn crossed(conn: &Connection, today: &str) -> Result<Vec<Alert>> {
         };
         if !fresh {
             return Ok(None);
-        }
-        // Сразу за 100 %: предупреждение о 80 % уже не нужно.
-        for lv in [WARN_PERCENT, 100].into_iter().filter(|lv| *lv <= level) {
-            mark(conn, month, category, lv)?;
         }
         Ok(Some(level))
     })
@@ -362,6 +377,7 @@ mod tests {
         assert!(pending(c, today).unwrap().is_empty());
 
         spend(c, &card, &cafe, "2026-10-15", 120_000);
+        assert_eq!(deliver_pending(c, today, |_| false).unwrap().len(), 1);
         let a = pending(c, today).unwrap();
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].level, 80);

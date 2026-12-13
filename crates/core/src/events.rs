@@ -8,6 +8,14 @@ use serde::{Deserialize, Serialize};
 use crate::error::invalid;
 use crate::{currencies, ids, time, Error, Result};
 
+/// У связанного возврата всегда текущее событие покупки, даже если его сняли
+/// после возврата. В txn_by_month нет refund_of, но только у возврата расход
+/// отрицательный. Для остальных строк достаточно поля самого представления.
+pub(crate) const MONTH_EVENT: &str = "CASE WHEN t.type = 'expense' AND t.amount < 0 THEN (
+    SELECT CASE WHEN r.refund_of IS NULL THEN r.event_id ELSE p.event_id END
+    FROM transactions r LEFT JOIN transactions p ON p.id = r.refund_of WHERE r.id = t.id
+) ELSE t.event_id END";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventInput {
@@ -172,10 +180,13 @@ pub fn list(conn: &Connection, today: &str) -> Result<Vec<Event>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut spent = conn.prepare(
-        "SELECT t.amount, a.currency_code, t.date, t.id IN (SELECT id FROM analytics_excluded_transactions)
+        "SELECT CASE WHEN t.refund THEN -t.amount ELSE t.amount END, a.currency_code,
+                COALESCE(t.count_date, t.date), t.id IN (SELECT id FROM analytics_excluded_transactions)
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
-         WHERE t.event_id = ?1 AND t.type = 'expense' AND t.unpaired_own_transfer = 0 AND t.status = 'cleared'",
+         WHERE t.unpaired_own_transfer = 0 AND t.status = 'cleared'
+           AND ((t.event_id = ?1 AND t.refund_of IS NULL AND (t.type = 'expense' OR t.refund = 1))
+                OR t.refund_of IN (SELECT id FROM transactions WHERE event_id = ?1))",
     )?;
     events
         .into_iter()

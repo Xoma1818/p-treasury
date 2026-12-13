@@ -1,4 +1,4 @@
-"""Read-only acceptance check for the installed Kazna 0.42.1 → 0.42.8 upgrade."""
+"""Read-only acceptance check for the installed Kazna upgrade."""
 
 import argparse
 from contextlib import closing
@@ -10,8 +10,15 @@ def quoted(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def verify(db):
-    for schema, version in (("original", 31), ("saved", 31), ("candidate", 32)):
+def verify(db, source, target, app_backup=False):
+    if (source, target) not in ((31, 32), (43, 44), (44, 44), (44, 45)):
+        raise ValueError("Нет проверенного перехода между указанными схемами")
+    versions = {"original": source, "candidate": target}
+    if source != target:
+        versions["saved"] = source
+    if app_backup:
+        versions["preinstall"] = source
+    for schema, version in versions.items():
         if db.execute(f"PRAGMA {schema}.user_version").fetchone() != (version,):
             raise ValueError(f"{schema}: ожидалась версия схемы {version}")
         if db.execute(f"PRAGMA {schema}.integrity_check").fetchall() != [("ok",)]:
@@ -38,12 +45,28 @@ def verify(db):
     if not db.execute("SELECT 1 FROM original.invest_month_plans WHERE mode='amount' LIMIT 1").fetchone():
         raise ValueError("В исходной базе нужен отдельный фиксированный план месяца")
 
-    for schema in ("saved", "candidate"):
-        if tables(schema) != names:
+    for schema in versions.keys() - {"original"}:
+        added = set()
+        extra_columns = {}
+        if schema == "candidate":
+            if target == 32:
+                extra_columns = {"invest_month_plans": ["currency_code"]}
+            elif source == 43:
+                added = {"habit_goal"}
+            elif target == 45:
+                added = {"habit_goal_pause", "habit_goal_history", "subscription_status", "statement_skip"}
+                extra_columns = {
+                    "habit_goal": ["cycle_id", "repeat_accounts", "scope_kind", "tag_id"],
+                    "month_reviews": ["closing_snapshot"],
+                }
+        if tables(schema) != names | added:
             raise ValueError(f"{schema}: изменился состав таблиц с данными")
+        for table in sorted(added):
+            if db.execute(f"SELECT 1 FROM {schema}.{quoted(table)} LIMIT 1").fetchone():
+                raise ValueError(f"{schema}.{table}: миграция создала лишние строки")
         for table in sorted(names):
             old_columns = columns("original", table)
-            expected = old_columns + (["currency_code"] if (schema, table) == ("candidate", "invest_month_plans") else [])
+            expected = old_columns + extra_columns.get(table, [])
             if columns(schema, table) != expected:
                 raise ValueError(f"{schema}.{table}: неожиданный состав полей")
             # GROUP BY со счётчиком обнаруживает и потерю дублирующейся строки.
@@ -53,25 +76,38 @@ def verify(db):
             for left, right in (("original", schema), (schema, "original")):
                 if db.execute(f"{grouped(left)} EXCEPT {grouped(right)} LIMIT 1").fetchone():
                     raise ValueError(f"{schema}.{table}: различаются исходные строки")
-    if db.execute("SELECT 1 FROM candidate.invest_month_plans WHERE currency_code IS NOT NULL LIMIT 1").fetchone():
+    if target == 45:
+        if db.execute("SELECT 1 FROM candidate.habit_goal WHERE cycle_id IS NOT NULL OR "
+                      "repeat_accounts IS NOT NULL OR scope_kind IS NOT 'category' OR tag_id IS NOT NULL LIMIT 1").fetchone():
+            raise ValueError("Миграция изменила область цели")
+        if db.execute("SELECT 1 FROM candidate.month_reviews WHERE closing_snapshot IS NOT NULL LIMIT 1").fetchone():
+            raise ValueError("Миграция приписала старому месяцу новый снимок")
+    if target == 32 and db.execute("SELECT 1 FROM candidate.invest_month_plans WHERE currency_code IS NOT NULL LIMIT 1").fetchone():
         raise ValueError("Миграция назначила валюту месячному плану до подтверждения")
-    print(f"Совпали данные {len(names)} таблиц в предмиграционной копии и рабочей базе. Схема 31 → 32.")
+    print(f"Совпали данные {len(names)} таблиц. Схема {source} → {target}.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("before", "after", "backup"):
+    for name in ("before", "after"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("backup", type=Path, nargs="?")
+    parser.add_argument("--preinstall", type=Path)
+    parser.add_argument("--schemas", type=int, nargs=2, default=(31, 32))
     args = parser.parse_args()
-    files = [path.resolve(strict=True) for path in (args.before, args.after, args.backup)]
+    if (args.schemas[0] != args.schemas[1]) != bool(args.backup):
+        parser.error("Предмиграционная копия нужна только при смене схемы")
+    paths = dict(original=args.before, candidate=args.after, saved=args.backup, preinstall=args.preinstall)
+    paths = {name: path.resolve(strict=True) for name, path in paths.items() if path}
+    files = list(paths.values())
     if any(file.samefile(previous) for i, file in enumerate(files) for previous in files[:i]):
-        raise ValueError("Укажите три разных файла")
+        raise ValueError("Укажите разные файлы")
     with closing(sqlite3.connect("file::memory:?mode=memory", uri=True)) as db:
-        for name, path in zip(("original", "candidate", "saved"), files):
+        for name, path in paths.items():
             db.execute(f"ATTACH DATABASE ? AS {name}", (path.as_uri() + "?mode=ro",))
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        verify(db)
+        verify(db, *args.schemas, app_backup=bool(args.preinstall))
 
 
 if __name__ == "__main__":

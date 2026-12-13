@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type BudgetEvent } from "../lib/api";
 import { addDays, formatDate, today } from "../lib/dates";
-import { formatAmount, parseAmount } from "../lib/money";
+import { parseAmount } from "../lib/money";
 import { useSettings, useCurrencies } from "../lib/queries";
 import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { AmountInput, amountText, Field } from "./Fields";
+import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
+import { CurrencyWarning } from "./FormCurrency";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
 import { Hint } from "./Hint";
@@ -54,7 +56,7 @@ export function EventsCard() {
                   {e.budget != null && (
                     <span className="muted">
                       {" "}
-                      из {formatAmount(e.budget, e.baseMinorUnits)} {e.baseSymbol}
+                      из <Money amount={e.budget} symbol={e.baseSymbol} minorUnits={e.baseMinorUnits} />
                     </span>
                   )}
                 </span>
@@ -93,9 +95,11 @@ export function EventsCard() {
 }
 
 function EventForm({ event, onClose }: { event: BudgetEvent | null; onClose: () => void }) {
-  const base = useSettings().data?.base_currency ?? "RUB";
+  const privacy = useFormAmounts(event?.id ?? "new-event");
+  const base = useSettings().data?.base_currency;
   const currency = useCurrencies().data?.find((c) => c.code === base);
-  const minor = currency?.minorUnits ?? 2;
+  const minor = event?.baseMinorUnits ?? currency?.minorUnits;
+  const symbol = event?.baseSymbol ?? currency?.symbol;
   const [name, setName] = useState(event?.name ?? "");
   const [start, setStart] = useState(event?.startDate ?? today());
   const [end, setEnd] = useState(event?.endDate ?? today());
@@ -107,6 +111,7 @@ function EventForm({ event, onClose }: { event: BudgetEvent | null; onClose: () 
   }, onClose, { singleSubmit: true });
   const remove = useAction(() => api.deleteEvent(event!.id), onClose);
   const submit = () => {
+    if (minor == null) return;
     const b = budget.trim() === "" ? null : parseAmount(budget, minor);
     if (budget.trim() !== "" && (b === null || b <= 0)) return save.setError("Проверьте бюджет");
     save.run(b);
@@ -122,8 +127,10 @@ function EventForm({ event, onClose }: { event: BudgetEvent | null; onClose: () 
           <Field label="С">{(id) => <input id={id} name="eventStart" type="date" value={start} onChange={(e) => setStart(e.target.value)} />}</Field>
           <Field label="По">{(id) => <input id={id} name="eventEnd" type="date" value={end} onChange={(e) => setEnd(e.target.value)} />}</Field>
         </div>
-        <Field label={`Бюджет, ${currency?.symbol ?? "₽"}`} hint="Можно оставить пустым.">
-          {(id) => <AmountInput id={id} name="eventBudget" value={budget} onChange={setBudget} minorUnits={minor} />}
+        {minor == null && <CurrencyWarning />}
+        <FormAmountsToggle privacy={privacy} />
+        <Field label={symbol ? `Бюджет, ${symbol}` : "Бюджет"} hint="Можно оставить пустым.">
+          {(id) => <AmountInput id={id} name="eventBudget" value={budget} onChange={setBudget} minorUnits={minor} concealed={privacy.concealed} disabled={minor == null} />}
         </Field>
         {!event && <p className="muted">Расходы, уже записанные в эти дни, можно будет добавить одной кнопкой. Новые отмечаются в форме операции.</p>}
         <ErrorText error={save.error ?? remove.error} />
@@ -137,7 +144,7 @@ function EventForm({ event, onClose }: { event: BudgetEvent | null; onClose: () 
           <button type="button" className="btn" onClick={onClose}>
             Отмена
           </button>
-          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy}>
+          <button type="submit" className="btn primary" aria-busy={save.busy} data-done={save.done || undefined} disabled={save.busy || minor == null}>
             Сохранить
           </button>
         </div>

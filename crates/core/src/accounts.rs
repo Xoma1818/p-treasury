@@ -313,8 +313,8 @@ pub(crate) fn create_with_id(conn: &Connection, id: &str, input: &AccountInput) 
     Ok(())
 }
 
-/// Изменить счёт. Валюту нельзя менять, если по счёту уже есть операции:
-/// суммы операций записаны в валюте счёта.
+/// Изменить счёт. Суммы, хранящиеся в валюте счёта, нельзя переименовать
+/// в другую валюту вместе с ним.
 pub fn update(conn: &Connection, id: &str, input: &AccountInput) -> Result<()> {
     let (name, invest_kind) = validate(conn, input)?;
     let current = get(conn, id)?;
@@ -322,14 +322,27 @@ pub fn update(conn: &Connection, id: &str, input: &AccountInput) -> Result<()> {
         return invalid("служебный счёт долга меняется в разделе «Долги»");
     }
     if current.currency_code != input.currency_code {
-        let used: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 OR to_account_id = ?1)
-                 OR EXISTS (SELECT 1 FROM bank_leg_versions WHERE account_id = ?1)",
+        let reason: Option<String> = conn.query_row(
+            "SELECT CASE
+                WHEN EXISTS (SELECT 1 FROM transactions WHERE account_id = ?1 OR to_account_id = ?1)
+                  OR EXISTS (SELECT 1 FROM bank_leg_versions WHERE account_id = ?1) THEN 'операции'
+                WHEN EXISTS (SELECT 1 FROM import_deleted WHERE account_id = ?1 OR to_account_id = ?1)
+                  THEN 'удалённые операции из выписки'
+                WHEN EXISTS (SELECT 1 FROM account_values WHERE account_id = ?1) THEN 'оценки стоимости'
+                WHEN EXISTS (SELECT 1 FROM goals WHERE account_id = ?1 AND reserve = 1) THEN 'резервы целей'
+                WHEN EXISTS (SELECT 1 FROM account_reconciliations WHERE account_id = ?1) THEN 'сверки'
+                WHEN EXISTS (SELECT 1 FROM recurring_rules WHERE account_id = ?1 OR to_account_id = ?1)
+                  THEN 'повторяющиеся операции'
+                WHEN EXISTS (SELECT 1 FROM transaction_templates WHERE account_id = ?1 AND amount IS NOT NULL)
+                  THEN 'шаблоны с суммой'
+             END",
             [id],
             |r| r.get(0),
         )?;
-        if used {
-            return invalid("по счёту уже есть операции, поэтому валюту изменить нельзя");
+        if let Some(reason) = reason {
+            return invalid(format!(
+                "по счёту уже есть {reason}, поэтому валюту изменить нельзя"
+            ));
         }
     }
     conn.execute(
@@ -647,11 +660,43 @@ pub fn totals(conn: &Connection, on: &str) -> Result<Totals> {
 /// прибавляются движения по дням: календарь со слоем «Остаток на конец дня»
 /// на 50 000 операций строился 1,2 с (по запросу на каждый день и счёт).
 pub fn totals_on_days(conn: &Connection, dates: &[String]) -> Result<Vec<i64>> {
+    if dates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let base = currencies::base_currency(conn)?;
+    let mut out = vec![0i64; dates.len()];
+    for a in list(conn, true)?.into_iter().filter(|a| a.include_in_total) {
+        let values = values_on_days(conn, &a.id, a.kind == "investment", dates)?;
+        for (i, d) in dates.iter().enumerate() {
+            if let Some(v) = currencies::convert(conn, values[i], &a.currency_code, &base, d)? {
+                out[i] += v;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Суммы в валюте счёта на упорядоченные даты календаря или графика активов.
+/// Первая точка включает всю предысторию, каждое следующее движение читаем один раз.
+pub(crate) fn values_on_days(
+    conn: &Connection,
+    id: &str,
+    investment: bool,
+    dates: &[String],
+) -> Result<Vec<i64>> {
     let (Some(first), Some(last)) = (dates.first(), dates.last()) else {
         return Ok(Vec::new());
     };
-    let base = currencies::base_currency(conn)?;
-    let mut out = vec![0i64; dates.len()];
+    if investment {
+        return dates
+            .iter()
+            .map(|d| crate::invest::value_on(conn, id, d).map(|v| v.0))
+            .collect();
+    }
+    let initial = historical_balance(conn, id, first)?;
+    if first == last {
+        return Ok(vec![initial; dates.len()]);
+    }
     let mut moves = conn.prepare_cached(
         "SELECT date, sum(v) FROM (
              SELECT t.date, CASE t.type WHEN 'income' THEN t.amount
@@ -666,38 +711,24 @@ pub fn totals_on_days(conn: &Connection, dates: &[String]) -> Result<Vec<i64>> {
              UNION ALL
              SELECT opening_date, opening_balance FROM accounts
              WHERE id = ?1 AND opening_date > ?2 AND opening_date <= ?3)
-         GROUP BY date",
+         GROUP BY date ORDER BY date",
     )?;
-    for a in list(conn, true)?.into_iter().filter(|a| a.include_in_total) {
-        let mut per_day: Vec<i64> = Vec::with_capacity(dates.len());
-        if a.kind == "investment" {
-            for d in dates {
-                per_day.push(crate::invest::value_on(conn, &a.id, d)?.0);
+    let mut rows = moves.query(params![id, first, last])?;
+    let mut next = rows.next()?;
+    let mut balance = i128::from(initial);
+    let mut out = Vec::with_capacity(dates.len());
+    for d in dates {
+        while let Some(row) = next {
+            if row.get::<_, String>(0)? > *d {
+                break;
             }
-        } else {
-            let mut bal = historical_balance(conn, &a.id, first)?;
-            let delta: std::collections::HashMap<String, i64> = moves
-                .query_map(params![a.id, first, last], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            for (i, d) in dates.iter().enumerate() {
-                if i > 0 {
-                    // Все дни между соседними датами (даты могут идти с пропусками).
-                    bal += delta
-                        .iter()
-                        .filter(|(k, _)| {
-                            k.as_str() > dates[i - 1].as_str() && k.as_str() <= d.as_str()
-                        })
-                        .map(|(_, v)| *v)
-                        .sum::<i64>();
-                }
-                per_day.push(bal);
-            }
+            balance += i128::from(row.get::<_, i64>(1)?);
+            next = rows.next()?;
         }
-        for (i, d) in dates.iter().enumerate() {
-            if let Some(v) = currencies::convert(conn, per_day[i], &a.currency_code, &base, d)? {
-                out[i] += v;
-            }
-        }
+        out.push(
+            i64::try_from(balance)
+                .map_err(|_| Error::InvalidAmount("слишком большой остаток".into()))?,
+        );
     }
     Ok(out)
 }

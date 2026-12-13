@@ -50,7 +50,7 @@ pub struct HabitCategory {
     pub annual_saving: Option<i64>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spending {
     pub total: i64,
@@ -162,6 +162,11 @@ struct Category {
     spending: Spending,
     receipts: BTreeSet<String>,
     spread: bool,
+    // В расчёте цели тот же алгоритм собирает группы по дням, чтобы
+    // не перечитывать журнал для каждой промежуточной даты.
+    accounts: BTreeSet<String>,
+    missing: BTreeSet<String>,
+    payment_ids: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -178,7 +183,6 @@ struct Receipt {
 struct PeriodData {
     categories: BTreeMap<String, Category>,
     receipts: BTreeMap<String, Receipt>,
-    goal_accounts: BTreeSet<String>,
 }
 
 fn collect(
@@ -187,11 +191,16 @@ fn collect(
     to: &str,
     base: &str,
     missing: &mut BTreeSet<String>,
-    goal_category: Option<&str>,
+    goal: Option<goal::Filter<'_>>,
 ) -> Result<PeriodData> {
     // У обычной покупки и первой доли part = 0, дата равна дате списания.
     // Исходная сумма из transactions нужна лишь для этого первого появления.
-    let mut stmt = conn.prepare(
+    let condition = match &goal {
+        Some(filter) => filter.scope.condition(conn)?,
+        None => "?3 IS NULL".to_owned(),
+    };
+    let key = goal.as_ref().map(|filter| filter.scope.key());
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.date, t.amount, a.currency_code, COALESCE(c.parent_id, c.id),
                 COALESCE(p.name, c.name), t.id, t.split_id, t.payee, t.part,
                 t.spread_months IS NOT NULL, t.debt_id IS NOT NULL, tx.refund, tx.amount, t.account_id
@@ -200,24 +209,39 @@ fn collect(
            JOIN categories c ON c.id = t.category_id
            LEFT JOIN categories p ON p.id = c.parent_id
           WHERE t.status = 'cleared' AND t.type = 'expense' AND t.date BETWEEN ?1 AND ?2
-            AND (?3 IS NULL OR COALESCE(c.parent_id, c.id) = ?3)",
-    )?;
-    let mut rows = stmt.query(params![from, to, goal_category])?;
+            AND {condition}",
+    ))?;
+    let mut rows = stmt.query(params![from, to, key])?;
     let mut data = PeriodData::default();
     let mut rates = currencies::PeriodRates::new(base);
     while let Some(row) = rows.next()? {
-        if goal_category.is_some() {
-            data.goal_accounts.insert(row.get(13)?);
-        }
         let date: String = row.get(0)?;
+        let group = if let Some(filter) = &goal {
+            if filter.dates.binary_search(&date).is_err() {
+                continue;
+            }
+            let day = data.categories.entry(date.clone()).or_default();
+            day.accounts.insert(row.get(13)?);
+            if filter.include_ids {
+                day.payment_ids.insert(row.get(5)?);
+            }
+            date.clone()
+        } else {
+            row.get(3)?
+        };
         let amount: i64 = row.get(1)?;
         let currency: String = row.get(2)?;
         let Some(value) = rates.convert(conn, amount, &currency, &date)? else {
+            if let Some(day) = data.categories.get_mut(&group).filter(|_| goal.is_some()) {
+                day.missing.insert(currency.clone());
+            }
             missing.insert(currency);
             continue;
         };
-        let cat = data.categories.entry(row.get(3)?).or_default();
-        cat.name = row.get(4)?;
+        let cat = data.categories.entry(group).or_default();
+        if goal.is_none() {
+            cat.name = row.get(4)?;
+        }
         let s = &mut cat.spending;
         add(&mut s.total, value)?;
         if row.get::<_, bool>(11)? {
@@ -236,6 +260,7 @@ fn collect(
         let original: i64 = row.get(12)?;
         let paid = if spread {
             let Some(v) = rates.convert(conn, original, &currency, &date)? else {
+                cat.missing.insert(currency.clone());
                 missing.insert(currency);
                 continue;
             };
@@ -249,6 +274,9 @@ fn collect(
             .get::<_, Option<String>>(6)?
             .map_or_else(|| id.clone(), |split| format!("split:{split}"));
         cat.receipts.insert(key.clone());
+        if goal.is_some() {
+            continue;
+        }
         let entry = data.receipts.entry(key).or_default();
         entry.date = date;
         entry.payee = row
@@ -476,7 +504,7 @@ pub fn report(
         recurring = subscriptions::list(conn, to)?
             .items
             .into_iter()
-            .filter(|s| !s.hidden && s.last_date.as_str() >= from)
+            .filter(|s| s.state == "active" && !s.hidden && s.last_date.as_str() >= from)
             .filter(|s| {
                 s.payment_ids.last().is_some_and(|id| {
                     ids.contains(id.as_str())

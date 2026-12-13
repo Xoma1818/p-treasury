@@ -556,6 +556,12 @@ pub fn clear(conn: &mut Connection) -> Result<()> {
         "transactions",
         "debts",
         "recurring_rules",
+        "month_reviews",
+        "subscription_visibility",
+        "statement_skip",
+        "subscription_status",
+        "habit_goal_history",
+        "habit_goal_pause",
         "habit_goal",
         "categories",
         "accounts",
@@ -569,7 +575,12 @@ pub fn clear(conn: &mut Connection) -> Result<()> {
     settings::set(&tx, "demo_data", "0")?;
     crate::invest::set_plan(&tx, "", 0)?;
     tx.execute(
-        "UPDATE settings SET value = '' WHERE key = 'last_backup_at'",
+        "UPDATE settings SET value='' WHERE key IN ('last_backup_at', 'vault_synced_at',
+          'vault_error', 'backup_verified_at', 'backup_verified_path', 'backup_verified_info', 'backup_verify_error')",
+        [],
+    )?;
+    tx.execute(
+        "DELETE FROM settings WHERE key IN ('vault_owner', 'backup_verify_failed_at')",
         [],
     )?;
     tx.commit()?;
@@ -652,8 +663,22 @@ mod tests {
         let category = cat(db.conn(), "Общепит", "expense").unwrap();
         let day = "2026-10-20";
         crate::habits::goal::start(db.conn_mut(), &category, day, 0, day).unwrap();
+        settings::set(db.conn(), "vault_synced_at", "2026-10-20T01:00:00Z").unwrap();
+        crate::month_review::close(db.conn(), "2026-09", "2026-10-20", Some("Учебный месяц"))
+            .unwrap();
         clear(db.conn_mut()).unwrap();
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM month_reviews", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         let c = db.conn();
+        assert_eq!(
+            settings::get(c, "vault_synced_at").unwrap().as_deref(),
+            Some("")
+        );
         assert!(crate::habits::goal::view(c, None, day).unwrap().is_none());
         assert!(!onboarding::is_done(c).unwrap() && !is_demo(c).unwrap());
         assert!(accounts::list(c, true).unwrap().is_empty());

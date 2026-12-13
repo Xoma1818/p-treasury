@@ -56,30 +56,44 @@ pub struct UsualReport {
     pub missing_rates: Vec<String>,
 }
 
+/// Один проход по представлению с возвратами и долями вместо отдельного
+/// прохода для каждого месяца. Отрезки идут от текущего к самому раннему.
 fn sums(
     conn: &Connection,
-    from: &str,
-    to: &str,
+    periods: &[(String, String)],
     base: &str,
     missing: &mut Vec<String>,
-) -> Result<HashMap<String, i64>> {
-    let mut stmt = conn.prepare(
+) -> Result<Vec<HashMap<String, i64>>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.category_id, t.date, t.amount, a.currency_code FROM txn_by_month t
          JOIN accounts a ON a.id = t.account_id
-         WHERE t.status = 'cleared' AND t.type = 'expense' AND t.event_id IS NULL
+         WHERE t.status = 'cleared' AND t.type = 'expense' AND {} IS NULL
            AND t.date BETWEEN ?1 AND ?2",
-    )?;
-    let rows: Vec<(String, String, i64, String)> = stmt
-        .query_map(params![from, to], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut out: HashMap<String, i64> = HashMap::new();
-    for (cat, date, amount, cur) in rows {
-        match currencies::convert(conn, amount, &cur, base, &date)? {
-            Some(v) => *out.entry(cat).or_default() += v,
-            None if !missing.contains(&cur) => missing.push(cur),
+        crate::events::MONTH_EVENT
+    ))?;
+    let mut rows = stmt.query(params![periods[periods.len() - 1].0, periods[0].1])?;
+    let mut out = vec![HashMap::new(); periods.len()];
+    let mut missing_by_period = vec![Vec::new(); periods.len()];
+    while let Some(row) = rows.next()? {
+        let date: String = row.get(1)?;
+        // После сегодняшнего дня месяца до начала следующего есть пропуск.
+        let Some(i) = periods
+            .iter()
+            .position(|(from, to)| from <= &date && &date <= to)
+        else {
+            continue;
+        };
+        let cur: String = row.get(3)?;
+        match currencies::convert(conn, row.get(2)?, &cur, base, &date)? {
+            Some(v) => *out[i].entry(row.get(0)?).or_default() += v,
+            None if !missing_by_period[i].contains(&cur) => missing_by_period[i].push(cur),
             None => {}
+        }
+    }
+    // Сохраняем порядок предупреждений, начиная с текущего месяца.
+    for code in missing_by_period.into_iter().flatten() {
+        if !missing.contains(&code) {
+            missing.push(code);
         }
     }
     Ok(out)
@@ -104,27 +118,30 @@ pub fn compare(conn: &Connection, month: &str, today: &str) -> Result<UsualRepor
         p.end.clone()
     };
     let offset = (time::parse_date(&to)? - time::parse_date(&p.start)?).num_days();
-    let mut missing = Vec::new();
-    let now = sums(conn, &p.start, &to, &base, &mut missing)?;
-
+    let mut periods = vec![(p.start.clone(), to.clone())];
     let first: Option<String> = conn.query_row(
         "SELECT min(date) FROM transactions WHERE type IN ('expense', 'income') AND status = 'cleared'",
         [],
         |r| r.get(0),
     )?;
-    let mut past: HashMap<String, i64> = HashMap::new();
-    let mut counted = 0i64;
     for k in 1..=HISTORY {
         let mp = budgets::period(&budgets::shift_month(month, -k)?, sd)?;
         if first.as_deref().is_none_or(|f| mp.end.as_str() < f) {
             continue;
         }
-        counted += 1;
         let end = (time::parse_date(&mp.start)? + Duration::days(offset))
             .to_string()
             .min(mp.end.clone());
-        for (cat, v) in sums(conn, &mp.start, &end, &base, &mut missing)? {
-            *past.entry(cat).or_default() += v;
+        periods.push((mp.start, end));
+    }
+    let mut missing = Vec::new();
+    let totals = sums(conn, &periods, &base, &mut missing)?;
+    let now = &totals[0];
+    let counted = (totals.len() - 1) as i64;
+    let mut past: HashMap<String, i64> = HashMap::new();
+    for period in &totals[1..] {
+        for (cat, v) in period {
+            *past.entry(cat.clone()).or_default() += v;
         }
     }
 
@@ -139,7 +156,7 @@ pub fn compare(conn: &Connection, month: &str, today: &str) -> Result<UsualRepor
                 .sum()
         };
         for c in cats.iter().filter(|c| c.kind == "expense") {
-            let current = total_of(&now, &c.id);
+            let current = total_of(now, &c.id);
             let usual = total_of(&past, &c.id) / counted;
             if current == 0 && usual == 0 {
                 continue;
@@ -209,7 +226,7 @@ mod tests {
         .unwrap()
     }
 
-    fn spend(c: &Connection, card: &str, cat: &str, date: &str, amount: i64) {
+    fn spend(c: &Connection, card: &str, cat: &str, date: &str, amount: i64) -> String {
         transactions::create(
             c,
             &TxnInput {
@@ -224,7 +241,45 @@ mod tests {
                 note: None,
             },
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn shifted_periods_keep_refunds_shares_and_rates_on_their_own_dates() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        categories::seed_defaults(c).unwrap();
+        crate::settings::set(c, "month_start_day", "25").unwrap();
+        let rub = accounts::create(c, &input("Карта", "debit", "RUB", 0)).unwrap();
+        let usd = accounts::create(c, &input("Доллары", "cash", "USD", 0)).unwrap();
+        let cafe = cat(c, "Общепит");
+        let spread = spend(c, &rub, &cafe, "2026-07-26", 301);
+        transactions::set_spread(c, &spread, Some(3)).unwrap();
+        let of = spend(c, &rub, &cafe, "2026-09-26", 599);
+        crate::refunds::create(
+            c,
+            &crate::refunds::RefundInput {
+                of,
+                date: "2026-11-01".into(),
+                amount: 300,
+                account_id: None,
+                in_purchase_month: true,
+                note: None,
+            },
+        )
         .unwrap();
+        spend(c, &usd, &cafe, "2026-09-25", 100); // Без курса.
+        spend(c, &rub, &cafe, "2026-10-12", 999); // Вне сравниваемого отрезка.
+        currencies::set_rate(c, "2026-10-25", "USD", "RUB", "90").unwrap();
+        currencies::set_rate(c, "2026-11-02", "USD", "RUB", "91").unwrap();
+        spend(c, &usd, &cafe, "2026-10-25", 120);
+        spend(c, &usd, &cafe, "2026-11-02", 100);
+        let report = compare(c, "2026-11", "2026-11-03").unwrap();
+        let row = report.items.iter().find(|r| r.category_id == cafe).unwrap();
+        assert_eq!(report.months_counted, 3);
+        assert_eq!(row.current, 120 * 90 + 100 * 91);
+        assert_eq!(row.usual, (301 + 599 - 300) / 3);
+        assert_eq!(report.missing_rates, ["USD"]);
     }
 
     #[test]

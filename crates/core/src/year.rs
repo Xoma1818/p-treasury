@@ -4,12 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::Datelike;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 
 use crate::error::invalid;
 use crate::reports::{self, CategoryItem, MonthRow};
-use crate::{currencies, Result};
+use crate::{budgets, currencies, Result};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,15 +70,24 @@ pub fn review(conn: &Connection, year: i32, today: &str) -> Result<YearReview> {
     if to < from {
         return invalid(format!("{year} год ещё не начался"));
     }
-    let base = currencies::base_currency(conn)?;
-    let sum = reports::period_summary(conn, &from, &to)?;
+    // У итогов года календарные границы независимо от начала бюджетного месяца.
+    let last_month = crate::time::parse_date(&to)?.month();
+    let mut periods = Vec::new();
+    for month in 1..=last_month {
+        let mut period = budgets::period(&format!("{year}-{month:02}"), 1)?;
+        if month == last_month {
+            period.end = to.clone();
+        }
+        periods.push(period);
+    }
+    let sum = reports::by_periods(conn, periods, &Default::default())?;
+    let base = sum.base_currency;
     let prev = reports::period_summary(
         conn,
         &format!("{}-01-01", year - 1),
         &format!("{}{}", year - 1, &to[4..]),
     )?;
-    let last_month = &to[..7];
-    let months = reports::by_month(conn, &format!("{year}-01"), last_month)?.months;
+    let months = sum.months;
     let with_data = months.iter().filter(|m| m.income != 0 || m.expense != 0);
     let best_month = with_data
         .clone()

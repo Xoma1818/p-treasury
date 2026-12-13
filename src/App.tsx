@@ -8,7 +8,7 @@ import { FINE_KEY, notifyFine } from "./lib/fine";
 import { LOOK_KEY, savedLook, showLook } from "./lib/look";
 import { actionFor, comboOf, KEYS_KEY, notifyKeys, usable, useKeyMap } from "./lib/keymap";
 import { ADD_KEY, NAV_KEY, navSections, notifyNav, savedNav } from "./lib/navLayout";
-import { loadPrefs, prefsLoaded, prefsToApply, uiPrefsReadRevision } from "./lib/uiPrefs";
+import { loadPrefs, prefsLoaded, prefsToApply, prefsWrite, retryPrefs, uiPrefsReadRevision } from "./lib/uiPrefs";
 import { applyTheme, savedTheme } from "./lib/theme";
 import { applyScale, savedScale } from "./lib/scale";
 import { useModules } from "./lib/modules";
@@ -17,6 +17,8 @@ import { AutoRates } from "./components/AutoRates";
 import { DemoBanner } from "./components/DemoBanner";
 import { MissedReminders } from "./components/MissedReminders";
 import { Palette } from "./components/Palette";
+import { navigateFromShortcut } from "./components/Modal";
+import { CurrencyWarning } from "./components/FormCurrency";
 import { HotkeysHelp, UndoBar } from "./components/Convenience";
 import { JournalActionsSlot } from "./components/SelectionBar";
 import { UpdatePrompt } from "./components/DataTools";
@@ -75,6 +77,7 @@ export function App() {
   const settingsSnapshot = useSettingsSnapshot().data;
   const togglePrivacy = useAmountPrivacyToggle();
   const privacyFailed = useStore(amountPrivacy.state, s => s.failed);
+  const prefsFailed = useStore(prefsWrite, s => s.failed);
   // Г13: настройки вида — копия в базе; после восстановления копии берём их оттуда.
   // Копия вида в базе: при запуске и после восстановления копии в открытой программе.
   useEffect(() => {
@@ -104,15 +107,15 @@ export function App() {
   // по умолчанию Ctrl+N расход, Ctrl+T перевод, Ctrl+K поиск по всему, Ctrl+F поиск, Ctrl+H суммы, F1 справка.
   const keyMap = useKeyMap();
   useEffect(() => {
-    // У формы импорта, восстановления или обновления свой фокус и несохранённый ввод.
-    const navigationLocked = () => document.querySelector('.settings-screen [aria-modal="true"], form[data-write-pending]') !== null;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       if (e.ctrlKey && !e.altKey && !e.shiftKey) {
         const n = Number(e.key);
         const menu = navSections(savedNav(), sectionOn);
         if (n >= 1 && n <= 9 && menu[n - 1]) {
           e.preventDefault();
-          if (!navigationLocked() && useUi.getState().section !== menu[n - 1].id) go(menu[n - 1].id);
+          const target = menu[n - 1].id;
+          if (!e.repeat && useUi.getState().section !== target) navigateFromShortcut(() => go(target));
           return;
         }
       }
@@ -120,14 +123,16 @@ export function App() {
       const action = combo && usable(combo) ? actionFor(keyMap, combo) : null;
       if (!action) return;
       e.preventDefault();
-      if (action !== "hideAmounts" && navigationLocked()) return;
-      if (action === "help") setHelp(true);
-      else if (action === "newExpense") openTxnForm({ mode: "new", type: "expense" });
-      else if (action === "newIncome") openTxnForm({ mode: "new", type: "income" });
-      else if (action === "newTransfer") openTxnForm({ mode: "new", type: "transfer" });
-      else if (action === "hideAmounts" && !e.repeat) togglePrivacy();
-      else if (action === "palette") setPalette(true);
-      else if (action === "search") focusSearch(go);
+      if (e.repeat) return;
+      if (action === "hideAmounts") return togglePrivacy();
+      navigateFromShortcut(() => {
+        if (action === "help") setHelp(true);
+        else if (action === "newExpense") openTxnForm({ mode: "new", type: "expense" });
+        else if (action === "newIncome") openTxnForm({ mode: "new", type: "income" });
+        else if (action === "newTransfer") openTxnForm({ mode: "new", type: "transfer" });
+        else if (action === "palette") setPalette(true);
+        else if (action === "search") focusSearch(go);
+      });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -155,6 +160,13 @@ export function App() {
       <Sidebar />
       <main className="content" data-section={section}>
         {privacyFailed && <p className="error" role="alert">Не удалось сохранить настройку видимости. Суммы скрыты.</p>}
+        {prefsFailed && (
+          <p className="error" role="alert">
+            Не удалось сохранить настройки оформления в бюджете.{" "}
+            <button type="button" className="link" onClick={retryPrefs}>Повторить сохранение</button>
+          </p>
+        )}
+        <CurrencyWarning />
         <DemoBanner />
         <JournalActionsSlot.Provider value={actionsSlot}>
           <CrashGuard key={`${section}-${visit}`} inline>

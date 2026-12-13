@@ -588,9 +588,9 @@ impl<'a> Bridge<'a> {
             return invalid("Не удалось объяснить разницу с отчётом Kazna.");
         }
         Ok(Comparison {
-            income: sums.income,
-            expense: sums.expense,
-            net: sums.total,
+            income: exact(sums.income.into())?,
+            expense: exact(sums.expense.into())?,
+            net: exact(sums.total.into())?,
             to_report: exact(delta)?,
             reasons,
             missing_rates: sums.missing_rates,

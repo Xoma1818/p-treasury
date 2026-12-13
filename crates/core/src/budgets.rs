@@ -13,6 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::error::invalid;
+use crate::events::MONTH_EVENT;
 use crate::{categories, currencies, ids, settings, time, Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -251,8 +252,8 @@ fn current_budget_period(conn: &Connection, id: &str) -> Result<Period> {
     period(&month, start_day(conn)?)
 }
 
-/// Общий отбор для факта категории и его расшифровки в журнале.
-pub(crate) const ACTUAL_SCOPE: &str = "t.event_id IS NULL AND t.account_id NOT IN (
+/// Общий отбор счетов для факта категории, событий и расшифровки в журнале.
+pub(crate) const ACCOUNT_SCOPE: &str = "t.account_id NOT IN (
     SELECT value FROM json_each(COALESCE(
         (SELECT value FROM settings WHERE key = 'budget_excluded_accounts'), '[]')))";
 
@@ -267,7 +268,7 @@ fn actuals(
         "SELECT t.category_id, t.date, t.amount, a.currency_code FROM txn_by_month t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type IN ('expense', 'income')
-           AND {ACTUAL_SCOPE} AND t.date BETWEEN ?1 AND ?2"
+           AND {MONTH_EVENT} IS NULL AND {ACCOUNT_SCOPE} AND t.date BETWEEN ?1 AND ?2"
     ))?;
     let rows = stmt.query_map(params![p.start, p.end], |r| {
         Ok((
@@ -298,14 +299,12 @@ fn event_expense(
     currency: &str,
     missing: &mut Vec<String>,
 ) -> Result<i64> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT t.date, t.amount, a.currency_code FROM txn_by_month t
          JOIN accounts a ON a.id = t.account_id
-         WHERE t.status = 'cleared' AND t.type = 'expense' AND t.event_id IS NOT NULL
-           AND t.account_id NOT IN (SELECT value FROM json_each(
-               COALESCE((SELECT value FROM settings WHERE key = 'budget_excluded_accounts'), '[]')))
-           AND t.date BETWEEN ?1 AND ?2",
-    )?;
+         WHERE t.status = 'cleared' AND t.type = 'expense' AND {MONTH_EVENT} IS NOT NULL
+           AND {ACCOUNT_SCOPE} AND t.date BETWEEN ?1 AND ?2"
+    ))?;
     let rows = stmt.query_map(params![p.start, p.end], |r| {
         Ok((
             r.get::<_, String>(0)?,

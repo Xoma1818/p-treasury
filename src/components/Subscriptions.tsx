@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { api, SUB_PERIODS, type Subscription } from "../lib/api";
+import { api, SUB_PERIODS, type Subscription, type SubscriptionState } from "../lib/api";
 import { addDays, formatDate, today } from "../lib/dates";
 import { type TxnJump, useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
@@ -31,7 +31,9 @@ function Next({ date }: { date: string }) {
 const seriesId = (s: Subscription) => `sub-${s.currencyCode}-${s.key}`;
 type OpenPayments = (filter: TxnJump, source: string) => void;
 
-function Row({ s, openOperations, onHide, busy }: { s: Subscription; openOperations?: OpenPayments; onHide?: (s: Subscription) => void; busy?: boolean }) {
+type ChangeState = (s: Pick<Subscription, "key" | "currencyCode">, status: SubscriptionState) => void;
+
+function Row({ s, openOperations, onHide, onChange, busy }: { onChange?: ChangeState; s: Subscription; openOperations?: OpenPayments; onHide?: (s: Subscription) => void; busy?: boolean }) {
   const showTransactions = useUi((u) => u.showTransactions);
   const openPayments = () => {
     const filter = { subscription: { key: s.key, currencyCode: s.currencyCode } };
@@ -65,9 +67,15 @@ function Row({ s, openOperations, onHide, busy }: { s: Subscription; openOperati
         </span>
       </span>
       {onHide && (
-        <button className="link" onClick={() => onHide(s)} disabled={busy} data-testid="sub-hide">
-          {s.hidden ? "Вернуть" : "Не подписка"}
-        </button>
+        <div className="sub-controls">
+          <button type="button" className="link" onClick={() => onHide(s)} disabled={busy} data-testid="sub-hide">
+            {s.hidden ? "Вернуть" : "Не подписка"}
+          </button>
+          {!s.hidden && onChange && <>
+            <button type="button" className="link" disabled={busy} onClick={() => onChange(s, "paused")}>Пауза</button>
+            <button type="button" className="link" disabled={busy} onClick={() => onChange(s, "cancelled")}>Отменил у сервиса</button>
+          </>}
+        </div>
       )}
     </li>
   );
@@ -77,7 +85,7 @@ function Row({ s, openOperations, onHide, busy }: { s: Subscription; openOperati
 export function SubscriptionsCard() {
   const data = useSubscriptions().data;
   const openReport = useUi((u) => u.openReport);
-  const visible = data?.items.filter((s) => !s.hidden) ?? [];
+  const visible = data?.items.filter((s) => !s.hidden && s.state === "active") ?? [];
   // Что спишется сегодня или завтра — первым, остальное по стоимости в год.
   const soon = addDays(today(), 1);
   const first = [...visible.filter((s) => s.nextDate <= soon), ...visible.filter((s) => s.nextDate > soon)];
@@ -92,6 +100,9 @@ export function SubscriptionsCard() {
           Все подписки
         </button>
       </div>
+      {data?.tracked.some(w => w.charges.length) && (
+        <button type="button" className="link" onClick={() => openReport("subs")}>Проверьте списания после паузы или отмены</button>
+      )}
       {visible.length === 0 ? (
         <p className="muted">Регулярных платежей пока не видно. Они появятся, когда одна и та же трата повторится хотя бы три раза.</p>
       ) : (
@@ -123,10 +134,12 @@ export function SubscriptionsReport({ openOperations, showHidden, setShowHidden 
   openOperations: OpenPayments; showHidden: boolean; setShowHidden: (value: boolean) => void;
 }) {
   const data = useSubscriptions().data;
+  const change = useAction((s: Pick<Subscription, "key" | "currencyCode">, status: SubscriptionState) =>
+    api.setSubscriptionState(s.key, s.currencyCode, status), undefined, { singleSubmit: true });
   const hide = useAction((s: Subscription) => api.hideSubscription(s.key, s.currencyCode, !s.hidden));
   if (!data) return null;
   const hiddenCount = data.items.filter((s) => s.hidden).length;
-  const items = data.items.filter((s) => showHidden || !s.hidden);
+  const items = data.items.filter((s) => s.state === "active" && (showHidden || !s.hidden));
   return (
     <div className="card" data-testid="subs">
       <div className="screen-head">
@@ -151,12 +164,27 @@ export function SubscriptionsReport({ openOperations, showHidden, setShowHidden 
           ≈ <BaseMoney amount={data.monthlyTotal} /> в месяц
         </span>
       </div>
+      <p className="hint">Пауза и отмена убирают подписку из прогноза Kazna. Отключите саму подписку в сервисе. Платежи в календаре останутся.</p>
+      {data.tracked.map(w => {
+        const source = `tracked-${w.currencyCode}-${w.key}`;
+        return <div key={source} className="sub-watch">
+          <div><strong>{w.payee}</strong> · {w.currencyCode} · {w.state === "paused" ? "На паузе" : "Отменена"} с {formatDate(w.markedOn)}</div>
+          {w.charges.length > 0 && <>
+            <button className="link" type="button" data-report-source={source} onClick={() => openOperations({ paymentIds: w.charges }, source)}>
+              Проверить новые списания у получателя ({w.chargeCount})
+            </button>
+            <button className="btn" type="button" disabled={change.busy} onClick={() => change.run(w, w.state)}>Проверил до сегодня</button>
+          </>}
+          <button type="button" className="btn" disabled={change.busy} onClick={() => change.run(w, "active")}>Снять отметку</button>
+        </div>;
+      })}
+      <ErrorText error={change.error} />
       {items.length === 0 ? (
         <p className="muted">Регулярных платежей не найдено. Нужно хотя бы три платежа одному получателю с ровным шагом (для годовых — два).</p>
       ) : (
         <ul className="subs-list">
           {items.map((s) => (
-            <Row key={seriesId(s)} s={s} openOperations={openOperations} onHide={hide.run} busy={hide.busy} />
+            <Row key={seriesId(s)} s={s} openOperations={openOperations} onHide={hide.run} onChange={change.run} busy={hide.busy || change.busy} />
           ))}
         </ul>
       )}

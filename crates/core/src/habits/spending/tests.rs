@@ -6,6 +6,8 @@ use crate::storage::Storage;
 use crate::transactions::{self, TxnInput};
 use crate::{categories, debts, settings};
 
+mod progress;
+
 fn setup() -> (Storage, String) {
     let db = Storage::open_in_memory().unwrap();
     categories::seed_defaults(db.conn()).unwrap();

@@ -16,7 +16,8 @@ pub fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 pub fn all(conn: &Connection) -> Result<BTreeMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
+    let mut stmt =
+        conn.prepare("SELECT key, value FROM settings WHERE key <> 'vault_owner' ORDER BY key")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -24,6 +25,9 @@ pub fn all(conn: &Connection) -> Result<BTreeMap<String, String>> {
 /// Изменить существующую настройку. Неизвестный ключ — ошибка, чтобы опечатка
 /// в UI не создавала мусорных записей.
 pub fn set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    if key == "vault_owner" {
+        return Err(Error::UnknownSetting(key.to_string()));
+    }
     validate(key, value)?;
     let changed = conn.execute(
         "UPDATE settings SET value = ?2 WHERE key = ?1",

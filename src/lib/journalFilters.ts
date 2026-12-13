@@ -24,6 +24,7 @@ export function journalTransactionFilter({ subscription, withoutTransfers, inclu
     delete filter.counted;
     delete filter.budgetMonth;
   }
+  if (!filter.counted) delete filter.countedDates;
   if (subscription) filter.paymentIds = paymentIds ?? [];
   if (withoutTransfers) {
     filter.types = filter.types?.length ? filter.types.filter((type) => type !== "transfer") : WITHOUT_TRANSFERS;

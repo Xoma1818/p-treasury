@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { AmountInput, Field } from "./Fields";
+import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
 import { api, TXN_TYPES, type Account } from "../lib/api";
@@ -10,6 +11,7 @@ import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 
 export function ReconcileAccount({ account, onClose }: { account: Account; onClose: () => void }) {
+  const privacy = useFormAmounts(account.id);
   const [actual, setActual] = useState("");
   const maxDate = today();
   const [date, setDate] = useState(maxDate);
@@ -47,19 +49,20 @@ export function ReconcileAccount({ account, onClose }: { account: Account; onClo
   };
 
   return (
-    <Modal title={`Сверка: ${account.name}`} onClose={onClose} dismissDisabled={busy} wide={showRows}>
+    <Modal title={`Сверка: ${account.name}`} onClose={onClose} dismissDisabled={busy} wide={showRows} guardUnsaved>
       <form className="form" onSubmit={(e) => {
         e.preventDefault();
         if (quote && value !== null && diff === 0 && !busy && !error) {
           complete.run(account.id, quote.date, value, quote.revision);
         }
       }}>
+        <FormAmountsToggle privacy={privacy} />
         <div className="row">
           <Field label="Остаток по выписке" hint={account.currencyCode}>
             {(id) => (
               <AmountInput id={id} name="actualBalance" value={actual} onChange={(text) => {
                 if (!busy) setActual(text);
-              }} minorUnits={account.minorUnits} allowNegative autoFocus />
+              }} minorUnits={account.minorUnits} allowNegative autoFocus concealed={privacy.concealed} />
             )}
           </Field>
           <Field label="Дата выписки">

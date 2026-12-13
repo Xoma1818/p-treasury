@@ -2,13 +2,13 @@
 //! если копий давно не было. Автокопии делает папка сохранности ([`crate::vault`]).
 //! Восстановление — `Storage::restore_from`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
 use crate::error::invalid;
-use crate::storage::{backup_to, Storage, LATEST_VERSION};
+use crate::storage::{backup_to, OpenOptions, Storage, LATEST_VERSION};
 use crate::{settings, time, Error, Result};
 
 /// Итог проверки восстановления копии.
@@ -62,6 +62,10 @@ pub fn verify(path: &Path) -> Result<Verified> {
 /// Проверка целостности файла копии средствами SQLite (только чтение).
 pub fn check_integrity(path: &Path) -> Result<()> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    check_connection(&conn)
+}
+
+fn check_connection(conn: &Connection) -> Result<()> {
     let integrity: String = conn
         .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
         .unwrap_or_else(|e| e.to_string());
@@ -181,9 +185,13 @@ pub struct BackupInfo {
 
 /// Проверить, что файл — копия Kazna, которую эта версия может открыть.
 pub fn inspect(path: &Path) -> Result<BackupInfo> {
-    let not_ours = || Error::Validation("это не файл данных Kazna".into());
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| not_ours())?;
+        .map_err(|_| Error::Validation("это не файл данных Kazna".into()))?;
+    inspect_connection(&conn, path)
+}
+
+fn inspect_connection(conn: &Connection, path: &Path) -> Result<BackupInfo> {
+    let not_ours = || Error::Validation("это не файл данных Kazna".into());
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(|_| not_ours())?;
@@ -206,6 +214,66 @@ pub fn inspect(path: &Path) -> Result<BackupInfo> {
             .query_row("SELECT MAX(date) FROM transactions", [], |r| r.get(0))
             .map_err(|_| not_ours())?,
     })
+}
+
+/// Подтверждение относится к тому же пути, формату и содержимому.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reviewed<T> {
+    #[serde(flatten)]
+    pub info: T,
+    pub file_digest: String,
+}
+
+pub(crate) fn snapshot_digest(path: &Path, format: &str, bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(format.as_bytes());
+    hash.update([0]);
+    hash.update(path.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    hash.update(bytes);
+    format!("{:x}", hash.finalize())
+}
+
+pub(crate) fn check_digest(expected: &str, actual: &str) -> Result<()> {
+    if expected != actual {
+        return invalid(
+            "Файл изменился после просмотра. Выберите его заново. Текущий бюджет сохранён.",
+        );
+    }
+    Ok(())
+}
+
+fn snapshot(path: &Path) -> Result<(Connection, String)> {
+    // Снимок и буфер сериализации кратковременно находятся в памяти вместе.
+    let mut conn = Storage::read_snapshot(path)?;
+    let digest = snapshot_digest(path, "sqlite", &conn.serialize(rusqlite::MAIN_DB)?);
+    Ok((conn, digest))
+}
+
+pub fn review(path: &Path) -> Result<Reviewed<BackupInfo>> {
+    let (conn, file_digest) = snapshot(path)?;
+    Ok(Reviewed {
+        info: inspect_connection(&conn, path)?,
+        file_digest,
+    })
+}
+
+/// Проверка, миграции и замена работают только с тем снимком, чей отпечаток
+/// совпал с предпросмотром. Путь сохраняется для защиты исходника от ротации.
+pub fn restore_reviewed(
+    db: &mut Storage,
+    path: &Path,
+    expected: &str,
+    opts: &OpenOptions,
+) -> Result<PathBuf> {
+    let (conn, digest) = snapshot(path)?;
+    check_digest(expected, &digest)?;
+    inspect_connection(&conn, path)?;
+    check_connection(&conn)?;
+    let prepared = Storage::upgrade_snapshot(conn)?;
+    db.restore_prepared(prepared, path, opts)
 }
 
 /// Пора напомнить о копии: данные есть, а копии не было `REMIND_AFTER_DAYS` дней.

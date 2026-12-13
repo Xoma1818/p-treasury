@@ -1318,5 +1318,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(42), "statement_review");
     assert_eq!(at(43), "transfer_rules");
     assert_eq!(at(44), "habit_goal");
-    assert_eq!(LATEST_VERSION, 44);
+    assert_eq!(at(45), "money_review");
+    assert_eq!(LATEST_VERSION, 45);
 }

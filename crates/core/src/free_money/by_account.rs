@@ -9,15 +9,16 @@ use serde::{Deserialize, Serialize};
 use super::{purchase::exact, FreeMoney};
 use crate::error::invalid;
 use crate::forecast::ScheduledItem;
-use crate::{accounts::Account, currencies, Result};
+use crate::{accounts::Account, currencies, reconciliation, Result};
 
 pub(super) struct Snapshot {
     pub account: Account,
     pub balance: i64,
     pub reserved: i128,
+    pub future: BTreeMap<String, i128>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferTrial {
     pub from_account_id: String,
@@ -50,6 +51,10 @@ pub struct AccountLine {
     pub symbol: String,
     pub minor_units: u32,
     pub open: bool,
+    pub can_pay: bool,
+    pub reconciled_on: Option<String>,
+    pub reconciliation_stale: bool,
+    pub last_entry_on: Option<String>,
     pub reserved: i64,
     pub before: Projection,
 }
@@ -68,6 +73,11 @@ pub struct Projection {
     pub closing: i64,
     pub minimum: i64,
     pub minimum_date: String,
+    /// После вычета резервов, включая уже назначенные на будущие даты.
+    pub free_minimum: i64,
+    pub free_minimum_date: String,
+    pub free_closing: i64,
+    pub first_gap: Option<Risk>,
     /// Достаточно, чтобы весь срок не затронуть резерв и не уйти в минус.
     pub needed: i64,
     /// Сколько можно снять сегодня без нехватки на этом счёте до конца срока.
@@ -103,33 +113,64 @@ pub struct Unassigned {
 #[derive(Default)]
 struct Day {
     delta: i128,
+    reserve_change: i128,
     payments: Vec<Payment>,
 }
 
 #[derive(Default)]
-struct Schedule {
+pub(super) struct Schedule {
     days: BTreeMap<String, Day>,
 }
 
 impl Schedule {
-    fn add(&mut self, item: &ScheduledItem, amount: i64) -> Result<()> {
-        let day = self.days.entry(item.date.clone()).or_default();
+    pub(super) fn total(
+        free: &FreeMoney,
+        inflows: &[crate::forecast::Item],
+        reserves: &BTreeMap<String, i128>,
+    ) -> Result<Self> {
+        let mut schedule = Self::default();
+        for item in &free.payments {
+            schedule.add(&item.date, &item.title, -item.amount)?;
+        }
+        for item in inflows {
+            schedule.add(&item.date, &item.title, item.amount)?;
+        }
+        for (day, change) in reserves {
+            // Сумма на сегодня вычитается ещё до ожидаемых поступлений.
+            if day != &free.today {
+                schedule.days.entry(day.clone()).or_default().reserve_change = *change;
+            }
+        }
+        Ok(schedule)
+    }
+
+    pub(super) fn add(&mut self, date: &str, title: &str, amount: i64) -> Result<()> {
+        let day = self.days.entry(date.into()).or_default();
         day.delta += i128::from(amount);
         if amount < 0 {
             day.payments.push(Payment {
-                title: item.title.clone(),
+                title: title.into(),
                 amount: exact(-i128::from(amount))?,
             });
         }
         Ok(())
     }
 
-    fn project(&self, today: &str, start: i128, reserve: i128) -> Result<Projection> {
+    pub(super) fn project(
+        &self,
+        today: &str,
+        start: i128,
+        mut reserve: i128,
+    ) -> Result<Projection> {
         let mut p = Projection {
             start: exact(start)?,
             closing: exact(start)?,
             minimum: exact(start)?,
             minimum_date: today.into(),
+            free_minimum: exact(start - reserve)?,
+            free_minimum_date: today.into(),
+            free_closing: exact(start - reserve)?,
+            first_gap: None,
             needed: 0,
             available: 0,
             shortfall: None,
@@ -141,7 +182,13 @@ impl Schedule {
         let later = self.days.iter().map(|(date, day)| (date.as_str(), day));
         for (date, day) in std::iter::once((today, &now)).chain(later) {
             balance += day.delta;
+            reserve += day.reserve_change;
             p.closing = exact(balance)?;
+            p.free_closing = exact(balance - reserve)?;
+            if p.free_closing < p.free_minimum {
+                p.free_minimum = p.free_closing;
+                p.free_minimum_date = date.into();
+            }
             if p.closing < p.minimum {
                 p.minimum = p.closing;
                 p.minimum_date = date.into();
@@ -156,15 +203,22 @@ impl Schedule {
             if balance < 0 && p.shortfall.is_none() {
                 p.shortfall = Some(risk(-balance)?);
             }
+            if balance < reserve && p.first_gap.is_none() {
+                p.first_gap = Some(risk(reserve - balance)?);
+            }
             if reserve > 0 && balance < reserve && p.reserve_risk.is_none() {
                 p.reserve_risk = Some(risk(reserve - balance.max(0))?);
             }
         }
-        let margin = i128::from(p.minimum) - reserve;
-        p.needed = exact((-margin).max(0))?;
-        p.available = exact(margin.max(0))?;
+        p.needed = (-p.free_minimum).max(0);
+        p.available = p.free_minimum.max(0);
         Ok(p)
     }
+}
+
+pub(super) struct Book {
+    pub forecast: AccountForecast,
+    pub schedules: HashMap<String, Schedule>,
 }
 
 pub(super) fn calculate(
@@ -173,7 +227,7 @@ pub(super) fn calculate(
     snapshots: Vec<Snapshot>,
     items: &[ScheduledItem],
     trial: Option<&TransferTrial>,
-) -> Result<AccountForecast> {
+) -> Result<Book> {
     let mut result = AccountForecast {
         today: free.today.clone(),
         until: free.until.clone(),
@@ -187,9 +241,17 @@ pub(super) fn calculate(
     let mut schedules: HashMap<_, _> = snapshots
         .iter()
         .map(|s| {
+            let mut schedule = Schedule::default();
+            for (date, change) in &s.future {
+                schedule
+                    .days
+                    .entry(date.clone())
+                    .or_default()
+                    .reserve_change = *change;
+            }
             (
                 s.account.id.as_str(),
-                (s.account.currency_code.as_str(), Schedule::default()),
+                (s.account.currency_code.as_str(), schedule),
             )
         })
         .collect();
@@ -210,7 +272,7 @@ pub(super) fn calculate(
         if let Some(value) =
             currencies::convert(conn, item.amount, &item.currency, currency, &free.today)?
         {
-            schedule.add(item, value)?;
+            schedule.add(&item.date, &item.title, value)?;
         } else {
             let pair = format!("{} → {currency}", item.currency);
             if !result.missing_rates.contains(&pair) {
@@ -221,11 +283,23 @@ pub(super) fn calculate(
             let Some((_, destination)) = schedules.get_mut(credit.account_id.as_str()) else {
                 return invalid("Счёт перевода недоступен. Обновите прогноз.");
             };
-            destination.add(item, credit.amount)?;
+            destination.add(&item.date, &item.title, credit.amount)?;
         }
     }
+    let checks = reconciliation::latest(conn)?;
+    let mut last_entry = conn.prepare_cached(
+        "SELECT max(day) FROM (
+            SELECT max(date) AS day FROM transactions
+            WHERE account_id = ?1 AND status = 'cleared' AND date <= ?2
+            UNION ALL
+            SELECT max(date) AS day FROM transactions
+            WHERE to_account_id = ?1 AND type = 'transfer' AND status = 'cleared' AND date <= ?2
+        )",
+    )?;
     for s in &snapshots {
         let a = &s.account;
+        let check = checks.iter().find(|r| r.account_id == a.id);
+        let open = a.opening_date <= free.today;
         let before =
             schedules[a.id.as_str()]
                 .1
@@ -236,7 +310,11 @@ pub(super) fn calculate(
             currency_code: a.currency_code.clone(),
             symbol: a.currency_symbol.clone(),
             minor_units: a.minor_units,
-            open: a.opening_date <= free.today,
+            open,
+            can_pay: open && a.kind == "debit" && a.currency_code == free.base_currency,
+            reconciled_on: check.map(|r| r.date.clone()),
+            reconciliation_stale: check.is_some_and(|r| r.stale),
+            last_entry_on: last_entry.query_row([&a.id, &free.today], |r| r.get(0))?,
             reserved: exact(s.reserved)?,
             before,
         });
@@ -264,5 +342,11 @@ pub(super) fn calculate(
             to: simulate(&t.to_account_id, i128::from(t.amount))?,
         });
     }
-    Ok(result)
+    Ok(Book {
+        forecast: result,
+        schedules: schedules
+            .into_iter()
+            .map(|(id, (_, days))| (id.into(), days))
+            .collect(),
+    })
 }

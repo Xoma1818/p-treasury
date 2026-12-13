@@ -105,6 +105,15 @@ pub fn during_replacement<T>(
 ) -> Result<T, String> {
     let _session = LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner);
     let label = current_label(state);
+    let replace = || {
+        let result = replace()?;
+        if label != current_label(state) {
+            if let Err(error) = register(app, &saved_hotkey(app)) {
+                eprintln!("Не удалось применить сочетание открытого бюджета: {error}");
+            }
+        }
+        Ok(result)
+    };
     let Some(w) = app.get_webview_window(&label) else {
         return replace();
     };

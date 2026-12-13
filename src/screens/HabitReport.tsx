@@ -2,13 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, useSyncExternalStore } from "react";
 import { CategoryMark } from "../components/CategoryMark";
 import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
-import { HabitGoalDialog, HabitGoalPanel } from "../components/HabitGoal";
+import { HabitGoalDialog, HabitGoalHistory, HabitGoalPanel } from "../components/HabitGoal";
 import { HabitAmountTable } from "../components/HabitGoalTable";
 import { plural } from "../components/Dashboard";
 import { BaseMoney as M, Money } from "../components/Money";
 import { api, SUB_PERIODS, type Period } from "../lib/api";
 import { formatDate, today } from "../lib/dates";
 import type { HabitCategory, HabitsReport } from "../lib/habits";
+import type { GoalDraft } from "../lib/habitGoal";
 import { amountToInput, parseAmount } from "../lib/money";
 import { useSettings } from "../lib/queries";
 import type { ReportContext, TxnJump } from "../lib/store";
@@ -40,7 +41,7 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
   const now = today();
   const future = period.start > now;
   const fewer = options.fewerVisits ?? 2;
-  const [goalCategory, setGoalCategory] = useState<string | null>(null);
+  const [draft, setDraft] = useState<GoalDraft | null>(null);
   const goal = useQuery({
     queryKey: ["habits", generation, "goal", now],
     queryFn: () => api.habitGoal(),
@@ -63,13 +64,16 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
       {goal.error && <p className="error" role="alert">Не удалось загрузить цель. {String(goal.error)}{" "}
         <button type="button" className="link" disabled={goal.isFetching} onClick={() => void goal.refetch()}>Повторить</button>
       </p>}
-      {saved && <HabitGoalPanel key={saved.id} generation={generation} goal={saved} openOperations={openOperations} />}
-      {goalCategory && <HabitGoalDialog generation={generation} categoryId={goalCategory} now={now} fewer={fewer} onClose={() => setGoalCategory(null)} />}
+      {saved && <HabitGoalPanel key={saved.id} generation={generation} goal={saved} openOperations={openOperations} repeat={setDraft} />}
+      <HabitGoalHistory generation={generation} repeat={saved === null ? setDraft : undefined} />
+      {draft && <HabitGoalDialog generation={generation} initial={draft} now={now} fewer={fewer} onClose={() => setDraft(null)} />}
       {future ? <p className="muted reports-status">Этот период ещё не начался. Выберите более ранние даты.</p>
         : <ChartStatus query={query.isError ? { ...query, data: undefined } : query} loading="Считаем чеки и сравниваем периоды…" />}
       {r && <MissingChartRates rates={r.missingRates} />}
       {r && !category && <p className="muted reports-status">
         {r.missingRates.length ? "Пока нет расходов с известным курсом." : "В обоих периодах нет расходов."}
+        {saved === null && <button type="button" className="btn small habit-goal-start" data-testid="habit-goal-open"
+          onClick={() => setDraft({ scope: { kind: "category", key: "" } })}>Поставить цель на 4 недели</button>}
       </p>}
       {r && category && <>
         <div className="card">
@@ -105,7 +109,8 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
                 </p>
               )}
               {saved === null && <button type="button" className="btn small habit-goal-start" data-testid="habit-goal-open"
-                onClick={() => setGoalCategory(category.categoryId)}>Поставить цель на 4 недели</button>}
+                onClick={() => setDraft({ scope: { kind: "category", key: category.categoryId } })}>Поставить цель на 4 недели</button>}
+              {saved === null && <p className="hint">Можно выбрать категорию, магазин или тег и следить за темпом покупок.</p>}
             </div>
           </div>
           {savings.length > 0 && (

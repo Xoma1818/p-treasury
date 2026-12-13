@@ -2,19 +2,21 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { choose, click, fill, money, onboard, openSection, save, start, stop, waitText } from "./app.mjs";
+import { choose, click, fill, money, onboard, openSection, openSettings, save, start, stop, waitText } from "./app.mjs";
 
-const [phase, bin, scratch, evidence] = process.argv.slice(2);
+const [phase, bin, scratch, evidence, version, schemaText, sourceSchema] = process.argv.slice(2);
+const schema = Number(schemaText);
+assert.ok(Number.isInteger(schema) && schema > 0 && version);
 assert.ok(process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" &&
   process.env.RUNNER_ENVIRONMENT === "github-hosted" && process.env.KAZNA_INSTALLER_QA === "1",
   "Для проверки установленного приложения требуется одноразовая машина GitHub Actions");
-assert.ok(["seed-old", "verify-clean", "verify-upgrade"].includes(phase), "Неизвестный этап проверки установки");
+assert.ok(["seed-old", "verify-clean", "verify-upgrade", "verify-restarted"].includes(phase), "Неизвестный этап проверки установки");
 assert.ok([bin, scratch, evidence].every(path => path && isAbsolute(path)), "Нужны полные пути к программе и файлам проверки");
 assert.equal(process.env.PTREASURY_DATA_DIR, undefined, "Проверяем штатную папку установленной программы");
 
-const dbPath = join(process.env.APPDATA, "app.kazna.desktop", "budget.db");
+const dbPath = schema >= 39 ? join(dirname(bin), "saves", "budget.db") : join(process.env.APPDATA, "app.kazna.desktop", "budget.db");
 const isOld = phase === "seed-old";
-const isUpgrade = phase === "verify-upgrade";
+const isUpgrade = phase === "verify-upgrade" || phase === "verify-restarted";
 assert.equal(existsSync(dbPath), isUpgrade, "Исходная база в профиле должна присутствовать только перед обновлением");
 const accountName = "Учебная карта";
 const payee = "Проверка установщика";
@@ -34,7 +36,7 @@ async function command(name, args = {}) {
 
 async function seed() {
   // Проверка выполняется в локальном бюджете; последующее сравнение охватывает и настройки.
-  for (const key of ["rates_auto", "update_check", "vault_on", "weekly_summary"]) {
+  for (const key of ["rates_auto", "update_check", "vault_on", "weekly_summary", "close_to_tray"]) {
     await command("set_setting", { key, value: "0" });
   }
   await onboard(browser, [{ name: accountName, type: "Карта", balance: "2700" }]);
@@ -43,8 +45,9 @@ async function seed() {
   await choose(browser, "category", "Питание");
   await fill(browser, "payee", payee);
   await save(browser);
-  await command("set_invest_plan", { mode: "amount", value: 120000, month: null });
-  await command("set_invest_plan", { mode: "amount", value: 34567, month: monthly });
+  const currency = schema >= 32 ? { currencyCode: "RUB" } : {};
+  await command("set_invest_plan", { mode: "amount", value: 120000, month: null, ...currency });
+  await command("set_invest_plan", { mode: "amount", value: 34567, month: monthly, ...currency });
 }
 
 async function checkBudget() {
@@ -63,14 +66,17 @@ async function checkBudget() {
   for (const [month, value, onlyMonth] of [[monthly, 34567, true], [global, 120000, false]]) {
     const { plan, planned } = await command("invest_month", { month });
     assert.deepEqual([plan.mode, plan.value, plan.onlyMonth], ["amount", value, onlyMonth]);
-    if (isUpgrade) {
+    if (schema >= 43) {
+      assert.equal(plan.currencyCode, "RUB");
+      assert.equal(planned, value);
+    } else if (isUpgrade) {
       assert.equal(plan.currencyCode, null, "Для старого плана сначала требуется подтверждение валюты");
       assert.equal(planned, null, "В валюте основного бюджета нельзя молча интерпретировать старую сумму");
     }
   }
   return {
     accountBalanceMinor: account.balance, transactionCount: page.total, expenseMinor: page.items[0].amount,
-    monthlyPlanMinor: 34567, defaultPlanMinor: 120000, planCurrencyNeedsConfirmation: isUpgrade,
+    monthlyPlanMinor: 34567, defaultPlanMinor: 120000, planCurrencyNeedsConfirmation: isUpgrade && schema === 32,
   };
 }
 
@@ -85,13 +91,13 @@ try {
   }));
   await browser.$(isUpgrade ? home : wizard).waitForDisplayed({ timeout: 30000 });
   const info = await command("app_info");
-  assert.equal(info.version, isOld ? "0.42.1" : "0.42.8");
-  assert.equal(info.schemaVersion, isOld ? 31 : 32);
+  assert.equal(info.version, version);
+  assert.equal(info.schemaVersion, schema);
   assert.equal(info.supportedSchemaVersion, info.schemaVersion);
   assert.equal(info.portable, false);
   assert.equal(realpathSync.native(info.dbPath).toLowerCase(), realpathSync.native(dbPath).toLowerCase());
   assert.equal(info.onboardingDone, isUpgrade);
-  if (isUpgrade) {
+  if (phase === "verify-upgrade" && Number(sourceSchema) < schema) {
     assert.ok(info.preMigrationBackup && existsSync(info.preMigrationBackup), "Нет копии перед обновлением");
   } else {
     assert.equal(info.preMigrationBackup, null);
@@ -102,6 +108,12 @@ try {
   if (isOld || isUpgrade) {
     assert.equal((await command("app_info")).onboardingDone, true);
     result = await checkBudget();
+    if (phase === "verify-restarted") {
+      await openSettings(browser, "about");
+      await waitText(browser, '[data-testid="app-version"]', /^0\.56\.0$/);
+      await browser.saveScreenshot(join(scratch, "after-settings.png"));
+      await openSection(browser, "Главная");
+    }
   } else {
     const accounts = await command("list_accounts", { includeArchived: true });
     const journal = await command("list_transactions", { filter: { limit: 1 } });

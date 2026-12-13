@@ -13,7 +13,7 @@ const releasesUrl = "https://github.com/Xoma1818/p-treasury-releases/releases/la
 function UpdateModal({ info, portable = false, onClose, focusClose = false }: {
   info: UpdateInfo; portable?: boolean; onClose: () => void; focusClose?: boolean;
 }) {
-  const install = useAction(api.installUpdate, undefined, { singleSubmit: true, networkMode: "always" });
+  const install = useAction(() => api.installUpdate(info.version ?? ""), undefined, { singleSubmit: true, networkMode: "always" });
   const [copy, setCopy] = useState<"idle" | "copied" | "manual">("idle");
   const copyReleaseLink = async () => {
     try {

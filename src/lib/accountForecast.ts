@@ -17,6 +17,10 @@ export interface Projection {
   closing: number;
   minimum: number;
   minimumDate: string;
+  freeMinimum?: number;
+  freeMinimumDate?: string;
+  freeClosing?: number;
+  firstGap?: ForecastRisk | null;
   needed: number;
   available: number;
   shortfall: ForecastRisk | null;
@@ -30,6 +34,10 @@ export interface AccountLine {
   symbol: string;
   minorUnits: number;
   open: boolean;
+  canPay?: boolean;
+  lastEntryOn?: string | null;
+  reconciledOn?: string | null;
+  reconciliationStale?: boolean;
   reserved: number;
   before: Projection;
 }
@@ -46,7 +54,7 @@ export interface AccountForecast {
 }
 
 export const incompleteForecast = (plan: AccountForecast) =>
-  !!(plan.unassigned.length || plan.missingRates.length || plan.accounts.some(a => !a.open));
+  !!(plan.unassigned.length || plan.missingRates.length || plan.accounts.some(a => !a.open || a.reconciliationStale));
 
 export function firstRisk(accounts: AccountLine[]) {
   // В первую очередь показываем опасность реальной нехватки, затем риск затронуть резерв.

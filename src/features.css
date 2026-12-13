@@ -196,6 +196,15 @@ tr:hover .row-action, .row-action:focus-visible { visibility: visible; }
 .subs-total b { font-size: 24px; }
 .subs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .subs-list li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 9px 0; border-top: 1px solid var(--border); }
+.sub-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.sub-watch { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; margin-block: 8px; background: var(--accent-soft); border-radius: 14px; overflow-wrap: anywhere; }
+.sub-watch > label { min-width: 0; max-width: 100%; }
+.sub-watch select { max-width: 100%; }
+.sub-watch > div { flex: 1 1 200px; }
+@media (max-width: 860px) {
+  .subs-list li:has(.sub-controls) { grid-template-columns: 34px minmax(0, 1fr) auto; }
+  .sub-controls { grid-column: 2 / -1; flex-direction: row; flex-wrap: wrap; gap: 10px; }
+}
 .subs-list li:first-child { border-top: 0; }
 .subs-list li.hidden-sub { opacity: 0.5; }
 .sub-badge { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; background: var(--accent-soft); color: var(--accent); }

@@ -21,7 +21,8 @@ const day = (n) => {
 let card, salary;
 before(async () => {
   ({ browser } = await start());
-  await onboard(browser, [{ name: "Карта", balance: "80000" }]);
+  // Первая строка мастера по умолчанию — наличные, независимо от названия.
+  await onboard(browser, [{ name: "Карта", type: "Карта", balance: "80000" }]);
   card = (await invoke("list_accounts", { includeArchived: false })).find((a) => a.name === "Карта").id;
   const reminder = (title, date, amount, txnType) =>
     invoke("create_reminder", {
@@ -94,6 +95,9 @@ test("покупка меняет только прогноз, без запис
   });
   const before = await snapshot();
   await click(browser, "Хватит на покупку?");
+  const paymentCard = browser.$('[data-testid="purchase-card"]');
+  await paymentCard.waitForDisplayed();
+  assert.equal(await paymentCard.getValue(), card);
   const form = '//*[@data-testid="purchase-form"]';
   const result = '[data-testid="purchase-result"]';
   await fill(browser, "purchaseAmount", "0");

@@ -238,13 +238,23 @@ test("объединение: удаление категории с перен�
   }
   await waitText(browser, '[role="dialog"]', /Перенести операции \(1\)/);
   await choose(browser, "moveTo", "Прочие расходы");
-  await save(browser, "Удалить");
+  // Наличную покупку уже удалили. Оставшаяся проведена по сверенной карте,
+  // поэтому форма переноса ждёт явного подтверждения в отдельном диалоге.
+  await click(browser, "Удалить", '//*[@role="dialog"]');
+  await waitText(browser, '[role="dialog"][aria-label="Изменить данные после сверки?"]',
+    /Записей в сверенном периоде — 1\b/);
+  await save(browser, "Всё равно изменить");
+  await browser.$(food).waitForExist({ reverse: true, timeout: 5000 });
   const text = await mainText(browser);
   assert.ok(!/Магазины/.test(text), "подкатегории удалены вместе с категорией");
   await openSection(browser, "Операции");
   await openFilters(browser);
   await choose(browser, "filterCategory", "Прочие расходы");
   await waitText(browser, '[data-testid="txn-count"]', /Показано 1 из 1/);
+  const moved = await waitText(browser, '[data-testid="txn-row"]', money("2 340 ₽"));
+  assert.match(moved, /Пятёрочка/);
+  await openSection(browser, "Счета");
+  await waitText(browser, accountRow("Карта"), money("85 310 ₽"));
 });
 
 test("ошибки показываются, а не теряются: расход без суммы", async () => {

@@ -1,0 +1,62 @@
+"""Synthetic tests for the Windows 0.55.0 to 0.56.0 acceptance comparator."""
+
+from contextlib import closing
+from pathlib import Path
+import runpy
+import sqlite3
+import unittest
+
+here = Path(__file__).resolve().parent
+verify = runpy.run_path(str(here / "compare-installed-upgrade.py"))["verify"]
+
+
+class CompareUpgrade(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        migrations = here.parent / "crates/core/migrations"
+        with closing(sqlite3.connect(":memory:")) as source:
+            for n in range(1, 45):
+                sql, = migrations.glob(f"{n:04d}_*.sql")
+                source.executescript(sql.read_text(encoding="utf-8"))
+            source.executescript("""
+                PRAGMA user_version=44;
+                UPDATE settings SET value='amount' WHERE key='invest_plan_mode';
+                INSERT INTO invest_month_plans VALUES ('2026-01','amount',34567,'RUB');
+                INSERT INTO accounts (id,name,type,currency_code,opening_date,created_at,updated_at)
+                    VALUES ('a','Card','debit','RUB','2026-01-01','2026-01-01','2026-01-01');
+                INSERT INTO transactions (id,type,date,account_id,amount,created_at,updated_at)
+                    VALUES ('t','adjustment','2026-01-01','a',700,'2026-01-01','2026-01-01');
+                INSERT INTO month_reviews (month,closed_at) VALUES ('2026-01','2026-02-01');
+                INSERT INTO habit_goal (id,category_name,start_date,target)
+                    VALUES ('g','Coffee','2026-01-01',4);
+            """)
+            for name in ("original", "saved", "preinstall", "candidate"):
+                if name == "candidate":
+                    sql, = migrations.glob("0045_*.sql")
+                    source.executescript(sql.read_text(encoding="utf-8") + "\nPRAGMA user_version=45;")
+                self.db.execute(f"ATTACH DATABASE ':memory:' AS {name}")
+                self.db.deserialize(source.serialize(), name=name)
+
+    def test_both_modes(self):
+        verify(self.db, 44, 45)
+        verify(self.db, 44, 45, app_backup=True)
+
+    def test_unexpected_changes(self):
+        for sql in [
+            "UPDATE preinstall.transactions SET amount=701",
+            "DELETE FROM saved.habit_goal",
+            "UPDATE candidate.settings SET value='0' WHERE key='month_start_day'",
+            "UPDATE candidate.habit_goal SET scope_kind='tag'",
+            "UPDATE candidate.month_reviews SET closing_snapshot='{}'",
+            "INSERT INTO candidate.statement_skip VALUES ('extra')",
+        ]:
+            with self.subTest(sql=sql):
+                self.db.execute(sql)
+                with self.assertRaises(ValueError):
+                    verify(self.db, 44, 45, app_backup=True)
+                self.db.rollback()
+
+
+if __name__ == "__main__":
+    unittest.main()
