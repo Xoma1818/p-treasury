@@ -4,16 +4,19 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { remote } from "webdriverio";
 import { openSettings, waitText } from "./app.mjs";
+import { candidateVersion } from "./candidate-version.mjs";
 
 const [exe, installer, scratch, evidence] = process.argv.slice(2);
 assert(process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" &&
   process.env.RUNNER_ENVIRONMENT === "github-hosted" && process.env.KAZNA_INSTALLER_QA === "1");
 assert([exe, installer, scratch, evidence].every(isAbsolute));
+assert.ok(["0.56.0", "0.57.0"].includes(candidateVersion));
+assert.equal(basename(installer), `Kazna_${candidateVersion}_x64-setup.exe`);
 assert(!process.env.PTREASURY_DATA_DIR && !process.env.PTREASURY_UPDATE_URL);
 const setup = readFileSync(installer);
 const signature = readFileSync(installer + ".sig", "utf8").trim();
@@ -26,7 +29,7 @@ const server = createServer(tls, (req, res) => {
     const target = { signature, url: base + "/setup.exe" };
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify({
-      version: "0.56.0", notes: "Учебная проверка кандидата Kazna",
+      version: candidateVersion, notes: "Учебная проверка кандидата Kazna",
       platforms: { "windows-x86_64": target, "windows-x86_64-nsis": target },
     }));
   } else if (req.method === "GET" && req.url === "/setup.exe") {
@@ -96,7 +99,8 @@ try {
   }
   async function offer() {
     await press("Проверить обновления", '//*[@data-testid="updates-card"]');
-    await waitText(browser, dialog, /0\.56\.0[\s\S]*0\.55\.0/, 30000);
+    const expected = new RegExp(candidateVersion.replaceAll(".", "\\.") + "[\\s\\S]*0\\.55\\.0");
+    await waitText(browser, dialog, expected, 30000);
   }
   await offer();
   await browser.saveScreenshot(join(evidence, "before-offer.png"));

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { choose, click, fill, money, onboard, openSection, openSettings, save, start, stop, waitText } from "./app.mjs";
+import { candidateVersion, checkCandidateNavigation } from "./candidate-version.mjs";
 
 const [phase, bin, scratch, evidence] = process.argv.slice(2);
 assert.ok(process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" &&
@@ -50,11 +51,12 @@ try {
   const info = await command("app_info");
   assert.equal(info.portable, true);
   assert.equal(info.besideApp, true);
-  assert.equal(info.version, seed ? "0.55.0" : "0.56.0");
+  assert.equal(info.version, seed ? "0.55.0" : candidateVersion);
   assert.equal(info.schemaVersion, seed ? 44 : 45);
   assert.equal(info.onboardingDone, !seed);
   assert.equal(canonical(info.dbPath), canonical(db));
   assert.equal(canonical(info.backupsDir), canonical(copies));
+  if (!seed) await checkCandidateNavigation(browser, info.version);
   if (phase === "upgrade") {
     assert.ok(info.preMigrationBackup && existsSync(info.preMigrationBackup));
     await inspect(info.preMigrationBackup);
