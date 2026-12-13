@@ -9,13 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       accept_installer:
-        description: Проверить установку и обновление через NSIS на двух чистых Windows 11
+        description: Проверить установку, NSIS, обновление через настройки и переносную версию на Windows 11
         type: boolean
         default: false
       source_version:
         description: Установленная версия для проверки обновления
         type: choice
-        options: ['0.54.0', '0.55.0']
+        options: ['0.55.0']
         default: '0.55.0'
   pull_request:
     # PR только с документами не собирает программу: сборка тратит минуты Actions (30–50 на запуск).
@@ -37,6 +37,8 @@ jobs:
         with: { components: "rustfmt, clippy" }
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci
+      - name: Проверка сравнения данных до и после миграции
+        run: python3 -B scripts/test-compare-installed-upgrade.py
       - run: scripts/check.sh
 
   windows:
@@ -129,7 +131,7 @@ jobs:
     needs: windows
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.accept_installer) ||
-      (github.event_name == 'pull_request' && github.head_ref == 'codex/acceptance-0428')
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/kazna-next-money')
     permissions:
       contents: read
     runs-on: windows-11-arm
@@ -137,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [clean, upgrade]
+        mode: [clean, upgrade, inapp]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -150,7 +152,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - if: matrix.mode == 'upgrade'
+      - if: matrix.mode != 'clean'
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -162,11 +164,11 @@ jobs:
       - name: Установка и проверка данных
         shell: pwsh
         env:
-          OLD_VERSION: ${{ inputs.source_version || '0.42.1' }}
+          OLD_VERSION: ${{ inputs.source_version || '0.55.0' }}
           INSTALL_MODE: ${{ matrix.mode }}
         run: |
           $candidate = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.42.1','0.54.0','0.55.0') { throw 'Неизвестная версия' }
+          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -ne '0.55.0') { throw 'Неизвестная версия' }
           $setup = Join-Path $env:RUNNER_TEMP "kazna-pr-installer/Kazna_${candidate}_x64-setup.exe"
           $options = @{
             Mode = $env:INSTALL_MODE
@@ -175,7 +177,7 @@ jobs:
             CandidateInstaller = (Get-Item -LiteralPath $setup).FullName
             EvidenceDirectory = (Join-Path $env:RUNNER_TEMP 'kazna-installed-evidence')
           }
-          if ($env:INSTALL_MODE -eq 'upgrade') {
+          if ($env:INSTALL_MODE -ne 'clean') {
             $file = "Kazna_$($env:OLD_VERSION)_x64-setup.exe"
             $old = Join-Path $env:RUNNER_TEMP $file
             Invoke-WebRequest -Uri "https://github.com/Xoma1818/p-treasury-releases/releases/download/v$env:OLD_VERSION/$file" -OutFile $old
@@ -187,5 +189,42 @@ jobs:
         with:
           name: installed-candidate-${{ matrix.mode }}
           path: ${{ runner.temp }}/kazna-installed-evidence
+          retention-days: 14
+          if-no-files-found: warn
+
+  portable-candidate:
+    name: Переносная Kazna · замена приложения
+    needs: windows
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.accept_installer) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/kazna-next-money')
+    permissions:
+      contents: read
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: kazna-windows-portable
+          path: portable/
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Драйвер WebView2
+        shell: pwsh
+        run: ./scripts/setup-windows-test-driver.ps1
+      - name: Замена EXE в переносной папке и сверка бюджета
+        shell: pwsh
+        run: ./scripts/windows-portable-acceptance.ps1 -CandidateExe ./portable/Kazna.exe -EvidenceDirectory "$env:RUNNER_TEMP/kazna-portable-evidence"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: portable-candidate
+          path: ${{ runner.temp }}/kazna-portable-evidence
           retention-days: 14
           if-no-files-found: warn
