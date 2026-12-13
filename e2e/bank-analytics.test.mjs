@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { click, money, openSection, start, stop, waitText } from "./app.mjs";
+import { click, clickControl, money, openSection, start, stop, waitText } from "./app.mjs";
 
 test("Счета из выписки и банковские итоги на Главной и в журнале", async () => {
   const { browser, dataDir } = await start(undefined, { homeDefaults: true });
@@ -99,8 +99,13 @@ test("Счета из выписки и банковские итоги на Г�
     await totals("home", "600", "175,30", "+424,70");
     await field("home-bank-without-transfers").click();
     await totals("home", "600", "125,30", "+474,70");
-    await field("home-period-operations").click();
+    // С графика на выбранном счёте должны перейти дата, режим и исключение переводов.
+    const day = await browser.$('[data-testid="home-days"] .ps-days button:last-child');
+    await clickControl(browser, day, "Последний день графика");
     await totals("txn", "600", "125,30", "+474,70");
+    assert.equal(await browser.$('[name="dateFrom"]').getValue(), today);
+    assert.equal(await browser.$('[name="dateTo"]').getValue(), today);
+    assert.equal(await field("txn-bank-mode").getAttribute("aria-checked"), "true");
     const count = () => waitText(browser, '[data-testid="txn-count"]', /Показано 4 из 4/);
     await count();
     assert.equal(await field("txn-bank-without-transfers").getAttribute("aria-checked"), "true");

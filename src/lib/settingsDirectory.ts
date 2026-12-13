@@ -116,7 +116,11 @@ export function rememberViewChange(key: string, before: string | undefined, afte
       ? { start: "startup", week: "week", kopecks: "kopecks", code: "code" }
       : { palette: "uiPalette", density: "density", accent: "accent", reducedMotion: "uiMotion" };
     for (const [field, entry] of Object.entries(fields)) {
-      if (next[field] !== undefined && next[field] !== old[field] && old[field] !== undefined) rememberSetting(entry);
+      // Уменьшение движения записываем только при включении, отсутствие поля означает «Как в системе».
+      const changed = field === "reducedMotion"
+        ? (next[field] === true) !== (old[field] === true)
+        : next[field] !== undefined && next[field] !== old[field] && old[field] !== undefined;
+      if (changed) rememberSetting(entry);
     }
   } catch { /* Повреждённые предпочтения не попадают в историю. */ }
 }

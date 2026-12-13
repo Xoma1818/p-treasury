@@ -31,16 +31,10 @@ test("смена первой вкладки сохраняется, Главн�
   await replaceFirst("home");
 });
 
-for (const bank of [false, true]) {
-  test("день на графике открывает журнал на ту же дату в режиме " + (bank ? "банка" : "Kazna"), async () => {
-    await openSection(browser, "Главная");
-    const mode = await field("home-bank-mode");
-    await mode.waitForExist();
-    if (await mode.getAttribute("aria-checked") !== String(bank)) {
-      await clickControl(browser, mode, "Как в банке");
-      await browser.waitUntil(async () => await mode.getAttribute("aria-checked") === String(bank));
-    }
-    const selector = '[data-testid="home-days"] .ps-days button:last-child';
+for (const [section, chart] of [["Главная", "home-days"], ["Отчёты", "report-days"]]) {
+  test(section + " открывает журнал на дату с графика в режиме Kazna", async () => {
+    await openSection(browser, section);
+    const selector = '[data-testid="' + chart + '"] .ps-days button:last-child';
     const day = browser.$(selector);
     await day.waitForDisplayed();
     const label = (await day.getAttribute("aria-label")).replace("Операции за ", "");
@@ -49,9 +43,25 @@ for (const bank of [false, true]) {
     await field("txn-bank-mode").waitForExist();
     await browser.waitUntil(async () => await browser.$('[name="dateFrom"]').getValue() === date);
     assert.equal(await browser.$('[name="dateTo"]').getValue(), date);
-    assert.equal(await field("txn-bank-mode").getAttribute("aria-checked"), String(bank));
+    assert.equal(await field("txn-bank-mode").getAttribute("aria-checked"), "false");
+    if (chart === "report-days") {
+      await press('[data-testid="back-to-report"]');
+      await browser.waitUntil(async () => await browser.$(selector).isFocused());
+    }
   });
 }
+
+test("без выписки банк показывает подсказку, кольцо отдельно объясняет категории Kazna", async () => {
+  await openSection(browser, "Главная");
+  await press('[data-testid="home-bank-mode"]');
+  const chart = '[data-testid="home-days"]';
+  await browser.waitUntil(async () => (await browser.$(chart).getText()).includes("Загрузите выписку"));
+  await press(chart + ' button[aria-label="Категории"]');
+  assert.ok((await browser.$(chart).getText()).includes("Категории Kazna без своих переводов"));
+  assert.equal(await browser.$(chart + " .ps-amount").isExisting(), false);
+  await press(chart + ' button[aria-label="Линии"]');
+  await press('[data-testid="home-bank-mode"]');
+});
 
 test("свободная сумма скрывается, выбор уменьшенного движения переживает перезагрузку", async () => {
   await openSection(browser, "Главная");

@@ -35,6 +35,17 @@ describe("Поиск по настройкам", () => {
     rememberSavedSetting("base_currency");
     expect(payload()).toBe(JSON.stringify(["base", "hotkey", "week", "uiPalette"]));
   });
+  it("учитывает оба направления переключения движения после выбора палитры", () => {
+    inWindow();
+    const regular = JSON.stringify({ palette: "plum", density: "normal", accent: "palette" });
+    const reduced = JSON.stringify({ ...JSON.parse(regular), reducedMotion: true });
+    rememberViewChange("kazna.look", undefined, regular);
+    rememberViewChange("kazna.look", regular, reduced);
+    expect(recentSettings()).toEqual(["uiMotion", "uiPalette"]);
+    rememberSetting("week");
+    rememberViewChange("kazna.look", reduced, regular);
+    expect(recentSettings()).toEqual(["uiMotion", "week", "uiPalette"]);
+  });
   it("работает при недоступном хранилище", () => {
     vi.stubGlobal("localStorage", { getItem() { throw Error(); }, setItem() { throw Error(); } });
     expect(() => rememberSetting("base")).not.toThrow();

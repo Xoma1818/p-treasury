@@ -62,6 +62,12 @@ function SpendBody({ date, month, prev, mode, hidden }: {
   const before = then.data;
   const sums = now.data;
   const ring = view === "ring";
+  // В кольце показываем структуру Kazna. Сумму с другим составом операций
+  // (аналитику банка или оборот) рядом с этой разбивкой не выводим.
+  const separateCategories = ring && (mode.bank || mode.includeOwnTransfers);
+  const noBankRows = sums && before && "sourceRows" in sums && "sourceRows" in before &&
+    !sums.sourceRows && !sums.manualRows && !before.sourceRows && !before.manualRows &&
+    !sums.expense && !before.expense && !sums.missingRates.length && !before.missingRates.length;
   const key = [period, current.from, current.to, mode.accountId, mode.bank, mode.bankWithoutTransfers, mode.includeOwnTransfers].join("-");
   return <>
     <div className="ps-head">
@@ -75,11 +81,13 @@ function SpendBody({ date, month, prev, mode, hidden }: {
         </select>
       </label>
     </div>
-    <ChartStatus query={now} loading="Считаем траты…" />
-    <TrendCaption sums={sums} before={before} hidden={hidden} current={current} previous={previous}
+    {!separateCategories && <ChartStatus query={now} loading="Считаем траты…" />}
+    <TrendCaption sums={separateCategories ? undefined : sums} before={separateCategories ? undefined : before}
+      hidden={hidden} current={current} previous={previous}
       mode={mode} view={view} onView={next => useGraph.setState({ view: next })} />
-    {(!ring || then.isError) && <ChartStatus query={then} loading="Загружаем сравнение…" />}
+    {!separateCategories && (!ring || then.isError) && <ChartStatus query={then} loading="Загружаем сравнение…" />}
     {ring ? <SpendCategories key={key} range={current} accountId={mode.accountId} hidden={hidden} />
+      : noBankRows ? <p className="ps-empty">За оба периода нет данных для режима «Как в банке». Загрузите выписку или выключите этот режим.</p>
       : sums && before && <DailyPlot key={key + view} current={spendDates(current, sums)}
         previous={spendDates(previous, before)} currency={sums.baseCurrency} bars={view === "bars"}
         open={day => showTransactions(spendJump(day, mode))} />}
@@ -132,7 +140,7 @@ function TrendCaption({ sums, before, hidden, current, previous, mode, view, onV
         {delta.toLocaleString("ru-RU", { style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero" })}
       </span>}
     </div>}
-    {mode && (mode.bank || mode.includeOwnTransfers) && <small className="ps-scope">
+    {!ring && mode && (mode.bank || mode.includeOwnTransfers) && <small className="ps-scope">
       {mode.bank ? (mode.bankWithoutTransfers ? "Как в банке · без переводов" : "Как в банке") : "С исходящими переводами"}
     </small>}
     <div className="ps-controls">
