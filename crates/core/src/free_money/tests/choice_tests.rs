@@ -100,6 +100,23 @@ fn inactive_account_after_salary_does_not_hide_the_spending_limit() {
         check.choice.unwrap().planned.earliest_date.as_deref(),
         Some(DAY)
     );
+    c.execute(
+        "UPDATE accounts SET currency_code='USD' WHERE id=?1",
+        [&later],
+    )
+    .unwrap();
+    let foreign = pay(c, &a, 80_000, None, vec![]).unwrap();
+    assert!(foreign.before.missing_rates.is_empty());
+    assert_eq!(foreign.today_available, Some(100_000));
+    assert_eq!(
+        foreign.choice.unwrap().planned.earliest_date.as_deref(),
+        Some(DAY)
+    );
+    c.execute(
+        "UPDATE accounts SET currency_code='RUB' WHERE id=?1",
+        [&later],
+    )
+    .unwrap();
     planned(c, "expense", "2026-11-02", &later, 40_000);
     let risk = pay(c, &a, 80_000, None, vec![]).unwrap();
     assert_eq!(risk.today_available, None);
