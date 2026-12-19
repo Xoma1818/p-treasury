@@ -14,6 +14,48 @@ before(async () => {
 });
 after(async () => { await stop(browser); });
 
+// Настоящее нажатие мыши важно для проверки одиночного click после отпускания.
+async function dragAcross(selector, target) {
+  await browser.$(selector).waitForDisplayed();
+  const { x, y, end } = await browser.execute((selector, target) => {
+    const source = document.querySelector(selector);
+    source.scrollIntoView({ block: "center", behavior: "instant" });
+    const center = el => {
+      const box = el.getBoundingClientRect();
+      return Math.floor(box.left + box.width / 2);
+    };
+    const bounds = source.getBoundingClientRect();
+    const x = center(source);
+    return { x, y: Math.floor(bounds.top + bounds.height / 2),
+      end: typeof target === "number" ? x + target : center(document.querySelector(target)) };
+  }, selector, target);
+  try {
+    await browser.performActions([{ type: "pointer", id: "range", parameters: { pointerType: "mouse" }, actions: [
+      { type: "pointerMove", duration: 0, origin: "viewport", x, y },
+      { type: "pointerDown", button: 0 },
+      { type: "pointerMove", duration: 180, origin: "viewport", x: end, y },
+      { type: "pointerUp", button: 0 },
+    ] }]);
+  } finally { await browser.releaseActions(); }
+}
+
+test("ручка ширины работает мышью и клавишами, Esc возвращает исходный макет", async () => {
+  await openSection(browser, "Главная");
+  await press('[data-testid="home-customize"]');
+  const card = '.home-grid [data-block="days"]';
+  const handle = card + ' [data-testid="home-resize"]';
+  await dragAcross(handle, -40);
+  await browser.$(card + ".half").waitForExist();
+  await browser.waitUntil(async () => await browser.$(handle).isFocused());
+  await browser.keys("ArrowRight");
+  await browser.$(card + ":not(.half)").waitForExist();
+  await browser.$(card + ' [data-testid="home-auto"]').waitForExist();
+  await browser.keys("Escape");
+  await field("home-customize").waitForDisplayed();
+  await browser.$('.home-grid[data-pulse-trio]').waitForExist();
+  await browser.waitUntil(async () => await field("home-customize").isFocused());
+});
+
 test("смена первой вкладки сохраняется, Главная остаётся доступной в «Ещё»", async () => {
   async function replaceFirst(value) {
     await press('[data-testid="nav-more"]');
@@ -50,6 +92,28 @@ for (const [section, chart] of [["Главная", "home-days"], ["Отчёты"
     }
   });
 }
+
+test("диапазон столбцов в обратном направлении открывает обе даты, возврат восстанавливает фокус", async () => {
+  await openSection(browser, "Отчёты");
+  const chart = '[data-testid="report-days"]';
+  await press(chart + ' button[aria-label="Столбцы"]');
+  const start = chart + ' .ps-days button:nth-child(3)';
+  const end = chart + ' .ps-days button:nth-child(9)';
+  await browser.$(end).waitForDisplayed();
+  const from = await browser.$(start).getAttribute("data-date");
+  const to = await browser.$(end).getAttribute("data-date");
+  await dragAcross(end, start);
+  await field("txn-bank-mode").waitForExist();
+  await browser.waitUntil(async () => await browser.$('[name="dateFrom"]').getValue() === from);
+  assert.equal(await browser.$('[name="dateTo"]').getValue(), to);
+  await press('[data-testid="back-to-report"]');
+  await browser.waitUntil(async () => await browser.$(start).isFocused());
+  await browser.keys(["Shift", "ArrowRight"]);
+  await browser.waitUntil(async () => (await browser.$$(chart + ' .ps-days [data-selected]')).length === 2);
+  await browser.keys("Escape");
+  await browser.$(chart + ' .ps-days [data-selected]').waitForExist({ reverse: true });
+  await press(chart + ' button[aria-label="Линии"]');
+});
 
 test("без выписки и линии, и категории показывают пустую банковскую выборку", async () => {
   await openSection(browser, "Главная");

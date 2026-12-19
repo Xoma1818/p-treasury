@@ -76,12 +76,13 @@ export function Accounts() {
   const groups = useQuery({ queryKey: ["accountGroups"], queryFn: () => api.listAccountGroups(today()) }).data ?? [];
   const [editing, setEditing] = useState<Account | "new" | null>(null);
   const [adjusting, setAdjusting] = useState<Account | null>(null);
-  const [reconciling, setReconciling] = useState(false);
+  const [reconciling, setReconciling] = useState<boolean | Account>(false);
   const reconciliationAccount = useUi((s) => s.reconciliationAccount);
   useEffect(() => {
     if (!reconciliationAccount || !accountQuery.data) return;
-    const account = accountQuery.data.find((a) => a.id === reconciliationAccount && !a.archived && a.type !== "investment");
-    if (account) setAdjusting(account);
+    const account = accountQuery.data.find((a) => a.id === reconciliationAccount && !a.archived);
+    if (account?.type === "investment") setReconciling(account);
+    else if (account) setAdjusting(account);
     useUi.setState({ reconciliationAccount: null });
   }, [reconciliationAccount, accountQuery.data]);
   const [valuing, setValuing] = useState<string | null>(null);
@@ -261,7 +262,7 @@ export function Accounts() {
       <AssetsCard />
       {editing && <AccountForm account={editing === "new" ? null : editing} groups={groups} onClose={() => setEditing(null)} />}
       {adjusting && <ReconcileAccount account={adjusting} onClose={() => setAdjusting(null)} />}
-      {reconciling && <StatementReconciliation sources={accounts.filter(a => !a.archived).map(account => ({ account, date: today() }))}
+      {reconciling && <StatementReconciliation sources={(reconciling === true ? accounts.filter(a => !a.archived) : [reconciling]).map(account => ({ account, date: today() }))}
         importId={null} onClose={() => setReconciling(false)} />}
       {valuing && invest && <ValueForm accounts={invest.accounts} accountId={valuing} onClose={() => setValuing(null)} />}
       {groupsOpen && <GroupsForm groups={groups} onClose={() => setGroupsOpen(false)} />}

@@ -10,6 +10,7 @@ use crate::{accounts, currencies, transactions, Error, Result};
 
 pub mod clarification;
 mod comparison;
+pub mod control;
 mod transfers;
 pub use comparison::{compare, Comparison, ComparisonInput, ComparisonRow};
 pub(crate) use transfers::TransferSettings;

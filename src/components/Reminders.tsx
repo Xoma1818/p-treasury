@@ -591,12 +591,26 @@ function LinkedTransaction({ id, onClose }: { id: string; onClose: () => void })
   const accounts = useAccounts(true).data;
   const query = useQuery({
     queryKey: ["transactions", "linked", id],
-    queryFn: () => api.getTransaction(id),
+    queryFn: async () => {
+      const transaction = await api.getTransaction(id);
+      if (!transaction.splitId) return { transaction, receipt: null };
+      // Напоминание ссылается на одну часть чека. Не показываем её как всю оплату
+      // при ошибке чтения или если за время запроса состав чека изменился.
+      const receipt = await api.getReceipt(transaction.splitId);
+      if (receipt.accountId !== transaction.accountId || receipt.date !== transaction.date ||
+          !receipt.parts.some(part => part.id === id)) {
+        throw new Error("Состав чека изменился");
+      }
+      return { transaction, receipt };
+    },
     refetchOnMount: "always",
     gcTime: 0,
     retry: false,
   });
-  const t = query.data;
+  const t = query.data?.transaction;
+  const receipt = query.data?.receipt;
+  const showNotes = settings && settings.hide_amounts !== "1";
+  const commonNote = receipt && receipt.parts.every(part => part.note === t?.note) ? t?.note : null;
   const destination = t?.toAccountId ? accounts?.find((a) => a.id === t.toAccountId) : null;
   return (
     <Modal title="Связанная операция" onClose={onClose}>
@@ -610,7 +624,8 @@ function LinkedTransaction({ id, onClose }: { id: string; onClose: () => void })
           <dt>Вид операции</dt><dd>{TXN_TYPES[t.type]}</dd>
           <dt>Дата</dt><dd>{formatDate(t.date)}</dd>
           <dt>{t.type === "transfer" ? "Со счёта" : "Счёт"}</dt><dd>{t.accountName} · {t.currencyCode}</dd>
-          <dt>{t.type === "transfer" ? "Списано" : "Сумма"}</dt><dd><Money amount={t.amount} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} /></dd>
+          <dt>{receipt ? "Сумма чека" : t.type === "transfer" ? "Списано" : "Сумма"}</dt>
+          <dd><Money amount={receipt ? receipt.total : t.amount} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} /></dd>
           {t.type === "transfer" && <>
             <dt>На счёт</dt><dd>{t.toAccountName}{destination && ` · ${destination.currencyCode}`}</dd>
             {t.toAmount != null && <>
@@ -621,8 +636,19 @@ function LinkedTransaction({ id, onClose }: { id: string; onClose: () => void })
             </>}
           </>}
           {t.payee && <><dt>{t.type === "income" ? "От кого" : "Получатель"}</dt><dd>{t.payee}</dd></>}
-          {t.categoryName && <><dt>Категория</dt><dd>{t.categoryName}</dd></>}
-          {t.note && settings && settings.hide_amounts !== "1" && <><dt>Комментарий</dt><dd>{t.note}</dd></>}
+          {receipt ? <>
+            <dt>Категории</dt>
+            <dd>{receipt.parts.map(part => (
+              <div key={part.id} data-testid="linked-receipt-part">
+                {part.categoryName || "Без категории"} · <Money amount={part.amount} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} />
+                {showNotes && !commonNote && part.note && <small> · {part.note}</small>}
+              </div>
+            ))}</dd>
+            {showNotes && commonNote && <><dt>Комментарий</dt><dd>{commonNote}</dd></>}
+          </> : <>
+            {t.categoryName && <><dt>Категория</dt><dd>{t.categoryName}</dd></>}
+            {t.note && showNotes && <><dt>Комментарий</dt><dd>{t.note}</dd></>}
+          </>}
         </dl>
       )}
       <div className="actions">

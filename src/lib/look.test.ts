@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { ACCENTS, applyLook, DEFAULT_LOOK, LOOK_KEY, PALETTES, parseLook, savedLook, showLook, useLook } from "./look";
+import { ACCENTS, applyLook, DEFAULT_LOOK, DENSITIES, LOOK_KEY, PALETTES, parseLook, savedLook, showLook, useLook } from "./look";
 import { afterUiPrefsSaved, loadPrefs } from "./uiPrefs";
 
 describe("палитра, плотность и акцент", () => {
@@ -19,6 +19,21 @@ describe("палитра, плотность и акцент", () => {
       expect(dataset.motion).toBeUndefined();
       expect(dataset.theme).toBe("dark");
     } finally { vi.unstubAllGlobals(); }
+  });
+  it("при переключении между плотностями сохраняет палитру, акцент и уменьшение движения", () => {
+    const dataset: Record<string, string> = { theme: "dark" };
+    vi.stubGlobal("document", { documentElement: { dataset } });
+    try {
+      for (const { value: density } of DENSITIES) {
+        const look = parseLook(JSON.stringify({ density, palette: "petrol", accent: "rose", reducedMotion: true }));
+        showLook(look);
+        expect(dataset.density ?? "normal").toBe(density);
+        expect(dataset).toMatchObject({ theme: "dark", motion: "reduce", palette: "petrol", accent: "rose" });
+      }
+    } finally {
+      useLook.setState(DEFAULT_LOOK, true);
+      vi.unstubAllGlobals();
+    }
   });
   it.each(ACCENTS)("при обновлении сохраняет старый явный акцент $value и плотность", ({value: accent}) => {
     expect(parseLook(JSON.stringify({ accent, density: "roomy" }))).toEqual({ palette: "pulse", accent, density: "roomy" });

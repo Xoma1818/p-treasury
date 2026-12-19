@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { version } from "../../package.json";
 import changelog from "../../CHANGELOG.md?raw";
 import { parseReleaseNotes } from "../lib/releaseNotes";
 import { ReleaseNotes } from "./ReleaseNotes";
@@ -13,6 +14,7 @@ describe("описания выпусков Kazna", () => {
   it("сохраняет все выпущенные версии реального журнала и скрывает внутреннюю приписку", () => {
     const published = [...changelog.matchAll(/^## (\d+\.\d+\.\d+)\s*$/gm)].map(match => match[1]);
     const releases = parseReleaseNotes(changelog);
+    expect(published[0]).toBe(version);
     expect(published).toContain("0.1.0");
     expect(releases.map(release => release.version)).toEqual(published);
     expect(releases.every(release => release.blocks.length > 0)).toBe(true);

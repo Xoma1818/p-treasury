@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { BankImportDecision, ImportRow, MatchSide } from "../lib/api";
 import { formatDate } from "../lib/dates";
 import { HIDDEN_AMOUNT } from "../lib/money";
@@ -14,7 +14,8 @@ interface Props {
   bank: boolean;
   showAmounts: boolean;
   used: Set<string>;
-  initial?: BankImportDecision;
+  choice?: BankImportDecision;
+  onChoose: (decision: BankImportDecision) => void;
   hasNext: boolean;
   onBack: () => void;
   onAccept: (decision: BankImportDecision) => void;
@@ -26,24 +27,23 @@ export function validStatementChoice(choice: BankImportDecision | undefined, mat
   return canLink && side && !side.linkBlockedReason && !used.has(side.id) ? choice : undefined;
 }
 
-function decisionSummary(row: ImportRow, decision: BankImportDecision, balanceChange: string) {
+function decisionSummary(row: ImportRow, decision: BankImportDecision) {
   if (decision.action === "rememberSkip") return "Повтор не изменит остаток. При следующей загрузке того же файла выбор можно пересмотреть.";
   if (decision.action === "skip") return row.timeConflict
     ? "Сохраним прежнюю покупку без изменений. Эту строку пропустим в текущей загрузке."
     : "Эта строка не изменит учёт.";
   if (decision.action === "link") return row.rounding
-    ? "Свяжем с проведённой операцией и добавим перевод округления. Изменения будут видны в итоге по файлу."
-    : "Строка подтвердит проведённую операцию. Остаток сохранится.";
+    ? "Покупка уже записана. Добавим только перевод округления в Инвесткопилку."
+    : "Строка подтвердит проведённую операцию. Повторного движения по счёту не будет.";
   if (row.rounding) return "Добавим покупку и перевод округления в Инвесткопилку.";
-  return `По этой строке будет добавлена одна операция.${balanceChange}`;
+  return "Добавим отдельную операцию.";
 }
 
 function statementTime(stamp: string) {
   return <>{formatDate(stamp.slice(0, 10))} <strong><time dateTime={stamp}>{stamp.slice(11)}</time></strong></>;
 }
 
-export function StatementRowReview({ row, currencySymbol, matches, bank, showAmounts, used, initial, hasNext, onBack, onAccept, impact }: Props) {
-  const [choice, setDecision] = useState(initial);
+export function StatementRowReview({ row, currencySymbol, matches, bank, showAmounts, used, choice, onChoose, hasNext, onBack, onAccept, impact }: Props) {
   const currencies = useCurrencies().data;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
@@ -55,9 +55,6 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
   const hiddenMoney = <><span aria-hidden="true">{HIDDEN_AMOUNT}</span><span className="sr-only">Сумма скрыта</span></>;
   const amount = sign ? sign + row.amount.replace(/^[+−-]/, "") : row.amount;
   const shownAmount = showAmounts ? `${amount} ${currencySymbol ?? ""}`.trim() : hiddenMoney;
-  const balanceChange = sign && currencySymbol && !row.toTransfer && !row.rounding
-    ? ` Изменение остатка: ${showAmounts ? `${amount} ${currencySymbol}` : HIDDEN_AMOUNT}.`
-    : "";
 
   return (
     <Modal title="Разбор строки выписки" wide onClose={onBack}>
@@ -103,7 +100,7 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
               <Option className="statement-review-option" key={s.id}>
                 {linkable && <input type="radio" name="statement-choice" value={`link:${s.id}`}
                   checked={decision?.action === "link" && decision.transactionId === s.id} disabled={taken}
-                  onChange={() => setDecision({ action: "link", transactionId: s.id })} />}
+                  onChange={() => onChoose({ action: "link", transactionId: s.id })} />}
                 <span className="statement-review-description">
                   <strong>{linkable ? `Связать с записью ${index + 1}` : `Запись ${index + 1}`} · {s.payee || s.category || s.account}</strong>
                   <span>{formatDate(s.date)} · {s.account}{s.toAccount && ` → ${s.toAccount}`}</span>
@@ -122,21 +119,21 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
           })}
           {!conflict && row.maybe > matches.length && <p className="hint">Показаны ближайшие варианты. Если нужной записи здесь нет, строку можно пропустить.</p>}
           <label className="statement-review-option">
-            <input type="radio" name="statement-choice" value="add" checked={decision?.action === "add"} onChange={() => setDecision({ action: "add" })} />
+            <input type="radio" name="statement-choice" value="add" checked={decision?.action === "add"} onChange={() => onChoose({ action: "add" })} />
             <span>{conflict ? "Добавить как новую покупку" : "Добавить отдельную операцию"}</span>
           </label>
           <label className="statement-review-option">
-            <input type="radio" name="statement-choice" value="skip" checked={decision?.action === "skip"} onChange={() => setDecision({ action: "skip" })} />
+            <input type="radio" name="statement-choice" value="skip" checked={decision?.action === "skip"} onChange={() => onChoose({ action: "skip" })} />
             <span>{conflict ? "Пропустить как повтор" : "Пропустить в этой загрузке"}</span>
           </label>
           {conflict?.canRemember && <label className="statement-review-option">
             <input type="radio" name="statement-choice" value="rememberSkip" checked={decision?.action === "rememberSkip"}
-              onChange={() => setDecision({ action: "rememberSkip" })} />
+              onChange={() => onChoose({ action: "rememberSkip" })} />
             <span>Пропустить и запомнить для этого файла</span>
           </label>}
         </fieldset>
         {impact}
-        {decision && <p className="hint" role="status">{decisionSummary(row, decision, balanceChange)}</p>}
+        {decision && <p className="hint" role="status">{decisionSummary(row, decision)}</p>}
         <div className="actions">
           <button type="button" className="btn" onClick={onBack}>Назад</button>
           <button type="button" className="btn primary" disabled={!decision} onClick={() => decision && onAccept(decision)}>

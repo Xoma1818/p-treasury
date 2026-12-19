@@ -1,7 +1,7 @@
 //! Остатки на конец дня в валюте каждого счёта. Перевод между своими счетами
 //! часто равен нулю для общей суммы, но у каждого счёта своя сторона перевода.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,46 @@ impl AccountForecast {
                 .iter()
                 .any(|a| (!a.open && !a.outside_period) || a.reconciliation_stale)
     }
+
+    /// Расходы по дате списания на тех же счетах, что и начальный остаток.
+    /// Весь чек входит один раз, независимо от распределения в бюджете.
+    /// Возврат уменьшает расход, его излишек уже есть на счёте.
+    fn spent_today(&self, conn: &Connection) -> Result<Option<i64>> {
+        let included: HashSet<_> = self.accounts.iter().map(|a| a.id.as_str()).collect();
+        let mut stmt = conn.prepare_cached(
+            "SELECT t.account_id, a.currency_code, CASE WHEN t.refund THEN -t.amount ELSE t.amount END
+             FROM counted_transactions t JOIN accounts a ON a.id = t.account_id
+             WHERE t.status = 'cleared' AND t.date = ?1 AND (t.type = 'expense' OR t.refund = 1)",
+        )?;
+        let mut rows = stmt.query([&self.today])?;
+        let mut rates = currencies::PeriodRates::new(&self.base_currency);
+        let mut spent = 0i128;
+        while let Some(row) = rows.next()? {
+            if included.contains(row.get::<_, String>(0)?.as_str()) {
+                let currency: String = row.get(1)?;
+                let Some(value) = rates.convert(conn, row.get(2)?, &currency, &self.today)? else {
+                    return Ok(None);
+                };
+                spent += i128::from(value);
+            }
+        }
+        Ok(Some(exact(spent.max(0))?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyPlan {
+    pub amount: i64,
+    pub spent: i64,
+    pub remaining: i64,
+    pub limiting_date: String,
+    /// Свободный остаток на конец каждого дня без условных ежедневных трат.
+    /// Фактические списания за сегодня уже учтены в остатках.
+    pub free_by_day: Vec<i64>,
+    /// После резервов и обязательных платежей сегодня, до ожидаемых поступлений.
+    #[serde(skip)]
+    pub(crate) before_inflows: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -138,6 +178,60 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
+    /// Для одинаковой траты x каждый день к концу дня n нужно n * x.
+    /// Уже списанное за сегодня возвращаем только для расчёта полного
+    /// ориентира. Из остатка на счетах второй раз его не вычитаем.
+    pub(super) fn daily_plan(
+        &self,
+        conn: &Connection,
+        free: &FreeMoney,
+        reserve: i128,
+        forecast: &AccountForecast,
+    ) -> Result<Option<DailyPlan>> {
+        if forecast.incomplete() {
+            return Ok(None);
+        }
+        let Some(spent) = forecast.spent_today(conn)? else {
+            return Ok(None);
+        };
+        let today = crate::time::parse_date(&free.today)?;
+        let mut balance = i128::from(free.liquid) + i128::from(spent) - reserve;
+        // Пока поступления за сегодня только ожидаются, оставляем деньги
+        // на сегодняшние платежи. Завтра учитываем уже весь итог дня.
+        let due: i128 = self
+            .days
+            .get(&free.today)
+            .into_iter()
+            .flat_map(|day| &day.payments)
+            .map(|p| i128::from(p.amount))
+            .sum();
+        let mut limit = (balance - due).max(0);
+        let mut limiting_date = free.today.clone();
+        let mut free_by_day = Vec::new();
+        for offset in 0..free.days {
+            let date = (today + chrono::Duration::days(offset)).to_string();
+            if let Some(day) = self.days.get(&date) {
+                balance += day.delta - day.reserve_change;
+            }
+            free_by_day.push(exact(balance - i128::from(spent))?);
+            // Проверяем также дни без движений, особенно накануне прихода.
+            let available = balance.max(0) / i128::from(offset + 1);
+            if available < limit {
+                limit = available;
+                limiting_date = date;
+            }
+        }
+        let amount = exact(limit)?;
+        Ok(Some(DailyPlan {
+            amount,
+            spent,
+            remaining: (amount - spent).max(0),
+            limiting_date,
+            free_by_day,
+            before_inflows: exact(i128::from(free.liquid) - reserve - due)?,
+        }))
+    }
+
     pub(super) fn total(
         free: &FreeMoney,
         inflows: &[crate::forecast::Item],

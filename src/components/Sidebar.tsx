@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChartColumn, Ellipsis, Keyboard, ListFilter, Moon, PanelsTopLeft, Search, Star, Sun } from "lucide-react";
+import { GuidancePanel } from "./DailyOutlook";
+import { Bell, ChartColumn, Ellipsis, Keyboard, ListFilter, Moon, PanelsTopLeft, Search, Star, Sun } from "lucide-react";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import { useModules } from "../lib/modules";
@@ -44,7 +45,7 @@ export function Sidebar() {
   const [iconsOnly, setIconsOnly] = useState(() => {
     try { return localStorage.getItem("kazna.railCompact") === "1"; } catch { return false; }
   });
-  const [dialog, setDialog] = useState<"tabs" | "views" | null>(null);
+  const [dialog, setDialog] = useState<"tabs" | "views" | "guidance" | null>(null);
   const { section, go, setHelp, setPalette, openView } = useUi();
   const { sectionOn } = useModules();
   const { nav } = useNavPrefs();
@@ -70,6 +71,8 @@ export function Sidebar() {
       icon: <SectionIcon id={item.id} />, pick: () => visit(item.id),
     })),
     ...(!nav.viewsTop ? viewsAction : []),
+    { id: "guidance", name: "Уведомления и итоги недели", testId: "nav-guidance",
+      icon: <DecorativeIcon icon={Bell} />, pick: () => setDialog("guidance") },
     { id: "tabs", name: "Настроить вкладки", testId: "customize-tabs",
       icon: <DecorativeIcon icon={PanelsTopLeft} />, pick: () => setDialog("tabs") },
     { id: "keys", name: "Горячие клавиши", testId: "hotkeys-open",
@@ -122,6 +125,7 @@ export function Sidebar() {
           <RailTooltip rail={rail} />
         </nav>
       </header>
+      {dialog === "guidance" && <GuidancePanel onClose={() => setDialog(null)} />}
       {dialog === "tabs" && <TabSettings iconsOnly={iconsOnly} onSave={value => {
         setIconsOnly(value);
         try { localStorage.setItem("kazna.railCompact", value ? "1" : "0"); } catch { /* До выхода. */ }

@@ -35,15 +35,24 @@ switch ("$OldVersion-$CandidateVersion") {
         $oldSchema = 43
         $newSchema = 44
     }
-    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0','0.55.0-0.58.0' } {
+    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0','0.55.0-0.58.0','0.55.0-0.62.0' } {
         $sourceHash = '96d2996b3993d7f2231a420fcced4b1adbb7f7e8784e3f6a9ede73e9e8c5065b'
         $oldSchema = 44
-        $newSchema = if ($CandidateVersion -eq '0.55.1') { 44 } else { 45 }
+        $newSchema = switch ($CandidateVersion) {
+            '0.55.1' { 44 }
+            '0.62.0' { 46 }
+            default { 45 }
+        }
     }
-    '0.57.0-0.58.0' {
+    '0.58.0-0.62.0' {
+        $sourceHash = 'aec16a2eed328a21a967be09b67118489aba868c6a3cd3a47be4606ddb504855'
+        $oldSchema = 45
+        $newSchema = 46
+    }
+    { $_ -in '0.57.0-0.58.0','0.57.0-0.62.0' } {
         $sourceHash = '5eceeb7fcc03bb1393fa37983398d8ea224f7171130e611cf458d41ccbf3f251'
         $oldSchema = 45
-        $newSchema = 45
+        $newSchema = if ($CandidateVersion -eq '0.62.0') { 46 } else { 45 }
     }
     default { throw "Для перехода $OldVersion → $CandidateVersion нет проверенного сценария." }
 }
@@ -103,7 +112,7 @@ foreach ($variable in 'PTREASURY_DATA_DIR','PTREASURY_DB','PTREASURY_BIN','PTREA
 if ($Mode -ne 'clean' -and (!$OldInstaller -or (Get-FileHash -LiteralPath $OldInstaller).Hash -ne $sourceHash)) {
     throw "Нужен официальный установщик Kazna $OldVersion с ожидаемой контрольной суммой."
 }
-if ($Mode -eq 'inapp' -and ($newSchema -ne 45 -or
+if ($Mode -eq 'inapp' -and ($newSchema -notin 45,46 -or
     !(Test-Path -LiteralPath "$CandidateInstaller.sig" -PathType Leaf))) {
     throw "Для проверки в настройках нужен поддерживаемый переход и подписанный установщик $CandidateVersion."
 }
@@ -128,7 +137,7 @@ if ($Mode -ne 'clean') {
 if ($Mode -eq 'inapp') {
     . (Join-Path $PSScriptRoot 'windows-update-settings.ps1')
     $exe = $oldExe
-    $report.update = Invoke-KaznaSettingsUpdate -Exe $exe -Installer $CandidateInstaller -Scratch $scratch -Evidence $evidence -SourceVersion $OldVersion -SourceSchema $oldSchema
+    $report.update = Invoke-KaznaSettingsUpdate -Exe $exe -Installer $CandidateInstaller -Scratch $scratch -Evidence $evidence -SourceVersion $OldVersion -SourceSchema $oldSchema -TargetSchema $newSchema
     $updated = Get-Registration 'Kazna'
     if (!$updated -or $updated.Version -ne $CandidateVersion -or (Join-Path $updated.Folder 'Kazna.exe') -ne $exe) {
         throw 'Регистрация программы после обновления не соответствует версии или пути.'
@@ -150,6 +159,7 @@ if ($Mode -eq 'clean') {
         $expectedBackups = switch ($OldVersion) {
             '0.55.0' { 3 }
             '0.57.0' { 1 }
+            '0.58.0' { 1 }
             default { throw "Неизвестный порядок копирования для $OldVersion." }
         }
         if ($saved.Count -ne [int]($oldSchema -lt $newSchema) -or $appBackup.Count -ne $expectedBackups) {

@@ -1,0 +1,13 @@
+/* Money обновляет цифры сразу. Краткое выделение относится только к видимым
+   итогам, изменившимся при обновлении данных открытого экрана. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) :is(.home-screen, .reports-overview, .transfer-totals) .money-swap {
+    animation: updated-total 480ms var(--ease-selection);
+    border-radius: .24em;
+  }
+  @keyframes updated-total {
+    0% { background-color: transparent; }
+    24% { background-color: color-mix(in srgb, currentColor 14%, transparent); }
+    100% { background-color: transparent; }
+  }
+}

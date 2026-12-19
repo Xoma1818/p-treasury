@@ -47,6 +47,7 @@ import { useFine } from "../lib/fine";
 import type { HomePeriodKind } from "../lib/api";
 import "./homeOverview.css";
 import "./homeComposition.css";
+import "./totalUpdates.css";
 
 type HomeDraft = {
   mine: HomeLayout;
@@ -163,7 +164,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const finishEditing = (message: string) => {
     setDraft(null);
     setAnnouncement(message);
-    requestAnimationFrame(() => openButton.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => openButton.current?.focus());
   };
   const save = useAction((l: HomeLayout, baseline: string) => withBudgetWrite(generation, async () => {
     const current = (await api.getSettings()).home_layout;
@@ -193,6 +194,9 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   useEffect(() => {
     if (editing) cancelButton.current?.focus();
   }, [editing]);
+  useEffect(() => {
+    if (editing && save.error && !save.busy) saveButton.current?.focus();
+  }, [editing, save.error, save.busy]);
   const edit = editing ? { busy: save.busy, update: updateDraft } : null;
   const monthName = period ? monthTitle(period.month).toLowerCase() : "";
   // В плитках месяц без года: так подпись умещается в строку и суммы стоят на одном уровне.
@@ -232,7 +236,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     <div className="home-budget-today">
       <span>Дневной лимит по бюджету</span>
       <b data-testid="home-safe-to-spend">
-        {budget.safeToSpendToday != null ? <BaseMoney amount={Math.max(budget.safeToSpendToday, 0)} currencyCode={budget.currencyCode} /> : "—"}
+        {budget.safeToSpendToday != null ? <BaseMoney amount={Math.max(budget.safeToSpendToday, 0)} currencyCode={budget.currencyCode} animate /> : "—"}
       </b>
       <small className="hint">{budget.safeToSpendToday == null ? "Доступен в текущем бюджетном месяце." : `Остаток лимитов расходов распределён по дням с ${formatDate(date)} по ${formatDate(budget.period.end)} включительно.`}</small>
       {budget.missingRates.length > 0 && <small className="hint warn">Часть расходов не учтена. Нет курса для {budget.missingRates.join(", ")}.</small>}
@@ -280,7 +284,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       )}
       {debts && (debts.owedToMe !== 0 || debts.iOwe !== 0 || debts.assets !== 0) && (
         <div className="hint home-balance-detail home-net-worth" data-testid="home-net-worth" title="Счета + имущество + должны мне − должен я">
-          <span>Чистые активы{debts.assets !== 0 ? " с имуществом и долгами" : " с долгами"}: <BaseMoney amount={debts.netWorth} currencyCode={debts.baseCurrency} /></span>
+          <span>Чистые активы{debts.assets !== 0 ? " с имуществом и долгами" : " с долгами"}: <BaseMoney amount={debts.netWorth} currencyCode={debts.baseCurrency} animate /></span>
           <NetWorthSpark />
         </div>
       )}
@@ -335,7 +339,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
       <ErrorText error={controlError && String(controlError)} />
       {showPeriod && custom && !(bankMode && bankDates) && (
         <span className="muted small" data-testid="home-period-range">
-          {custom.kind === "payday" && !custom.payday ? "Крупного дохода за 45 дней нет — считаем месяц" : `${formatDate(custom.from)} – ${formatDate(custom.to)}`}
+          {custom.kind === "payday" && !custom.payday ? "За 45 дней зарплату не нашли. Показываем бюджетный месяц." : `${formatDate(custom.from)} – ${formatDate(custom.to)}`}
         </span>
       )}
       {bankMode && bankScope && <TransferTotals filter={bankScope} bankWithoutTransfers={bankWithoutTransfers} screen="home" />}
@@ -485,7 +489,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
                       <span>{a.name}</span>
                     </span>
                     {totals.data?.balancesOnDate[a.id] == null ? "—" :
-                      <Money amount={totals.data.balancesOnDate[a.id]} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} />}
+                      <Money amount={totals.data.balancesOnDate[a.id]} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} animate />}
                     <button type="button" className="icon-btn small" aria-label={`Операции по счёту «${a.name}»`}>
                       <ChevronRight size={15} aria-hidden="true" />
                     </button>
@@ -607,7 +611,13 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     </div>
   );
   return (
-    <section className={pulse ? "screen wide home-screen pulse-home" : "screen wide home-screen"} inert={replacing} aria-busy={replacing || undefined}>
+    <section className={pulse ? "screen wide home-screen pulse-home" : "screen wide home-screen"} inert={replacing} aria-busy={replacing || undefined}
+      onKeyDown={e => {
+        if (!editing || save.busy || e.key !== "Escape" || e.defaultPrevented || e.repeat ||
+            (e.target instanceof Element && e.target.closest('[role="dialog"]'))) return;
+        e.preventDefault();
+        finishEditing("Изменения отменены.");
+      }}>
       <div className={pulse && !editing ? "pulse-heading" : "screen-head home-screen-head"}>
         <ScreenTitle id="home" />
         {(!pulse || editing) && actions}

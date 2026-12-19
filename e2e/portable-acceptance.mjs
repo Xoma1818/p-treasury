@@ -53,7 +53,8 @@ try {
   assert.equal(info.portable, true);
   assert.equal(info.besideApp, true);
   assert.equal(info.version, seed ? sourceVersion : candidateVersion);
-  assert.equal(info.schemaVersion, seed ? sourceSchema : 45);
+  assert.equal(info.schemaVersion, seed ? sourceSchema : candidateVersion === "0.62.0" ? 46 : 45);
+  assert.equal(info.supportedSchemaVersion, info.schemaVersion);
   assert.equal(info.onboardingDone, !seed);
   assert.equal(canonical(info.dbPath), canonical(db));
   assert.equal(canonical(info.backupsDir), canonical(copies));
@@ -88,7 +89,12 @@ try {
   assert.equal(page.total, 1);
   const [row] = page.items;
   assert.deepEqual([row.accountId, row.type, row.payee, row.amount], [account.id, "expense", payee, 10000]);
+  const { salary_categories: salary, ...existing } = await command("get_settings");
+  assert.equal(salary, info.schemaVersion === 46 ? "[]" : undefined);
+  const keys = Object.keys(existing).sort();
   const state = {
+    settingsCount: keys.length,
+    settingsSha256: createHash("sha256").update(JSON.stringify(existing, keys)).digest("hex"),
     accountId: account.id, balance: account.balance, transactionId: row.id, date: row.date,
     categoryId: row.categoryId, amount: row.amount, backupSha256: digest(backup), markerSha256: digest(marker),
   };
@@ -103,7 +109,7 @@ try {
   await browser.saveScreenshot(join(evidence, phase + ".png"));
   writeFileSync(join(evidence, phase + ".json"), JSON.stringify({
     phase, version: info.version, schema: info.schemaVersion, portable: info.portable,
-    migrationCopyChecked: Boolean(info.preMigrationBackup), state,
+    migrationCopyChecked: Boolean(info.preMigrationBackup), totalSettings: keys.length + Number(salary !== undefined), state,
   }, null, 2) + "\n", { flag: "wx" });
   console.log(phase, info.version, info.schemaVersion, "1 операция, остаток 2 600 ₽, копия проверена");
 } finally {

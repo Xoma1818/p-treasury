@@ -35,7 +35,7 @@ export const SETTINGS: { key: string; title: string; words: string; section: str
   { key: "releaseNotes", title: "Что нового", words: "история версий изменения выпуска", section: "updates", field: "releaseNotes" },
   { key: "technical", title: "Технические сведения", words: "файл данных путь к базе версия данных копия перед обновлением", section: "technical" },
   { key: "about", title: "О программе", words: "установленная версия", section: "about" },
-  { key: "density", title: "Плотность интерфейса", words: "интервалы компактный просторный", section: "appearance", field: "uiDensity" },
+  { key: "density", title: "Плотность интерфейса", words: "интервалы отступы компактный комфортный просторный режим", section: "appearance", field: "uiDensity" },
   { key: "accent", title: "Цвет акцента", words: "палитра кнопки", section: "appearance", field: "uiAccent" },
   { key: "code", title: "Код валюты", words: "символ рубль рубли", section: "fine", field: "fineCode" },
   { key: "checks", title: "Период проверки операций", words: "дней необычные траты", section: "fine", field: "fineChecks" },

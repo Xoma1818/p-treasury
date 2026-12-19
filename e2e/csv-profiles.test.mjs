@@ -60,7 +60,9 @@ test("профиль CSV сохраняется, повтор не дублир�
   await browser.$('input[name="statement-choice"][value="skip"]').click();
   await click(browser, "К следующей строке", dialog);
   await browser.$('input[name="statement-choice"][value="add"]').click();
-  await waitText(browser, '.statement-review [role="status"]', /Изменение остатка: −65(?:[.,]00)?\s*₽/);
+  await waitText(browser, '.statement-review [role="status"]', /Добавим отдельную операцию/);
+  await waitText(browser, '[data-testid="import-balance-delta"]', /−65(?:[.,]00)?\s*RUB/);
+  await waitText(browser, '[data-testid="import-expense-delta"]', /Траты\s*\+65(?:[.,]00)?\s*₽/);
   await click(browser, "К итогу", dialog);
   await click(browser, "Загрузить 1", dialog);
   await waitText(browser, '[data-testid="import-done"]', /Загружено операций: 1/);

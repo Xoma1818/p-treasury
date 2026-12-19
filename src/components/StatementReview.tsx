@@ -10,6 +10,7 @@ import { useAction } from "../lib/useAction";
 import { BaseMoney } from "./Money";
 import { ErrorText, Modal } from "./Modal";
 import { TotalsComparisonDialog } from "./TotalsComparison";
+import { BankScreenDialog } from "./BankScreenDialog";
 import "./statementReview.css";
 
 // Сравнение должно объяснять ту же выборку, которая видна на экране.
@@ -25,7 +26,7 @@ export function StatementReview({ filter, withoutTransfers, screen }: {
   withoutTransfers: boolean;
   screen: "home" | "txn";
 }) {
-  const [dialog, open] = useState<"comparison" | "questions" | null>(null);
+  const [dialog, open] = useState<"comparison" | "questions" | "bank" | null>(null);
   const scope = { accountId: filter.accountId, from: filter.dateFrom, to: filter.dateTo };
   const input = { ...scope, withoutTransfers, counted: screen === "home" || !!filter.counted };
   const close = () => open(null);
@@ -37,6 +38,9 @@ export function StatementReview({ filter, withoutTransfers, screen }: {
       onClick={() => open("comparison")}><ListFilter aria-hidden size={15} /> Почему отличаются итоги?</button>
     <button type="button" className="link" data-testid={screen + "-review-transfers"} aria-haspopup="dialog"
       onClick={() => open("questions")}><ArrowLeftRight aria-hidden size={15} /> Уточнить переводы</button>
+    <button type="button" className="link" data-testid={screen + "-bank-screen"} aria-haspopup="dialog"
+      onClick={() => open("bank")}>Сравнить с банком</button>
+    {dialog === "bank" && createPortal(<BankScreenDialog scope={scope} withoutTransfers={withoutTransfers} onClose={close} />, document.body)}
     {dialog === "comparison" && createPortal(<TotalsComparisonDialog input={input} onClose={close} />, document.body)}
     {dialog === "questions" && createPortal(<ReviewTransfers scope={scope} onClose={close} />, document.body)}
   </div>;

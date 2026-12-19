@@ -3,7 +3,7 @@
 //! «Всё в порядке» запоминается в `check_dismissed` по стабильному ключу
 //! строки, и строка больше не появляется.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::Duration;
 use rusqlite::{params, Connection};
@@ -50,7 +50,7 @@ fn fmt(amount: i64, minor: u32, symbol: &str) -> String {
     format!("{} {symbol}", money::format_amount(amount, minor, true))
 }
 
-fn dismissed(conn: &Connection) -> Result<Vec<String>> {
+fn dismissed(conn: &Connection) -> Result<HashSet<String>> {
     Ok(conn
         .prepare("SELECT key FROM check_dismissed")?
         .query_map([], |r| r.get(0))?
@@ -215,21 +215,30 @@ fn parts_of(n: usize) -> String {
 /// описание), тот же или соседний день, и хотя бы одна из двух записана не из
 /// выписки банка. Разбитый чек сравнивается целиком
 /// (сумма всех частей), а «Удалить второй» удаляет его весь.
-fn duplicates(list: &[Spend], since: &str) -> Result<Vec<Check>> {
+fn duplicates(
+    list: &[Spend],
+    since: &str,
+    hidden: &HashSet<String>,
+    limit: usize,
+) -> Result<Vec<Check>> {
     let all = units(list);
     let mut out = Vec::new();
-    for (i, a) in all.iter().enumerate() {
-        // Список упорядочен по дате: второй не позже следующего дня, иначе дальше
-        // сравнивать незачем (на годах учёта перебор всех пар занимал полсекунды).
+    // Дата проверки — дата первого платежа. Начинаем с самых новых, чтобы
+    // недельный обзор мог остановиться, не создавая все пары за каждый день.
+    for (i, a) in all.iter().enumerate().rev() {
         let next_day = (time::parse_date(a.date)? + Duration::days(1)).to_string();
         if next_day.as_str() < since {
-            continue;
+            break;
         }
-        for b in &all[i + 1..] {
-            if b.date > next_day.as_str() {
-                break;
-            }
+        let later = &all[i + 1..];
+        let end = later.partition_point(|b| b.date <= next_day.as_str());
+        for b in later[..end].iter().rev() {
             if b.date < since || a.account_id != b.account_id || a.amount != b.amount {
+                continue;
+            }
+            // Обе — разные строки выписки банка: две настоящие покупки (обед
+            // в одном кафе два дня подряд), а одну строку банк дважды не даёт.
+            if a.from_bank && b.from_bank {
                 continue;
             }
             let same_payee =
@@ -238,17 +247,16 @@ fn duplicates(list: &[Spend], since: &str) -> Result<Vec<Check>> {
             if !(same_payee || same_note) || days_apart(a.date, b.date)? > 1 {
                 continue;
             }
-            // Обе — разные строки выписки банка: две настоящие покупки (обед
-            // в одном кафе два дня подряд), а одну строку банк дважды не даёт.
-            if a.from_bank && b.from_bank {
-                continue;
-            }
             // Список упорядочен по дате и времени записи: b — второй.
             let (lo, hi) = if a.id < b.id {
                 (&a.id, &b.id)
             } else {
                 (&b.id, &a.id)
             };
+            let key = format!("dup:{lo}:{hi}");
+            if hidden.contains(&key) {
+                continue;
+            }
             let who = if same_payee { a.payee } else { a.note };
             let when = if a.date == b.date {
                 dd_mm(a.date)
@@ -262,7 +270,7 @@ fn duplicates(list: &[Spend], since: &str) -> Result<Vec<Check>> {
                 _ => " (оба — разбитые чеки)".to_string(),
             };
             out.push(Check {
-                key: format!("dup:{lo}:{hi}"),
+                key,
                 kind: "duplicate".into(),
                 title: format!("Похоже на дубль: {who}"),
                 detail: format!(
@@ -274,6 +282,9 @@ fn duplicates(list: &[Spend], since: &str) -> Result<Vec<Check>> {
                 transaction_id: a.open_id.to_string(),
                 second_id: Some(b.id.clone()),
             });
+            if out.len() == limit {
+                return Ok(out);
+            }
         }
     }
     Ok(out)
@@ -353,16 +364,62 @@ fn large(conn: &Connection, list: &[Spend], since: &str) -> Result<Vec<Check>> {
 /// Строки карточки «Проверьте» на `today`, новые сверху, без отмеченных
 /// «Всё в порядке». Пусто — карточка показывает «Всё спокойно».
 pub fn list(conn: &Connection, today: &str) -> Result<Vec<Check>> {
-    let today_d = time::parse_date(today)?;
     // Г12: за сколько дней смотреть — настройка «checks_days» (7–180), по умолчанию 30.
     let window = crate::settings::get(conn, "checks_days")?
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|d| (7..=180).contains(d))
         .unwrap_or(WINDOW_DAYS);
+    collect(conn, today, Scope::Home(window))
+}
+
+const WEEK_LIMIT: usize = 40;
+
+/// Семь дней включительно. Лишняя видимая пара позволяет отличить ровно
+/// сорок проверок от неполной выдачи без подсчёта остальных совпадений.
+pub(crate) fn week(conn: &Connection, to: &str) -> Result<(Vec<Check>, bool)> {
+    let mut checks = collect(conn, to, Scope::Week)?;
+    let more = checks.len() > WEEK_LIMIT;
+    // Десятки повторов одной покупки не должны скрывать все крупные траты
+    // и подорожания. Оставляем до четырёх мест для таких предупреждений.
+    let reserved = checks
+        .iter()
+        .filter(|c| c.kind != "duplicate")
+        .take(4)
+        .count();
+    let mut duplicates = 0;
+    checks.retain(|c| {
+        if c.kind != "duplicate" {
+            return true;
+        }
+        duplicates += 1;
+        duplicates <= WEEK_LIMIT - reserved
+    });
+    checks.truncate(WEEK_LIMIT);
+    Ok((checks, more))
+}
+
+enum Scope {
+    Home(i64),
+    Week,
+}
+
+fn collect(conn: &Connection, today: &str, scope: Scope) -> Result<Vec<Check>> {
+    let today_d = time::parse_date(today)?;
+    let (window, limit) = match scope {
+        Scope::Home(days) => (days, usize::MAX),
+        Scope::Week => (7, WEEK_LIMIT + 1),
+    };
     let since = (today_d - Duration::days(window - 1)).to_string();
     let history_from = (today_d - Duration::days(window + LARGE_HISTORY_DAYS)).to_string();
     let mut all = spends(conn, &history_from, today)?;
-    let mut out = duplicates(&all, &since)?;
+    let hidden = dismissed(conn)?;
+    // На Главной оставляем пару на стыке окна. В обзоре обе операции
+    // относятся к выбранной неделе. Для медиан нужна более ранняя история.
+    let start = match scope {
+        Scope::Home(_) => 0,
+        Scope::Week => all.partition_point(|s| s.date < since),
+    };
+    let mut out = duplicates(&all[start..], &since, &hidden, limit)?;
     // Для поиска дублей важны списания со счёта целиком, для сравнения трат — учтённые строки.
     all.retain(|s| !s.excluded_from_spending);
     out.extend(large(conn, &all, &since)?);
@@ -392,7 +449,6 @@ pub fn list(conn: &Connection, today: &str) -> Result<Vec<Check>> {
             second_id: None,
         });
     }
-    let hidden = dismissed(conn)?;
     out.retain(|c| !hidden.contains(&c.key));
     out.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.key.cmp(&b.key)));
     Ok(out)
@@ -451,6 +507,56 @@ mod tests {
     }
 
     const TODAY: &str = "2026-10-20";
+
+    #[test]
+    fn week_caps_visible_pairs_and_keeps_other_alerts() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        crate::categories::seed_defaults(c).unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 0)).unwrap();
+        let food = cat(c, "Магазины");
+        for day in ["2026-08-01", "2026-08-10", "2026-08-20"] {
+            spend(c, &card, &food, day, 10_000, "Магазин");
+        }
+        // Первая операция до начала недели. На Главной пару по-прежнему видно.
+        spend(c, &card, &food, "2026-10-13", 3_000, "Киоск");
+        spend(c, &card, &food, "2026-10-14", 3_000, "Киоск");
+        assert_eq!(list(c, TODAY).unwrap().len(), 1);
+        assert!(week(c, TODAY).unwrap().0.is_empty());
+
+        // Десять платежей дают 45 разных пар. Отклонённые не расходуют лимит.
+        let ids: Vec<_> = (0..10)
+            .map(|_| spend(c, &card, &food, TODAY, 10_000, "Кафе"))
+            .collect();
+        let (pairs, more) = week(c, TODAY).unwrap();
+        assert!(more);
+        assert_eq!(pairs.len(), 40);
+        assert_eq!(
+            pairs.iter().map(|p| &p.key).collect::<HashSet<_>>().len(),
+            40
+        );
+        for p in &pairs {
+            let second = p.second_id.as_ref().unwrap();
+            assert_ne!(p.transaction_id, *second);
+            assert!(ids.contains(&p.transaction_id) && ids.contains(second));
+        }
+        for p in &pairs[..5] {
+            dismiss(c, &p.key).unwrap();
+        }
+        let (exact, more) = week(c, TODAY).unwrap();
+        assert_eq!(exact.len(), 40);
+        assert!(!more);
+        assert!(exact
+            .iter()
+            .all(|p| !pairs[..5].iter().any(|d| d.key == p.key)));
+
+        let big = spend(c, &card, &food, "2026-10-14", 500_000, "Техника");
+        let (mixed, more) = week(c, TODAY).unwrap();
+        assert!(more);
+        assert_eq!(mixed.len(), 40);
+        assert_eq!(mixed[0].date, TODAY);
+        assert_eq!(mixed.last().unwrap().transaction_id, big);
+    }
 
     /// Перебор пар останавливается на следующем дне: пара на стыке окна
     /// находится, пара через день — нет, даже с другими тратами между ними.
@@ -517,6 +623,11 @@ mod tests {
             checks[0].second_id.as_deref(),
             Some(format!("split:{other_split}").as_str())
         );
+        let (weekly, more) = week(c, TODAY).unwrap();
+        assert!(!more);
+        assert_eq!(weekly.len(), 1);
+        assert_eq!(weekly[0].transaction_id, checks[0].transaction_id);
+        assert_eq!(weekly[0].second_id, checks[0].second_id);
 
         // Даже прямой вызов из устаревшей карточки не удаляет весь чек за
         // 1 500 ₽ под видом одного дубля на 1 000 ₽.

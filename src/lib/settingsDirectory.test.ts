@@ -19,6 +19,8 @@ describe("Поиск по настройкам", () => {
     expect(findSettings("   ")).toEqual([]);
     expect(findSettings("  тЕМНАЯ  тема ").map(x => x.field)).toContain("uiTheme");
     expect(findSettings("плотность")[0].field).toBe("uiDensity");
+    expect(findSettings("комфортный режим")[0].field).toBe("uiDensity");
+    expect(findSettings("компактный")[0].field).toBe("uiDensity");
     expect(findSettings("история импорта")[0].dialog).toBe("history");
     expect(findSettings("место на диске")[0].section).toBe("storage");
   });

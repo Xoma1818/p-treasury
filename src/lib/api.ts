@@ -1607,6 +1607,12 @@ export interface ImportChanges {
   income: number;
   expense: number;
   missingRates: string[];
+  bank: {
+    income: number;
+    expense: number;
+    missingRates: string[];
+    withoutTransfers: boolean;
+  } | null;
   accounts: {
     id: string;
     name: string;
@@ -1620,7 +1626,8 @@ export interface ImportChanges {
 
 export interface ImportImpact {
   totals: ImportChanges;
-  ifAdded: ImportChanges | null;
+  /** Решение по текущей строке против пропуска. До выбора — пример добавления. */
+  row: ImportChanges | null;
 }
 
 export interface CsvMapping {
@@ -2284,6 +2291,11 @@ export const api = {
     invoke<string | null>("adjust_balance", { id, actualBalance, date, note }),
   statementPreview: (input: StatementInput) => invoke<StatementRow[]>("statement_preview", { input }),
   completeStatement: (input: StatementInput) => invoke<void>("complete_statement", { input }),
+  compareBankScreen: (input: import("./guidance").BankScreen) =>
+    invoke<import("./guidance").BankMatch>("compare_bank_screen", { input }),
+  dailyOutlook: () => invoke<import("./guidance").Outlook>("daily_outlook"),
+  weeklyDigest: () => invoke<import("./guidance").Digest>("weekly_digest"),
+  accountCoverage: () => invoke<import("./guidance").Coverage[]>("account_coverage"),
   compareTotals: (input: ComparisonInput) => invoke<TotalsComparison>("compare_totals", { input }),
   unclearTransfers: (scope: ReviewScope) => invoke<UnclearTransfer[]>("unclear_transfers", { scope }),
   similarTransfers: (id: string, revision: string) => invoke<UnclearTransfer[]>("similar_transfers", { id, revision }),

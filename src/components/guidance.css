@@ -1,0 +1,45 @@
+.outlook-bar, .guide-tabs, .guide-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.outlook-bar { margin-top: 12px; }
+.outlook-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 3px 4px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: .92em;
+  cursor: pointer;
+}
+.outlook-bar button:hover, .outlook-bar button:focus-visible { text-decoration: underline; text-underline-offset: 4px; }
+[data-coverage]::before { content: ""; display: inline-block; vertical-align: middle; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 7px; }
+[data-coverage="good"]::before { background: #35bd96; }
+[data-coverage="pending"]::before { background: #eba846; }
+[data-coverage="danger"]::before { background: #e96863; }
+.guidance, .guide-card, .guide-choice { display: grid; gap: 12px; min-width: 0; align-items: start; }
+.guidance { padding-block: 4px 14px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.guidance .btn, .guidance .link { justify-self: start; }
+:root .guidance .guide-tabs .btn[aria-pressed="true"]:not(.primary):not(.danger) {
+  background: var(--p-chosen);
+  color: var(--p-chosen-ink);
+  border-color: var(--p-chosen-ink);
+  font-weight: 600;
+}
+.guide-card { border: 1px solid var(--border); border-radius: 20px; padding: 16px; margin: 0; grid-template-columns: minmax(0, 1fr); }
+.guide-highlight { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 14px; padding: 14px; }
+.guide-highlight > * + * { margin-top: 6px; }
+.guide-highlight .link { margin-inline: 8px; }
+.guidance :is(h3,p) { margin-block: 0; }
+.guide-row { justify-content: space-between; padding-block: 4px; }
+.guide-row + .guide-row { border-top: 1px solid var(--border); padding-top: 10px; }
+.guide-row small { display: block; font-size: .92em; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr)); gap: 12px; }
+.guide-table { overflow-x: auto; }
+.guide-table td { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

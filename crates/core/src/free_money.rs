@@ -14,8 +14,9 @@ use crate::{accounts, currencies, goals, time, Error, Result};
 mod by_account;
 mod choice;
 mod purchase;
+pub(crate) mod salary;
 mod series;
-pub use by_account::{AccountForecast, TransferTrial};
+pub use by_account::{AccountForecast, DailyPlan, TransferTrial};
 pub use choice::PurchaseOptions;
 pub use purchase::{account_forecast, preview_card_purchase, preview_purchase, PurchasePreview};
 
@@ -954,6 +955,9 @@ mod tests {
         assert_eq!(p.before.until, "2026-11-15");
         assert_eq!(p.account_forecast.until, p.before.until);
         assert_eq!(p.account_forecast.accounts[0].before.closing, -1_000);
+        let daily = p.daily_plan.unwrap();
+        assert_eq!(daily.free_by_day, [10_000, 12_000, -1_000]);
+        assert_eq!(daily.remaining, 0);
         assert_eq!(p.before.days, 3);
         assert_eq!((p.before.free, p.after_free), (-1_000, -6_000));
         assert_eq!((p.before.per_day, p.after_per_day), (0, 0));
@@ -976,6 +980,7 @@ mod tests {
         let partial = check();
         assert_eq!(partial.before.until, "2026-11-05");
         assert_eq!(partial.before.missing_rates, ["USD"]);
+        assert!(partial.daily_plan.is_none());
         assert_eq!(partial.salary_title.as_deref(), Some("Заработная плата"));
         currencies::set_rate(c, "2026-11-01", "USD", "RUB", "90").unwrap();
         let full = check();
@@ -983,6 +988,12 @@ mod tests {
         assert_eq!(full.before.liquid, 90_000);
         assert_eq!(full.before.payments_total, 27_000);
         assert_eq!((full.after_free, full.after_per_day), (60_000, 15_000));
+        cleared(c, "expense", "2026-11-01", &card, 101);
+        let daily = check().daily_plan.unwrap();
+        assert_eq!(
+            (daily.amount, daily.spent, daily.remaining),
+            (15_750, 9_090, 6_660)
+        );
     }
 
     #[test]

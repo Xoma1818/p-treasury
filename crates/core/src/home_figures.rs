@@ -1,7 +1,7 @@
 //! Этап 8г треда 27: период Главной (Р2) и «Своя цифра» (Р1, Р14).
 //!
 //! Период — месяц (как в бюджете), неделя или «от зарплаты до зарплаты»:
-//! с последнего крупного дохода до дня перед следующим известным доходом.
+//! с последней выплаты зарплаты или аванса до дня перед следующей выплатой.
 //! «Своя цифра» — карточка Главной с одной суммой: расходы, доходы, сальдо или
 //! остаток, с отбором по категории, счёту и тегу. Список хранится в настройке
 //! `home_figures` (JSON), значения считает ядро тем же расчётом, что отчёты.
@@ -11,7 +11,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::reports::{self, ReportFilter};
-use crate::{accounts, budgets, currencies, forecast, settings, time, Error, Result};
+use crate::{accounts, budgets, currencies, free_money::salary, settings, time, Error, Result};
 
 pub const FIGURES_KEY: &str = "home_figures";
 pub const PERIOD_KEY: &str = "home_period";
@@ -54,10 +54,9 @@ pub struct Range {
     pub prev_from: String,
     /// Прошлый отрезок той же длины, что прошло дней в текущем.
     pub prev_to: String,
-    /// «От зарплаты»: дата дохода, с которого считается.
-    /// `None` при kind = "payday" — крупного дохода за 45 дней нет, взят месяц.
+    /// Дата выплаты. Если за 45 дней её не нашли, берём бюджетный месяц.
     pub payday: Option<String>,
-    /// «От зарплаты»: следующий известный доход (по нему конец периода).
+    /// Следующая зарплата или аванс, в период не входит.
     pub next_income: Option<String>,
 }
 
@@ -87,57 +86,9 @@ fn same_days(
     (prev_from + Duration::days(elapsed)).min(prev_end)
 }
 
-/// Дата последнего крупного дохода не позже `on` (за 45 дней): самый большой доход
-/// окна и всё, что не меньше его половины; из них — самый поздний.
+/// Последняя проведённая зарплата или аванс на счетах прогноза.
 pub fn last_payday(conn: &Connection, on: NaiveDate) -> Result<Option<NaiveDate>> {
-    let base = currencies::base_currency(conn)?;
-    let from = on - Duration::days(PAYDAY_LOOK_BACK);
-    let mut stmt = conn.prepare_cached(
-        "SELECT t.date, t.amount, a.currency_code FROM counted_transactions t
-           JOIN accounts a ON a.id = t.account_id
-          WHERE t.type = 'income' AND t.status = 'cleared' AND t.refund = 0
-            AND t.debt_id IS NULL AND t.date >= ?1 AND t.date <= ?2",
-    )?;
-    let rows = stmt
-        .query_map(params![date(from), date(on)], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut incomes = Vec::new();
-    for (d, amount, cur) in rows {
-        if let Some(v) = currencies::convert(conn, amount, &cur, &base, &d)? {
-            incomes.push((d, v));
-        }
-    }
-    let Some(top) = incomes.iter().map(|(_, v)| *v).max() else {
-        return Ok(None);
-    };
-    let last = incomes
-        .iter()
-        .filter(|(_, v)| *v * 2 >= top)
-        .map(|(d, _)| d.as_str())
-        .max()
-        .map(time::parse_date)
-        .transpose()?;
-    Ok(last)
-}
-
-/// Ближайший известный доход после `today` (как в «Свободно до дохода»).
-fn next_income(conn: &Connection, today: &str) -> Result<Option<String>> {
-    let base = currencies::base_currency(conn)?;
-    let skip = forecast::excluded_accounts(conn)?;
-    let last =
-        (time::parse_date(today)? + Duration::days(crate::free_money::LOOK_AHEAD_DAYS)).to_string();
-    let mut missing = Vec::new();
-    let items = forecast::known_items(conn, &base, today, &last, &skip, &mut missing)?;
-    Ok(items
-        .into_iter()
-        .find(|i| i.amount > 0 && i.date.as_str() > today && i.kind != "debt")
-        .map(|i| i.date))
+    salary::last(conn, on, PAYDAY_LOOK_BACK)
 }
 
 fn month_range(conn: &Connection, kind: &str, today: NaiveDate) -> Result<Range> {
@@ -205,20 +156,12 @@ pub fn range(conn: &Connection, kind: &str, today: &str, week_sunday: bool) -> R
         }
         "payday" => {
             let Some(from) = last_payday(conn, t)? else {
-                return Ok(Range {
-                    kind: kind.into(),
-                    ..month_range(conn, kind, t)?
-                });
+                return month_range(conn, kind, t);
             };
-            let next = next_income(conn, today)?;
+            let next = salary::next(conn, today)?;
             let to = match &next {
                 Some(n) => time::parse_date(n)? - Duration::days(1),
-                None => {
-                    let m = from
-                        .checked_add_months(chrono::Months::new(1))
-                        .unwrap_or(from);
-                    (m - Duration::days(1)).max(t)
-                }
+                None => time::parse_date(&budgets::month_of(conn, today)?.end)?,
             };
             let pf = last_payday(conn, from - Duration::days(1))?
                 .unwrap_or(from - Duration::days((to - from).num_days() + 1));
@@ -512,6 +455,91 @@ mod tests {
     }
 
     #[test]
+    fn payday_and_preview_agree_on_advances_and_explicit_categories() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        categories::seed_defaults(c).unwrap();
+        settings::set(c, "month_start_day", "15").unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 0)).unwrap();
+        let parent = cat(c, "Прочие доходы");
+        categories::create(
+            c,
+            &categories::CategoryInput {
+                name: "Оклад".into(),
+                kind: "income".into(),
+                parent_id: Some(parent.clone()),
+            },
+        )
+        .unwrap();
+        let today = "2026-11-12";
+        let check = |start: &str, end: &str, next: Option<&str>| {
+            let changes = c.total_changes();
+            let p = range(c, "payday", today, false).unwrap();
+            assert_eq!((p.from.as_str(), p.to.as_str()), (start, end));
+            assert_eq!(p.next_income.as_deref(), next);
+            let preview = crate::free_money::preview_purchase(c, today, None, None).unwrap();
+            assert_eq!(preview.before.until, next.unwrap_or("2026-11-15"));
+            assert_eq!(preview.salary_title.is_some(), next.is_some());
+            assert_eq!(c.total_changes(), changes);
+        };
+        txn(
+            c,
+            &card,
+            "income",
+            "2026-11-11",
+            99_000_000,
+            "Полученные подарки",
+        );
+        txn(
+            c,
+            &card,
+            "income",
+            "2026-11-13",
+            8_000_000,
+            "Дополнительный доход",
+        );
+        check("2026-10-15", "2026-11-14", None);
+
+        txn(c, &card, "income", "2026-11-06", 90_000, "Заработная плата");
+        txn(c, &card, "income", "2026-11-09", 1_000, "Прочие доходы");
+        c.execute(
+            "UPDATE transactions SET payee = 'АВАНС за ноябрь' WHERE date = '2026-11-09'",
+            [],
+        )
+        .unwrap();
+        txn(c, &card, "income", "2026-11-08", 2_000, "Оклад");
+        txn(c, &card, "income", "2026-11-21", 3_000, "Оклад");
+        crate::reminders::create(
+            c,
+            &crate::reminders::ReminderInput {
+                title: "Аванс".into(),
+                start_at: "2026-11-18T10:00".into(),
+                repeat: "once".into(),
+                amount: Some(1_000),
+                account_id: Some(card.clone()),
+                txn_type: Some("income".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        check("2026-11-09", "2026-11-17", Some("2026-11-18"));
+        let select = |id: &str| {
+            let value = serde_json::to_string(&[id]).unwrap();
+            settings::set(c, "salary_categories", &value).unwrap();
+        };
+        select(&cat(c, "Оклад"));
+        check("2026-11-08", "2026-11-20", Some("2026-11-21"));
+        select(&parent);
+        check("2026-11-09", "2026-11-20", Some("2026-11-21"));
+        assert!(settings::set(c, "salary_categories", "[1]").is_err());
+        check("2026-11-09", "2026-11-20", Some("2026-11-21"));
+        settings::set(c, "salary_categories", "[]").unwrap();
+        check("2026-11-09", "2026-11-17", Some("2026-11-18"));
+        crate::forecast::set_excluded_accounts(c, &[card]).unwrap();
+        check("2026-10-15", "2026-11-14", None);
+    }
+
+    #[test]
     fn periods_week_payday_and_month() {
         let db = Storage::open_in_memory().unwrap();
         let c = db.conn();
@@ -543,7 +571,7 @@ mod tests {
         let p = range(c, "payday", "2026-11-12", false).unwrap();
         assert_eq!((p.from.as_str(), p.payday), ("2026-11-01", None));
 
-        // Зарплата 05.10 и 05.11, аванс 20.10 меньше половины — не считается.
+        // Аванс 20.10 начинает свой период независимо от размера выплаты.
         txn(
             c,
             &card,
@@ -572,11 +600,11 @@ mod tests {
         assert_eq!(p.payday.as_deref(), Some("2026-11-05"));
         assert_eq!(
             (p.from.as_str(), p.to.as_str()),
-            ("2026-11-05", "2026-12-04")
+            ("2026-11-05", "2026-11-30")
         );
         assert_eq!(
             (p.prev_from.as_str(), p.prev_to.as_str()),
-            ("2026-10-05", "2026-10-12")
+            ("2026-10-20", "2026-10-27")
         );
         assert!(range(c, "fortnight", "2026-11-12", false).is_err());
     }
