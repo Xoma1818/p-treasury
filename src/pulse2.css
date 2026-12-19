@@ -26,7 +26,10 @@
     radial-gradient(ellipse at 0 42%, #1a384e, transparent 52%);
   --p-panel: #152f44eb;
 }
+/* Переход на короткую страницу не должен сдвигать навигацию. */
+:root:has(.layout) { scrollbar-gutter: stable; background: var(--p-stage); }
 body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
+.layout :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
 .layout {
   flex-direction: column;
   min-height: calc(100dvh - 2 * var(--p-frame));
@@ -215,8 +218,9 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
     from { transform: translateX(-2px) rotate(-1.5deg); }
     to { transform: translate(2px, 1.5px) rotate(2deg); }
   }
-  .layout .btn:not(:disabled):hover { transform: translateY(-1px); }
-  .layout .btn:not(:disabled):active { transform: scale(.967); }
+  /* Составная кнопка меняет цвет, но её половины не разъезжаются. */
+  .layout .btn:not(:disabled, .split-btn > *):hover { transform: translateY(-1px); }
+  .layout .btn:not(:disabled, .split-btn > *):active { transform: scale(.967); }
   .layout :is(.btn, .icon-btn) > svg { transition: transform 200ms var(--ease-selection); }
   .layout :is(.btn, .icon-btn):hover > svg { transform: scale(1.08); }
   .layout .calendar-period .cal-cell { transition: background-color 200ms, box-shadow 200ms; }

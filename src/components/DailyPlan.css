@@ -16,7 +16,7 @@
 .daily-plan dd { margin: 0; font: 610 1.18rem/1.35 var(--font-display); }
 .daily-plan .money { white-space: normal; }
 .daily-plan dt { display: flex; align-items: center; gap: 5px; }
-.pulse-home .daily-plan {
+.pulse-home .daily-panel {
   max-width: 82%;
   width: fit-content;
   margin-top: 14px;
@@ -25,7 +25,7 @@
   border-radius: 15px;
   padding: 9px 14px;
 }
-:root[data-theme="dark"] .pulse-home .daily-plan { background: #0c253be0; color: #edfffa; }
+:root[data-theme="dark"] .pulse-home .daily-panel { background: #0c253be0; color: #edfffa; }
 .pulse-home .pulse-today {
   background: none;
   padding: 0;
@@ -35,7 +35,8 @@
 .pulse-home .pulse-today .money { font-size: 1rem; }
 :root[data-theme="dark"] .pulse-home .pulse-today { background: none; }
 @container pulse-hero (max-width: 620px) {
-  .pulse-home .daily-plan { max-width: 100%; gap: 8px 15px; }
+  .pulse-home .daily-panel { max-width: 100%; }
+  .pulse-home .daily-plan { gap: 8px 15px; }
 }
 .salary-control {
   background: none;

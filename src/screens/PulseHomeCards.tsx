@@ -56,8 +56,10 @@ export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
                 {hasSalary ? " до " : " по "}{dayMonth.format(new Date((hasSalary ? free.until : addDays(free.until, -1)) + "T12:00:00"))}</strong>
               <SalaryControl />
             </div>
-            <DailyPlan plan={plan} />
-            <div className="daily-average">Без учёта дат платежей · в среднем <BaseMoney amount={free.perDay} currencyCode={free.baseCurrency} animate /> в день</div>
+            <div className="daily-panel">
+              <DailyPlan plan={plan} />
+              <div className="daily-average">Без учёта дат платежей · в среднем <BaseMoney amount={free.perDay} currencyCode={free.baseCurrency} animate /> в день</div>
+            </div>
           </div>
           <div className="pulse-today" data-testid="home-today">
             <span>Разовый максимум сегодня</span>

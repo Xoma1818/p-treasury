@@ -11,14 +11,14 @@ export interface CtxItem {
 }
 
 interface CtxState {
-  menu: { x: number; y: number; items: CtxItem[] } | null;
-  show: (x: number, y: number, items: CtxItem[]) => void;
+  menu: { x: number; y: number; items: CtxItem[]; trigger?: HTMLElement } | null;
+  show: (x: number, y: number, items: CtxItem[], trigger?: HTMLElement) => void;
   hide: () => void;
 }
 
 const useCtx = create<CtxState>((set) => ({
   menu: null,
-  show: (x, y, items) => set({ menu: { x, y, items } }),
+  show: (x, y, items, trigger) => set({ menu: { x, y, items, trigger } }),
   hide: () => set({ menu: null }),
 }));
 
@@ -28,7 +28,7 @@ export function openContextMenu(e: React.MouseEvent, items: CtxItem[]) {
   e.stopPropagation();
   if (e.type === "click" && e.detail === 0) {
     const r = e.currentTarget.getBoundingClientRect();
-    useCtx.getState().show(r.left, r.bottom, items);
+    useCtx.getState().show(r.left, r.bottom, items, e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined);
   } else useCtx.getState().show(e.clientX, e.clientY, items);
 }
 
@@ -59,7 +59,11 @@ export function ContextMenuHost() {
       if (!(e.target instanceof Node && box.current?.contains(e.target))) hide();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return hide();
+      if (e.key === "Escape") {
+        hide();
+        if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
+        return;
+      }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       e.preventDefault();
       const btns = [...(box.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];

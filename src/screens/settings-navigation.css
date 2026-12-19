@@ -99,7 +99,7 @@
   overflow-wrap: anywhere;
 }
 
-@container (max-width: 48rem) {
+@container (max-width: 62rem) {
   .settings-topics {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
