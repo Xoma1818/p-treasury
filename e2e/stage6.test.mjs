@@ -83,17 +83,31 @@ test("импорт CSV: три строки с ошибкой в дате вид
   // Исправили даты в файле и проверили снова.
   const fixed = [...good, [ru(daysAgo(30)), "Расход", "Карта", "Коммунальные платежи", "", "", "6230", ""], [ru(daysAgo(29)), "Расход", "Карта", "Такси", "", "", "350", ""], [ru(daysAgo(28)), "Расход", "Карта", "Такси", "", "", "350", ""]];
   writeFileSync(path, csv(fixed));
+  // Снимаем координаты в момент готовности строк, до появления расчёта.
+  // Даже если WebDriver ответит позже, проверим прежнее место кнопки.
+  await browser.execute(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    const observer = new MutationObserver(() => {
+      const save = dialog.querySelector('[data-testid="statement-save"]');
+      if (!save || save.disabled || save.textContent.trim() !== "Загрузить 7") return;
+      observer.disconnect();
+      if (dialog.querySelector('[data-testid="import-impact"]')) return;
+      dialog.scrollTop = dialog.scrollHeight;
+      const rect = save.getBoundingClientRect();
+      window.__ptImportPoint = { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    });
+    observer.observe(dialog, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
   await click(browser, "Проверить снова", '//*[@role="dialog"]');
   await waitText(browser, '[data-testid="import-summary"]', /строк 7, без ошибок 7$/);
   // В конце прокрутки кнопка не должна уходить из-под курсора,
   // когда предварительный расчёт заменяет короткую строку ожидания.
   const point = await browser.execute(() => {
-    const save = document.querySelector('[data-testid="statement-save"]');
-    const dialog = save.closest('[role="dialog"]');
-    dialog.scrollTop = dialog.scrollHeight;
-    const rect = save.getBoundingClientRect();
-    return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    const result = window.__ptImportPoint;
+    delete window.__ptImportPoint;
+    return result;
   });
+  assert.ok(point, "Нужна исходная позиция кнопки до появления сумм");
   await waitText(browser, '[data-testid="import-expense-delta"]', money("+9 720,50 ₽"));
   await waitText(browser, '[data-testid="import-income-delta"]', money("+85 000 ₽"));
   assert.equal(await browser.execute(({ x, y }) =>

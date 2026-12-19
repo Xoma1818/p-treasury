@@ -146,8 +146,15 @@ if ($Mode -eq 'clean') {
         $system = Join-Path (Split-Path $exe -Parent) 'backups/system'
         $saved = @(Get-ChildItem -LiteralPath $system -Filter "before-update-v$oldSchema-*.db" -File)
         $appBackup = @(Get-ChildItem -LiteralPath $system -Filter 'before-app-update-*.db' -File)
-        # Сохраняется копия перед каждой попыткой, включая обрыв и неверную подпись.
-        if ($saved.Count -ne [int]($oldSchema -lt $newSchema) -or $appBackup.Count -ne 3) { throw "Получено $($saved.Count) предмиграционных копий и $($appBackup.Count) страховок установки." }
+        # 0.55.0 копирует до загрузки, 0.57.0 только после успешной проверки подписи.
+        $expectedBackups = switch ($OldVersion) {
+            '0.55.0' { 3 }
+            '0.57.0' { 1 }
+            default { throw "Неизвестный порядок копирования для $OldVersion." }
+        }
+        if ($saved.Count -ne [int]($oldSchema -lt $newSchema) -or $appBackup.Count -ne $expectedBackups) {
+            throw "Получено $($saved.Count) предмиграционных копий и $($appBackup.Count) страховочных. Для $OldVersion ожидалось $expectedBackups страховочных."
+        }
         if ($saved.Count) { $migration = @($saved[0].FullName) }
         $report.update.migrationBackups = $saved.Count
         $report.update.installBackups = $appBackup.Count
