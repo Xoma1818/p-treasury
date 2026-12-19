@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { choose, click, fill, money, onboard, openSection, openSettings, save, start, stop, waitText } from "./app.mjs";
-import { candidateVersion, checkCandidateNavigation } from "./candidate-version.mjs";
+import { candidateVersion, checkCandidateNavigation, sourceSchemaForUpgrade } from "./candidate-version.mjs";
 
-const [phase, bin, scratch, evidence] = process.argv.slice(2);
+const [phase, bin, scratch, evidence, sourceVersion] = process.argv.slice(2);
 assert.ok(process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" &&
   process.env.RUNNER_ENVIRONMENT === "github-hosted" && process.env.KAZNA_PORTABLE_QA === "1");
 assert.equal(process.env.PTREASURY_DATA_DIR, undefined);
@@ -15,7 +15,8 @@ assert.ok(["seed", "upgrade", "reopen"].includes(phase));
 const canonical = path => realpathSync.native(path).toLowerCase();
 assert.equal(canonical(dirname(scratch)), canonical(process.env.RUNNER_TEMP));
 assert.equal(canonical(dirname(evidence)), canonical(process.env.RUNNER_TEMP));
-const folder = join(scratch, "Учебная флешка", "Kazna_0.55.0_portable");
+const sourceSchema = sourceSchemaForUpgrade(sourceVersion);
+const folder = join(scratch, "Учебная флешка", `Kazna_${sourceVersion}_portable`);
 assert.equal(resolve(bin), join(folder, "Kazna.exe"));
 const seed = phase === "seed";
 const marker = join(folder, "portable");
@@ -38,7 +39,7 @@ async function command(name, args = {}) {
 
 async function inspect(path) {
   const copy = await command("inspect_backup", { path });
-  assert.deepEqual([copy.schemaVersion, copy.accounts, copy.transactions], [44, 1, 1]);
+  assert.deepEqual([copy.schemaVersion, copy.accounts, copy.transactions], [sourceSchema, 1, 1]);
 }
 
 try {
@@ -51,13 +52,13 @@ try {
   const info = await command("app_info");
   assert.equal(info.portable, true);
   assert.equal(info.besideApp, true);
-  assert.equal(info.version, seed ? "0.55.0" : candidateVersion);
-  assert.equal(info.schemaVersion, seed ? 44 : 45);
+  assert.equal(info.version, seed ? sourceVersion : candidateVersion);
+  assert.equal(info.schemaVersion, seed ? sourceSchema : 45);
   assert.equal(info.onboardingDone, !seed);
   assert.equal(canonical(info.dbPath), canonical(db));
   assert.equal(canonical(info.backupsDir), canonical(copies));
   if (!seed) await checkCandidateNavigation(browser, info.version);
-  if (phase === "upgrade") {
+  if (phase === "upgrade" && sourceSchema < info.schemaVersion) {
     assert.ok(info.preMigrationBackup && existsSync(info.preMigrationBackup));
     await inspect(info.preMigrationBackup);
   } else {

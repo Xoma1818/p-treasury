@@ -15,8 +15,8 @@ on:
       source_version:
         description: Установленная версия для проверки обновления
         type: choice
-        options: ['0.55.0']
-        default: '0.55.0'
+        options: ['0.57.0', '0.55.0']
+        default: '0.57.0'
   pull_request:
     # PR только с документами не собирает программу: сборка тратит минуты Actions (30–50 на запуск).
     paths-ignore:
@@ -132,7 +132,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.accept_installer) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       (github.head_ref == 'codex/kazna-next-money' || github.head_ref == 'codex/kazna-pulse-2'))
+       (github.head_ref == 'codex/kazna-next-money' || github.head_ref == 'codex/kazna-pulse-2' || github.head_ref == 'codex/kazna-pulse-058'))
     permissions:
       contents: read
     runs-on: windows-11-arm
@@ -165,11 +165,11 @@ jobs:
       - name: Установка и проверка данных
         shell: pwsh
         env:
-          OLD_VERSION: ${{ inputs.source_version || '0.55.0' }}
+          OLD_VERSION: ${{ inputs.source_version || (github.head_ref == 'codex/kazna-pulse-058' && '0.57.0' || '0.55.0') }}
           INSTALL_MODE: ${{ matrix.mode }}
         run: |
           $candidate = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -ne '0.55.0') { throw 'Неизвестная версия' }
+          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.55.0','0.57.0') { throw 'Неизвестная версия' }
           $setup = Join-Path $env:RUNNER_TEMP "kazna-pr-installer/Kazna_${candidate}_x64-setup.exe"
           $options = @{
             Mode = $env:INSTALL_MODE
@@ -199,7 +199,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.accept_installer) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
-       (github.head_ref == 'codex/kazna-next-money' || github.head_ref == 'codex/kazna-pulse-2'))
+       (github.head_ref == 'codex/kazna-next-money' || github.head_ref == 'codex/kazna-pulse-2' || github.head_ref == 'codex/kazna-pulse-058'))
     permissions:
       contents: read
     runs-on: windows-11-arm
@@ -222,7 +222,9 @@ jobs:
         run: ./scripts/setup-windows-test-driver.ps1
       - name: Замена EXE в переносной папке и сверка бюджета
         shell: pwsh
-        run: ./scripts/windows-portable-acceptance.ps1 -CandidateExe ./portable/Kazna.exe -EvidenceDirectory "$env:RUNNER_TEMP/kazna-portable-evidence"
+        env:
+          OLD_VERSION: ${{ inputs.source_version || (github.head_ref == 'codex/kazna-pulse-058' && '0.57.0' || '0.55.0') }}
+        run: ./scripts/windows-portable-acceptance.ps1 -OldVersion $env:OLD_VERSION -CandidateExe ./portable/Kazna.exe -EvidenceDirectory "$env:RUNNER_TEMP/kazna-portable-evidence"
       - uses: actions/upload-artifact@v5
         if: always()
         with:

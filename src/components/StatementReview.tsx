@@ -16,7 +16,8 @@ import "./statementReview.css";
 export function simpleScope(filter: TxnFilter) {
   const allowed = ["accountId", "dateFrom", "dateTo", "counted", "bankMode", "sort", "limit", "offset"];
   return !Object.entries(filter).some(([key, value]) => !allowed.includes(key)
-    && value != null && (key === "comparePayee" || value !== "") && (!Array.isArray(value) || key === "paymentIds" || value.length > 0));
+    && value != null && (key === "comparePayee" || key === "bankCategory" || value !== "")
+    && (!Array.isArray(value) || key === "paymentIds" || value.length > 0));
 }
 
 export function StatementReview({ filter, withoutTransfers, screen }: {

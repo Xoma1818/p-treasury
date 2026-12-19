@@ -5,6 +5,7 @@ import { GoalsCard } from "../components/Goals";
 import { SubscriptionsCard } from "../components/Subscriptions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { create } from "zustand";
 import { CbrButton } from "../components/CbrButton";
 import { accountLook, CategoryMark, LookMark } from "../components/CategoryMark";
 import { CushionCard } from "../components/Cushion";
@@ -56,6 +57,11 @@ type HomeDraft = {
   baseline: string;
 };
 
+// Фильтры графика переживают переход в журнал, но не открытие другого бюджета.
+const useHomeScope = create<{ generation: number; accountId: string; dates: { from: string; to: string } | null }>(
+  () => ({ generation: -1, accountId: "", dates: null }),
+);
+
 export function Home() {
   const generation = useSyncExternalStore(watchBudgetGeneration, currentBudgetGeneration);
   const lastBudget = useRef(generation);
@@ -86,7 +92,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const backup = useQuery({ queryKey: ["backupStatus"], queryFn: api.backupStatus }).data;
   const vault = useQuery({ queryKey: ["vaultStatus"], queryFn: api.vaultStatus }).data;
   const syncVault = useAction(api.vaultSync);
-  const accounts = useAccounts().data ?? [];
+  const accountList = useAccounts();
+  const accounts = accountList.data ?? [];
   const { showTransactions, go, openSettings, homeEditorRequested, clearHomeEditorRequest } = useUi();
   const [draft, setDraft] = useState<HomeDraft | null>(null);
   const editing = draft !== null;
@@ -100,8 +107,16 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const includeOwnTransfers = settings?.home_show_transfer_turnover === "1";
   const bankMode = settings?.home_bank_mode === "1";
   const bankWithoutTransfers = settings?.home_bank_without_transfers === "1";
-  const [bankAccount, setBankAccount] = useState(() => restoredBalance()?.bank?.accountId ?? "");
-  const [bankDates, setBankDates] = useState<{ from: string; to: string } | null>(() => restoredBalance()?.bank ?? null);
+  const [lastScope] = useState(() => {
+    const saved = useHomeScope.getState();
+    return saved.generation === generation ? saved : null;
+  });
+  const [chosenAccount, setBankAccount] = useState(() => restoredBalance()?.bank?.accountId ?? lastScope?.accountId ?? "");
+  const bankAccount = accountList.data && !accounts.some(a => a.id === chosenAccount) ? "" : chosenAccount;
+  const [bankDates, setBankDates] = useState<{ from: string; to: string } | null>(() => restoredBalance()?.bank ?? lastScope?.dates ?? null);
+  useEffect(() => {
+    useHomeScope.setState({ generation, accountId: bankAccount, dates: bankDates });
+  }, [generation, bankAccount, bankDates]);
   const client = useQueryClient();
   const bankOptions = useMutation({
     mutationFn: ({ key, on }: { key: "home_bank_mode" | "home_bank_without_transfers"; on: boolean }) =>
@@ -397,7 +412,9 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
     summary: period ? <SummaryCard period={period} dailyLimit={limitBlock === "summary" && budgetToday} /> : null,
     figures: <FiguresCard />,
     trend: period ? <TrendCard period={period} /> : null,
-    days: pulse ? <PulseSpendChart date={date} bankAccount={bankAccount} includeOwnTransfers={includeOwnTransfers} /> : <DaysCard />,
+    days: pulse ? <PulseSpendChart date={date} accountId={bankAccount} onAccount={setBankAccount}
+      bankDates={bankScope ? { from: bankFrom, to: bankTo } : bankDates}
+      onBankDates={setBankDates} includeOwnTransfers={includeOwnTransfers} /> : <DaysCard />,
     goals: <GoalsCard />,
     subs: <SubscriptionsCard />,
     tiles: overview ? (
@@ -467,7 +484,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
                       <LookMark look={a.icon || a.color ? accountLook(a) : { icon: "wallet", color: null }} size={30} />
                       <span>{a.name}</span>
                     </span>
-                    <Money amount={a.value ?? a.balance} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} />
+                    {totals.data?.balancesOnDate[a.id] == null ? "—" :
+                      <Money amount={totals.data.balancesOnDate[a.id]} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} />}
                     <button type="button" className="icon-btn small" aria-label={`Операции по счёту «${a.name}»`}>
                       <ChevronRight size={15} aria-hidden="true" />
                     </button>

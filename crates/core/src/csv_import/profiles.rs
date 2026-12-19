@@ -619,6 +619,16 @@ pub fn import(
     account_id: &str,
     options: &CsvImportOptions,
 ) -> Result<import_log::Saved> {
+    let parsed = reviewed_file(conn, path, account_id, options)?;
+    import_parsed(conn, path, skip_errors, parsed, None, None)
+}
+
+pub(super) fn reviewed_file(
+    conn: &Connection,
+    path: &Path,
+    account_id: &str,
+    options: &CsvImportOptions,
+) -> Result<Parsed3> {
     let (mut parsed, matches) = parse(conn, path, account_id, &options.mapping)?;
     for row in &mut parsed.0 {
         if row.input.is_none() {
@@ -643,7 +653,7 @@ pub fn import(
         .1
         .categories
         .retain(|(i, _)| parsed.0[*i].input.is_some());
-    import_parsed(conn, path, skip_errors, parsed, None, None)
+    Ok(parsed)
 }
 
 #[cfg(test)]

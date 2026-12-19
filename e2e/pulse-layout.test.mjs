@@ -1,12 +1,46 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { WIN, click, openSection, resizeAppWindow, selectTheme, start, stop } from "./app.mjs";
-import { capture } from "./money-budget.mjs";
+import { byTest, capture, moneyBudget, press } from "./money-budget.mjs";
 
 const sections = [
   "Главная", "Операции", "Календарь", "Счета", "Отчёты", "Бюджет",
   "Взгляд вперёд", "Займы и долги", "Категории", "Заметки", "Настройки",
 ];
+
+test("Главная и примерка остаются доступны при 100, 125 и 150 процентах", async t => {
+  const { home, invoke } = await moneyBudget(t, { "Учебная карта": 345_678 });
+  await invoke("set_setting", { key: "home_layout", value: JSON.stringify({ v: 3, preset: "overview" }) });
+  const browser = await home();
+  await resizeAppWindow(browser, 1280, 800);
+  const width = await browser.execute(() => innerWidth);
+  const zoom = value => invoke("plugin:webview|set_webview_zoom", { label: "main", value });
+  try {
+    for (const factor of [1, 1.25, 1.5]) {
+      await zoom(factor);
+      await browser.waitUntil(() => browser.execute(w => Math.abs(innerWidth - w) < 8, width / factor));
+      await browser.$(byTest("home-today")).waitForDisplayed();
+      const current = await browser.execute(geometry);
+      assert.deepEqual(current.issues, [], "Главная " + factor);
+      await press(browser, byTest("home-purchase"));
+      await browser.$('[name="purchaseDate"]').waitForDisplayed();
+      const fits = await browser.execute(() => {
+        const modal = document.querySelector('[role="dialog"]');
+        const date = modal.querySelector('[name="purchaseDate"]');
+        date.focus();
+        date.scrollIntoView({ block: "nearest" });
+        const rect = date.getBoundingClientRect();
+        const area = modal.getBoundingClientRect();
+        return modal.scrollWidth <= modal.clientWidth + 1 && rect.left >= area.left &&
+          rect.right <= area.right && rect.top >= area.top && rect.bottom <= area.bottom;
+      });
+      assert.equal(fits, true, "Примерка " + factor);
+      await capture(browser, "purchase-scale-" + factor * 100);
+      await browser.keys("Escape");
+      await browser.$('[role="dialog"]').waitForExist({ reverse: true });
+    }
+  } finally { await zoom(1); }
+});
 
 // Внутренние таблицы могут прокручиваться. Сама страница, заголовки и панель
 // навигации должны помещаться. У Главной заголовок доступен экранному диктору.

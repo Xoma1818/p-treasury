@@ -17,10 +17,207 @@ fn pay(
         Some("RUB"),
         Some(&PurchaseOptions {
             account_id: Some(account.into()),
+            purchase_date: None,
             transfer,
             include_series,
         }),
     )
+}
+
+fn gift(c: &Connection, account: &str, date: &str, amount: i64) {
+    reminders::create(
+        c,
+        &reminders::ReminderInput {
+            title: "Подарок".into(),
+            start_at: format!("{date}T10:00"),
+            repeat: "once".into(),
+            amount: Some(amount),
+            account_id: Some(account.into()),
+            txn_type: Some("income".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn first_day_agrees_with_trying_each_date_even_for_payments_due_today() {
+    let dates = [DAY, "2026-11-02", "2026-11-03"];
+    let changes = [-100, 0, 100];
+    for now in changes {
+        for tomorrow in changes {
+            for last in changes {
+                let mut schedule = by_account::Schedule::default();
+                for (day, amount) in dates.into_iter().zip([now, tomorrow, last]) {
+                    if amount != 0 {
+                        schedule.add(day, "Платёж", amount).unwrap();
+                    }
+                }
+                for (i, end) in ["2026-11-02", "2026-11-03", "2026-11-04"]
+                    .iter()
+                    .enumerate()
+                {
+                    if (i < 1 && tomorrow != 0) || (i < 2 && last != 0) {
+                        continue;
+                    }
+                    for price in [1, 100, 101, 200] {
+                        let expected = dates[..=i].iter().copied().find(|day| {
+                            schedule
+                                .with_purchase(DAY, 120, 20, day, price)
+                                .unwrap()
+                                .first_gap
+                                .is_none()
+                        });
+                        let first = schedule.earliest(DAY, end, 120, 20, price).unwrap();
+                        assert_eq!(
+                            first.as_deref(),
+                            expected,
+                            "{now} {tomorrow} {last} {price}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inactive_account_after_salary_does_not_hide_the_spending_limit() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let a = acc(c, "Карта", "debit", 100_000);
+    planned(c, "income", "2026-11-03", &a, 500_000);
+    let later = acc(c, "Позже", "debit", 0);
+    c.execute(
+        "UPDATE accounts SET opening_date='2026-12-01' WHERE id=?1",
+        [&later],
+    )
+    .unwrap();
+    let check = pay(c, &a, 80_000, None, vec![]).unwrap();
+    assert_eq!(check.today_available, Some(100_000));
+    assert_eq!(
+        check.choice.unwrap().planned.earliest_date.as_deref(),
+        Some(DAY)
+    );
+    c.execute(
+        "UPDATE accounts SET currency_code='USD' WHERE id=?1",
+        [&later],
+    )
+    .unwrap();
+    let foreign = pay(c, &a, 80_000, None, vec![]).unwrap();
+    assert!(foreign.before.missing_rates.is_empty());
+    assert_eq!(foreign.today_available, Some(100_000));
+    assert_eq!(
+        foreign.choice.unwrap().planned.earliest_date.as_deref(),
+        Some(DAY)
+    );
+    c.execute(
+        "UPDATE accounts SET currency_code='RUB' WHERE id=?1",
+        [&later],
+    )
+    .unwrap();
+    planned(c, "expense", "2026-11-02", &later, 40_000);
+    let risk = pay(c, &a, 80_000, None, vec![]).unwrap();
+    assert_eq!(risk.today_available, None);
+    assert!(risk.choice.unwrap().planned.date_incomplete);
+}
+
+#[test]
+fn today_limit_and_first_affordable_day_use_the_same_plan_and_exclude_salary() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let a = acc(c, "Карта", "debit", 100_000);
+    planned(c, "expense", "2026-11-02", &a, 90_000);
+    gift(c, &a, "2026-11-03", 200_000);
+    planned(c, "income", "2026-11-04", &a, 500_000);
+    let changes = c.total_changes();
+    let home = preview_purchase(c, DAY, None, None).unwrap();
+    assert_eq!(home.before.free, 210_000);
+    assert_eq!(home.before.per_day, 70_000);
+    assert_eq!(home.today_available, Some(10_000));
+    let check = |date: &str, price| {
+        preview_card_purchase(
+            c,
+            DAY,
+            Some(price),
+            Some("RUB"),
+            Some(&PurchaseOptions {
+                account_id: Some(a.clone()),
+                purchase_date: Some(date.into()),
+                ..Default::default()
+            }),
+        )
+    };
+    let now = pay(c, &a, 70_000, None, vec![]).unwrap();
+    assert_eq!(now, check(DAY, 70_000).unwrap());
+    assert_eq!(now.shortfall, 60_000);
+    let choice = now.choice.unwrap();
+    assert_eq!(choice.purchase_date, DAY);
+    assert_eq!(choice.planned.earliest_date.as_deref(), Some("2026-11-03"));
+    let later = check("2026-11-03", 70_000).unwrap();
+    assert_eq!(later.before, home.before);
+    assert_eq!(later.today_available, home.today_available);
+    assert_eq!((later.after_free, later.shortfall), (140_000, 0));
+    let later = later.choice.unwrap();
+    assert_eq!(later.purchase_date, "2026-11-03");
+    assert_eq!(later.planned.after.free_minimum, 10_000);
+    assert_eq!(card(&later.planned, &a).free_minimum, 10_000);
+    assert_eq!(later.planned.earliest_date, choice.planned.earliest_date);
+    let over = check("2026-11-03", 210_001).unwrap();
+    assert_eq!(over.shortfall, 1);
+    let scenario = over.choice.unwrap().planned;
+    assert_eq!(scenario.earliest_date, None);
+    assert!(!scenario.date_incomplete);
+    for day in ["2026-10-31", "2026-11-04", "2026-11-05", "", "2026-11-0x"] {
+        assert!(check(day, 1).is_err());
+    }
+    assert_eq!(c.total_changes(), changes);
+}
+
+#[test]
+fn pay_later_compares_cards_on_the_chosen_date_but_moves_money_today() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::settings::set(c, "month_start_day", "4").unwrap();
+    let a = acc(c, "Карта А", "debit", 1_000);
+    let b = acc(c, "Карта Б", "debit", 2_000);
+    gift(c, &b, "2026-11-02", 8_000);
+    gift(c, &a, "2026-11-03", 9_000);
+    let changes = c.total_changes();
+    let check = |date: &str, transfer| {
+        preview_card_purchase(
+            c,
+            DAY,
+            Some(10_000),
+            Some("RUB"),
+            Some(&PurchaseOptions {
+                account_id: Some(a.clone()),
+                purchase_date: Some(date.into()),
+                transfer,
+                ..Default::default()
+            }),
+        )
+    };
+    assert!(check("2026-11-04", None).is_err());
+    let tomorrow = check("2026-11-02", None).unwrap();
+    assert_eq!(tomorrow.before.until, "2026-11-04");
+    assert_eq!(tomorrow.shortfall, 0);
+    let plan = tomorrow.choice.unwrap().planned;
+    assert_eq!(plan.earliest_date.as_deref(), Some("2026-11-03"));
+    assert_eq!(card(&plan, &a).needed, 9_000);
+    assert_eq!(plan.alternatives, std::slice::from_ref(&b));
+    assert!(plan.sources.is_empty());
+    let moved = check("2026-11-02", Some(trial(&b, &a, 9_000))).unwrap();
+    let moved = moved.choice.unwrap().planned;
+    assert_eq!(card(&moved, &a).needed, 0);
+    assert_eq!(card(&moved, &b).needed, 7_000);
+    assert_eq!(moved.earliest_date, None);
+    let last = check("2026-11-03", None).unwrap().choice.unwrap().planned;
+    assert_eq!(card(&last, &a).free_minimum, 0);
+    assert_eq!(last.earliest_date, plan.earliest_date);
+    assert_eq!(c.total_changes(), changes);
 }
 
 fn card<'a>(scenario: &'a choice::Scenario, id: &str) -> &'a by_account::Projection {
@@ -52,6 +249,9 @@ fn choice_keeps_total_and_checks_source_and_target_down_to_one_kopeck() {
     let pa = check(&a, None);
     let pb = check(&b, None);
     let moved = check(&a, Some(trial(&b, &a, 50_000)));
+    assert_eq!(pa.earliest_date, None);
+    assert_eq!(pb.earliest_date.as_deref(), Some(DAY));
+    assert_eq!(moved.earliest_date.as_deref(), Some(DAY));
     assert_eq!(pa.before.free_minimum, 820_000);
     assert_eq!(pa.after, pb.after);
     assert_eq!(pa.after, moved.after);
@@ -115,6 +315,7 @@ fn early_gap_precedes_minimum_and_is_not_removed_by_later_topup() {
     let p = pay(c, &a, 90_000, None, vec![]).unwrap();
     let s = p.choice.unwrap().planned;
     assert_eq!(p.after_free, 34_999);
+    assert_eq!(s.earliest_date, None);
     let gap = s.after.first_gap.as_ref().unwrap();
     assert_eq!((gap.date.as_str(), gap.gap), ("2026-11-02", 1));
     assert_eq!(s.after.free_minimum_date, "2026-11-03");
@@ -145,7 +346,9 @@ fn reserve_starting_tomorrow_counts_even_when_released_before_payday() {
     goals::deposit(c, &goal, "2026-11-03", -80_000).unwrap();
     let p = pay(c, &a, 90_000, None, vec![]).unwrap();
     assert_eq!((p.after_free, p.shortfall), (10_000, 70_000));
+    assert_eq!(p.today_available, Some(20_000));
     let s = p.choice.unwrap().planned;
+    assert_eq!(s.earliest_date.as_deref(), Some("2026-11-03"));
     assert_eq!(card(&s, &a).minimum, 10_000);
     assert_eq!(card(&s, &a).free_minimum, -70_000);
     assert_eq!(card(&s, &a).free_minimum_date, "2026-11-02");
@@ -163,6 +366,8 @@ fn unknowns_prevent_suggestions_and_rejected_options_leave_every_balance_intact(
         accounts::create(c, &accounts::tests::input("Евро", "debit", "EUR", 500)).unwrap();
     let missing = pay(c, &a, 150_000, None, vec![]).unwrap();
     assert_eq!(missing.before.missing_rates, ["EUR"]);
+    assert_eq!(missing.today_available, None);
+    assert!(missing.choice.as_ref().unwrap().planned.date_incomplete);
     assert!(missing.choice.unwrap().planned.sources.is_empty());
     currencies::set_rate(c, DAY, "EUR", "RUB", "100").unwrap();
     reminders::create(
@@ -179,7 +384,9 @@ fn unknowns_prevent_suggestions_and_rejected_options_leave_every_balance_intact(
     let preview = pay(c, &a, 150_000, None, vec![]).unwrap();
     assert_eq!(preview.after_free, 399_000);
     assert_eq!(preview.account_forecast.unassigned.len(), 1);
+    assert_eq!(preview.today_available, None);
     let s = preview.choice.unwrap().planned;
+    assert!(s.date_incomplete && s.earliest_date.is_none());
     assert!(s.sources.is_empty() && s.alternatives.is_empty());
     let snapshot = || account_forecast(c, DAY, None).unwrap();
     let before = snapshot();
@@ -228,9 +435,31 @@ fn possible_charge_requires_consent_and_cannot_repeat_an_exact_or_stale_match() 
     let id = bill.id.clone();
     let chosen = check(vec![id.clone()]).unwrap().choice.unwrap();
     let extra = chosen.with_series.unwrap();
+    assert_eq!(chosen.planned.earliest_date.as_deref(), Some(DAY));
+    assert_eq!(extra.earliest_date, None);
     assert_eq!(card(&chosen.planned, &b).minimum, 20_000);
     assert_eq!(card(&extra, &b).minimum, -20_000);
     assert_eq!(extra.after.free_closing, -20_000);
+    let future = preview_card_purchase(
+        c,
+        DAY,
+        Some(780_000),
+        Some("RUB"),
+        Some(&PurchaseOptions {
+            account_id: Some(b.clone()),
+            purchase_date: Some("2026-11-04".into()),
+            transfer: None,
+            include_series: vec![id.clone()],
+        }),
+    )
+    .unwrap()
+    .choice
+    .unwrap();
+    assert_eq!(future.planned.earliest_date.as_deref(), Some(DAY));
+    let on_date = future.with_series.unwrap();
+    assert_eq!(on_date.earliest_date, None);
+    assert_eq!(on_date.after.first_gap.as_ref().unwrap().date, "2026-11-04");
+    assert_eq!(on_date.after.first_gap, card(&on_date, &b).first_gap);
     assert!(check(vec![id.clone(), id.clone()]).is_err());
     assert_eq!(c.total_changes(), changes);
     for state in ["paused", "cancelled"] {
@@ -449,5 +678,7 @@ fn history_distinguishes_reconciliation_from_last_posting_on_either_leg() {
     cleared(c, "expense", "2026-10-27", &b, 100);
     let after = pay(c, &b, 24_000, None, vec![]).unwrap();
     assert!(line(&after.account_forecast, &b).reconciliation_stale);
+    assert_eq!(after.today_available, None);
+    assert!(after.choice.as_ref().unwrap().planned.date_incomplete);
     assert!(after.choice.unwrap().planned.sources.is_empty());
 }

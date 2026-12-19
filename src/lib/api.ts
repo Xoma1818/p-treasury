@@ -140,6 +140,7 @@ export type AccountOptions = Pick<Account, "inBudget" | "inForecast" | "groupId"
 export interface Totals {
   baseCurrency: string;
   baseSymbol: string;
+  balancesOnDate: Record<string, number>;
   total: number;
   missingRates: string[];
 }
@@ -278,6 +279,8 @@ export interface Payoff {
 
 export interface TxnFilter {
   bankMode?: boolean;
+  /** Точная категория из выписки. Пустая строка означает «Без категории». */
+  bankCategory?: string;
   /** Ключ получателя в сравнении периодов. Пустая строка означает «Без получателя». */
   comparePayee?: string;
   /** Исходные списания, вошедшие в выбранную серию регулярных платежей. */
@@ -1538,6 +1541,8 @@ export interface ImportPreview {
   roundings?: number;
   plannedAccounts?: { id: string; name: string; currencyCode: string; openingDate: string; isBroker?: boolean }[];
   accountsToRestore?: { id: string; name: string; currencyCode: string; lines: number[] }[];
+  /** Номер строки → закрытый счёт, на который поступит округление покупки. */
+  roundingTargets?: Record<number, string>;
   accountIssues?: {
     sourceName: string;
     currencyCode: string;
@@ -1585,6 +1590,38 @@ export type BankImportDecision =
   | { action: "add" }
   | { action: "skip" }
   | { action: "rememberSkip" };
+
+export interface ImportImpactRequest {
+  path: string;
+  fileDigest: string;
+  accountId: string | null;
+  csvMapping: CsvMapping | null;
+  transferOverrides: Record<number, string>;
+  restoreArchivedAccounts: boolean;
+  bankDecisions: Record<number, BankImportDecision>;
+  reviewLine: number | null;
+}
+
+export interface ImportChanges {
+  baseCurrency: string;
+  income: number;
+  expense: number;
+  missingRates: string[];
+  accounts: {
+    id: string;
+    name: string;
+    currencyCode: string;
+    minorUnits: number;
+    before: number;
+    delta: number;
+    after: number;
+  }[];
+}
+
+export interface ImportImpact {
+  totals: ImportChanges;
+  ifAdded: ImportChanges | null;
+}
 
 export interface CsvMapping {
   headers: string[];
@@ -2039,6 +2076,7 @@ export interface UnclearTransfer {
 }
 
 export interface BankSums extends Sums {
+  expenseByCategory?: Record<string, number>;
   sourceRows: number;
   countedRows: number;
   manualRows: number;
@@ -2463,6 +2501,8 @@ export const api = {
    * с одной стороной, "" сохраняет доход/расход, id задаёт второй счёт. Без решения действует правило импорта. */
   importPreview: (path: string, accountId?: string | null, selfAccountId?: string | null, csvMapping?: CsvMapping | null, transferOverrides?: Record<number, string>, restoreArchivedAccounts = false) =>
     invoke<ImportPreview>("import_preview", { path, accountId: accountId ?? null, selfAccountId: selfAccountId ?? null, csvMapping: csvMapping ?? null, transferOverrides: transferOverrides ?? null, restoreArchivedAccounts }),
+  importImpact: (request: ImportImpactRequest) =>
+    invoke<ImportImpact>("import_impact", { ...request, selfAccountId: null }),
   importCsv: async (
     path: string,
     fileDigest: string,

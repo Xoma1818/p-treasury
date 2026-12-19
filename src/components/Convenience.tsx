@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Eye, EyeOff, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api } from "../lib/api";
+import { api, isTauri } from "../lib/api";
 import { hotkeyList, isTyping } from "../lib/hotkeys";
 import { currentBudgetGeneration, watchBudgetGeneration } from "../lib/uiPrefs";
 import { useKeyMap } from "../lib/keymap";
@@ -101,30 +102,57 @@ function UndoNotice({ msg, action, pending, run, dismiss }: {
   const remaining = useRef(8000);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [active, setActive] = useState(() => !document.hidden && document.hasFocus());
-
-  useEffect(() => {
-    const activate = () => setActive(!document.hidden && document.hasFocus());
-    const pause = () => setActive(false);
-    window.addEventListener("focus", activate);
-    window.addEventListener("blur", pause);
-    document.addEventListener("visibilitychange", activate);
-    return () => {
-      window.removeEventListener("focus", activate);
-      window.removeEventListener("blur", pause);
-      document.removeEventListener("visibilitychange", activate);
-    };
-  }, []);
-  useEffect(() => { remaining.current = 8000; }, [msg]);
-  useEffect(() => {
-    if (!msg || msg.error || pending || hovered || focused || !active) return;
-    const started = performance.now();
-    const timer = window.setTimeout(dismiss, remaining.current);
-    return () => {
+  useLayoutEffect(() => { remaining.current = 8000; }, [msg]);
+  useLayoutEffect(() => {
+    if (!msg || msg.error || pending || hovered || focused) return;
+    let timer: number | undefined;
+    let started: number;
+    const active = () => !document.hidden && document.hasFocus();
+    // Останавливаем отсчёт прямо в blur, до следующего рендера WebView2.
+    const pause = () => {
+      if (timer === undefined) return;
       window.clearTimeout(timer);
+      timer = undefined;
       remaining.current = Math.max(0, remaining.current - (performance.now() - started));
     };
-  }, [msg, pending, hovered, focused, active, dismiss]);
+    const resume = () => {
+      if (!active()) return pause();
+      if (timer !== undefined) return;
+      started = performance.now();
+      const id = window.setTimeout(async () => {
+        // В свёрнутом окне document.hidden может оставаться false.
+        // Если пропустили blur, после возврата даём прочитать сообщение заново.
+        const minimized = isTauri() && await getCurrentWindow().isMinimized().catch(() => false);
+        if (timer !== id) return;
+        timer = undefined;
+        if (minimized || !active()) {
+          remaining.current = 8000;
+          return;
+        }
+        dismiss();
+      }, remaining.current);
+      timer = id;
+    };
+    const regainFocus = () => {
+      // Если blur не дошёл, старый таймер мог почти истечь или ждать
+      // ответа от Windows. При обычном возврате сохраняем остаток.
+      if (timer !== undefined) {
+        pause();
+        remaining.current = 8000;
+      }
+      resume();
+    };
+    window.addEventListener("focus", regainFocus);
+    window.addEventListener("blur", pause);
+    document.addEventListener("visibilitychange", resume);
+    resume();
+    return () => {
+      pause();
+      window.removeEventListener("focus", regainFocus);
+      window.removeEventListener("blur", pause);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [msg, pending, hovered, focused, dismiss]);
 
   // Конфликт может убрать кнопку повтора, пока на ней стоял фокус.
   useLayoutEffect(() => {

@@ -52,11 +52,18 @@ test("скрытый долг остаётся в расчёте, а карто�
   const categoryId = categories.find(c => c.name === "Такси").id;
   await record({ type: "expense", accountId, categoryId, date: day(1), amount: 10_000, payee: "Такси" });
   await home();
+  await waitText(browser, ".pulse-total", money("80 000 ₽"));
+  await waitText(browser, byTest("home-account"), money("80 000 ₽"));
+  assert.ok((await browser.$(".pulse-balance-date").getText()).includes(localDate(today)));
   await openSection(browser, "Счета");
   await waitText(browser, ".wallet-start", money("80 000 ₽"));
   assert.ok((await browser.$(".wallet-start").getText()).includes(localDate(today)));
   await waitText(browser, ".accounts-table caption", /с будущей датой/);
   await waitText(browser, ".accounts-table td.num", money("79 900 ₽"));
+  await invoke("set_setting", { key: "home_layout", value: JSON.stringify({ v: 2, order: ["accounts", "tiles"] }) });
+  await home();
+  await waitText(browser, ".home-account-list", money("80 000 ₽"));
+  await invoke("set_setting", { key: "home_layout", value: JSON.stringify({ v: 3, preset: "overview" }) });
 
   await record({ type: "expense", accountId, categoryId, date: today, amount: 12_345, payee: "Такси" });
   await home();

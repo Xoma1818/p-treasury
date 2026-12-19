@@ -575,6 +575,9 @@ pub struct Filter {
     pub counted_dates: Option<Vec<String>>,
     /// Включить исходные банковские стороны при отборе по датам и счёту.
     pub bank_mode: bool,
+    /// Точная «Ваша категория» соответствующей стороны выписки, включая пустую.
+    /// Вне режима банка фильтр по-прежнему использует только category_id.
+    pub bank_category: Option<String>,
     /// Расшифровка факта конкретного бюджета, с его валютой и исключениями.
     pub budget_month: Option<String>,
     /// Р3 «Крупные»: сумма не меньше этой, в минимальных единицах основной валюты.
@@ -727,7 +730,9 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
         let param = arg(dates.into());
         date_bounds.push(("IN", format!("(SELECT value FROM json_each({param}))")));
     }
-    if f.bank_mode && (!date_bounds.is_empty() || f.account_id.is_some()) {
+    if f.bank_mode
+        && (!date_bounds.is_empty() || f.account_id.is_some() || f.bank_category.is_some())
+    {
         // Видны и обычные операции, и обе реальные стороны выписки, даже
         // когда даты списания и зачисления одного перевода различаются.
         let mut ledger_scope = Vec::new();
@@ -741,12 +746,23 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
             ledger_scope.push(format!("(t.account_id = {p} OR t.to_account_id = {p})"));
             bank_scope.push(format!("b.account_id = {p}"));
         }
-        wh.push(format!(
-            "(({}) OR EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id = {} AND {}))",
-            ledger_scope.join(" AND "),
-            crate::bank_analytics::ANCHOR,
-            bank_scope.join(" AND ")
-        ));
+        if let Some(category) = &f.bank_category {
+            // Счёт, дата и категория должны совпасть у одной и той же стороны.
+            // Сохраняем видимость исключённых операций и ручных отметок.
+            bank_scope.push(format!("b.category = {}", arg(category.clone().into())));
+            wh.push(format!(
+                "{} IN (SELECT b.transaction_id FROM bank_analytics_legs b WHERE {})",
+                crate::bank_analytics::ANCHOR,
+                bank_scope.join(" AND ")
+            ));
+        } else {
+            wh.push(format!(
+                "(({}) OR EXISTS (SELECT 1 FROM bank_legs b WHERE b.transaction_id = {} AND {}))",
+                ledger_scope.join(" AND "),
+                crate::bank_analytics::ANCHOR,
+                bank_scope.join(" AND ")
+            ));
+        }
     } else if !date_bounds.is_empty() {
         let date_filter = |column: &str| {
             date_bounds

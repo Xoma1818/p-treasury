@@ -29,8 +29,10 @@ const accounts: AccountForecast = {
   accounts: [a, b], missingRates: [], unassigned: [], trial: null,
 };
 const choice: PurchaseChoice = {
+  purchaseDate: today,
   accountId: "a", transfer: null, possible: [], included: [], withSeries: null,
   planned: {
+    earliestDate: null, dateIncomplete: false,
     before: projection(1_000_000, 820_000, tomorrow), after: projection(930_000, 750_000, tomorrow),
     afterPerDay: 150_000, alternatives: ["b"], sources: ["b"],
     accounts: [
@@ -56,12 +58,23 @@ it("различает общую сумму, риск на карте, посл
   expect(html).not.toContain("платежи хватит");
 });
 
+it("показывает ближайшую дату и пересчитывает её с подписками", () => {
+  const planned = { ...choice.planned, earliestDate: tomorrow };
+  const html = render({ ...choice, planned });
+  expect(html).toContain("Проверить 02.11.2026");
+  expect(html).toContain("дождитесь поступлений");
+  const changed = render({ ...choice, planned, withSeries: choice.planned });
+  expect(changed).toContain("подходящего дня нет");
+  expect(changed).not.toContain("purchase-earliest");
+});
+
 it("при неполном прогнозе не выдаёт достаточный общий итог за разрешение на покупку", () => {
   const planned = { ...choice.planned, alternatives: [], sources: [],
     accounts: choice.planned.accounts.map(line => ({ ...line, after: line.before })) };
   const html = render({ ...choice, planned }, { ...accounts,
     unassigned: [{ date: tomorrow, title: "Списание", amount: -200, currencyCode: "RUB" }] });
   expect(html).toContain("Расчёт неполный");
+  expect(html).toContain("Недостаточно данных для выбора дня");
   expect(html).toContain("только в общей сумме · Списание");
   expect(html).not.toMatch(/платежи хватит|purchase-transfer|purchase-alternative/);
 });

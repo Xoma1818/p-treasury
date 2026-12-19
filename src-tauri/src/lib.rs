@@ -451,6 +451,7 @@ pub fn run() {
             commands::export_transactions,
             commands::export_report,
             commands::import_preview,
+            commands::import_impact,
             commands::import_csv,
             commands::inspect_csv_profile,
             commands::list_csv_profiles,

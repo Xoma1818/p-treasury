@@ -112,21 +112,33 @@ fn archived_binding_precedes_namesake_and_preserves_deleted_bank_rows() {
 }
 
 #[test]
-fn linking_or_skipping_existing_rows_does_not_reopen_an_account() {
-    for action in ["auto", "skip", "link"] {
+fn linking_only_reopens_the_rounding_target_and_skipping_keeps_accounts_closed() {
+    for (action, rounded) in [
+        ("auto", false),
+        ("skip", false),
+        ("link", false),
+        ("link", true),
+        ("skip", true),
+    ] {
         let mut db = Storage::open_in_memory().unwrap();
         categories::seed_defaults(db.conn()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("review.csv");
-        std::fs::write(
-            &file,
-            format!("{HEADER}Карта;;02.02.2026;-9,50;RUB;Ок;Кафе;;Обед;Да\n"),
-        )
-        .unwrap();
+        let purchase = "Карта;;02.02.2026;-9,50;RUB;Ок;Кафе;;Обед;Да";
+        let text = if rounded {
+            format!(
+                "{};Округление;Сумма операции с округлением\n{purchase};0,50;-10,00\n",
+                HEADER.trim_end()
+            )
+        } else {
+            format!("{HEADER}{purchase}\n")
+        };
+        std::fs::write(&file, text).unwrap();
         let saved = csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+        let expense = "SELECT account_id,category_id FROM transactions WHERE type='expense'";
         let input = db
             .conn()
-            .query_row("SELECT account_id,category_id FROM transactions", [], |r| {
+            .query_row(expense, [], |r| {
                 Ok(transactions::TxnInput {
                     kind: "expense".into(),
                     account_id: r.get(0)?,
@@ -145,7 +157,16 @@ fn linking_or_skipping_existing_rows_does_not_reopen_an_account() {
         if action != "auto" {
             transactions::create(db.conn(), &input).unwrap();
         }
-        accounts::set_archived(db.conn(), &input.account_id, true).unwrap();
+        let closed = if rounded {
+            db.conn()
+                .query_row("SELECT id FROM accounts WHERE type='investment'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        } else {
+            input.account_id.clone()
+        };
+        accounts::set_archived(db.conn(), &closed, true).unwrap();
         let p = csv_import::preview_with_recovery(
             db.conn(),
             &file,
@@ -155,6 +176,7 @@ fn linking_or_skipping_existing_rows_does_not_reopen_an_account() {
             true,
         )
         .unwrap();
+        assert_eq!(p.rounding_targets.get(&2), rounded.then_some(&closed));
         let mut decisions = csv_import::BankImportDecisions::new();
         if action == "auto" {
             assert_eq!((p.linked, p.accounts_to_restore.len()), (1, 0));
@@ -187,14 +209,22 @@ fn linking_or_skipping_existing_rows_does_not_reopen_an_account() {
             },
         )
         .unwrap();
-        assert_eq!(
-            (saved.added, saved.restored_accounts, archived(db.conn())),
-            (0, 0, 1)
-        );
-        assert_eq!(
-            accounts::balance(db.conn(), &input.account_id, None).unwrap(),
-            before
-        );
+        let after = accounts::balance(db.conn(), &input.account_id, None).unwrap();
+        if rounded && action == "link" {
+            assert_eq!(
+                (saved.linked, saved.added, saved.restored_accounts),
+                (1, 1, 1)
+            );
+            assert_eq!(archived(db.conn()), 0);
+            assert_eq!(accounts::balance(db.conn(), &closed, None).unwrap(), 50);
+            assert_eq!(after, before - 50);
+        } else {
+            assert_eq!(
+                (saved.added, saved.restored_accounts, archived(db.conn())),
+                (0, 0, 1)
+            );
+            assert_eq!(after, before);
+        }
     }
 }
 

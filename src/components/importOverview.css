@@ -55,6 +55,37 @@
   margin-block-start: 16px;
 }
 
+.import-impact {
+  display: grid;
+  min-width: 0;
+  /* Ожидание, результат и ошибка занимают одно место. При медленном
+     расчёте кнопки строк остаются под курсором даже в конце прокрутки. */
+  block-size: 12rem;
+  overflow: auto;
+  align-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(110deg, var(--accent-soft), transparent 80%), var(--card);
+  overflow-wrap: anywhere;
+}
+.import-impact-status { align-content: safe center; }
+.import-impact:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.import-overview-preview .import-impact { margin-block-start: 12px; }
+.import-impact p, .import-impact ul { margin: 0; padding: 0; }
+.import-impact ul { display: grid; gap: 4px; list-style: none; }
+.import-impact li, .impact-balance, .impact-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.impact-summary strong { margin-inline-end: auto; }
+.import-impact li { justify-content: space-between; }
+.import-impact .money { white-space: normal; font-variant-numeric: tabular-nums; }
+.import-impact summary { cursor: pointer; color: var(--muted); }
+
 .import-overview-filter {
   margin-block-start: 10px;
 }
@@ -69,6 +100,12 @@
 
 .modal.wide:has(> .import-overview-preview) {
   width: 68rem;
+}
+
+/* В конце прокрутки за закреплёнными кнопками не должно быть пустого
+   блока. Иначе при появлении расчёта кнопка уходит из-под курсора. */
+.modal:has(> .import-overview-actions:last-child)::after {
+  display: none;
 }
 
 .import-overview-actions {

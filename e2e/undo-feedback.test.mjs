@@ -39,6 +39,17 @@ async function expense(rubles, payee) {
   await browser.$(action("Отменить")).waitForDisplayed();
 }
 
+async function ensureActiveWindow() {
+  const active = () => browser.execute(() => document.hasFocus() && !document.hidden);
+  // WebDriver может управлять фоновым окном. В фоне таймер по замыслу
+  // остановлен, поэтому до измерения возвращаем учебное окно на экран.
+  if (WIN && !await active()) {
+    minimizeTestWindow(browser, true);
+    minimizeTestWindow(browser, false);
+  }
+  await browser.waitUntil(active);
+}
+
 // Проверяем сохранённый журнал и остаток независимо от текста уведомления.
 async function ledger() {
   const account = (await invoke("list_accounts", { includeArchived: false })).find(a => a.name === "Учебная карта");
@@ -122,14 +133,17 @@ test("кнопка отмены доступна через десять сек�
 });
 
 test("наведение останавливает таймер, после ухода обычная плашка исчезает и Ctrl+Z сохраняет смысл", async () => {
+  await ensureActiveWindow();
   const before = await ledger();
   await expense(36, "Время наведённой плашки");
   const undo = await browser.$(action("Отменить"));
   await undo.moveTo();
-  await browser.waitUntil(() => browser.execute(() => document.hasFocus() && !document.hidden));
+  await browser.waitUntil(() => browser.execute(b => document.hasFocus() && !document.hidden && b.matches(":hover"), undo));
   await browser.pause(8200);
   assert.ok(await undo.isDisplayed());
   await browser.$("main h1").moveTo();
+  await browser.waitUntil(() => browser.execute(b => document.hasFocus() && !document.hidden &&
+    !b.closest('[data-testid="undo-bar"]').matches(":hover, :focus-within"), undo));
   await browser.$(bar).waitForExist({ reverse: true, timeout: 11000 });
   await browser.keys(["Control", "z"]);
   await waitText(browser, bar, /Отменено/);
@@ -161,6 +175,7 @@ test("занятая учебная база: ошибка остаётся, п�
 });
 
 test("свёрнутое окно Windows сохраняет действие до возврата", { skip: !WIN }, async () => {
+  await ensureActiveWindow();
   const before = await ledger();
   await expense(52, "Покупка перед сворачиванием");
   await browser.$("main h1").moveTo();
@@ -173,6 +188,48 @@ test("свёрнутое окно Windows сохраняет действие д
   await waitText(browser, bar, /Отменено/);
   assert.deepEqual(await ledger(), before);
 });
+
+async function checkMissedBlur(hiddenMs, restoredMs) {
+  await ensureActiveWindow();
+  const before = await ledger();
+  // Имитируем пропуск события при сворачивании. Фокус WebView2 и
+  // сворачивание настоящего учебного окна остаются под управлением Windows.
+  await browser.execute(() => {
+    window.__missedBlur = 0;
+    window.__skipBlur = event => {
+      if (event.target !== window) return;
+      window.__missedBlur++;
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("blur", window.__skipBlur, true);
+  });
+  try {
+    await expense(53, "Пропущенное событие");
+    await browser.$("main h1").moveTo();
+    await browser.waitUntil(() => browser.execute(() => document.hasFocus() && !document.hidden));
+    minimizeTestWindow(browser, true);
+    try { await new Promise(resolve => setTimeout(resolve, hiddenMs)); }
+    finally { minimizeTestWindow(browser, false); }
+    assert.ok(await browser.execute(() => window.__missedBlur > 0));
+  } finally {
+    await browser.execute(() => {
+      window.removeEventListener("blur", window.__skipBlur, true);
+      delete window.__skipBlur;
+      delete window.__missedBlur;
+    });
+  }
+  await browser.waitUntil(() => browser.execute(() => document.hasFocus() && !document.hidden));
+  if (restoredMs) await browser.pause(restoredMs);
+  await browser.$(action("Отменить")).click();
+  await waitText(browser, bar, /Отменено/);
+  assert.deepEqual(await ledger(), before);
+}
+
+test("пропущенный blur не закрывает отмену в свёрнутом окне Windows", { skip: !WIN },
+  () => checkMissedBlur(10050, 0));
+// Вернулись до окончания таймера и дождались момента, когда он истёк бы без паузы.
+test("быстрый возврат после пропущенного blur даёт время нажать отмену", { skip: !WIN },
+  () => checkMissedBlur(4500, 4100));
 
 test("другая покупка появилась во время отмены: ядро оставляет обе записи и предлагает сверить историю", async () => {
   await expense(58, "Покупка перед отменой");

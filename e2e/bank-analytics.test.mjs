@@ -101,9 +101,25 @@ test("Счета из выписки и банковские итоги на Г�
     await totals("home", "600", "175,30", "+424,70");
     await toggleHomeTransfers();
     await totals("home", "600", "125,30", "+474,70");
+    // В кольце та же банковская сумма. Перевод и исключённая покупка не
+    // создают секторов, возврат из журнала сохраняет счёт и тип графика.
+    const graph = '[data-testid="home-days"]';
+    const changeGraph = async name => clickControl(browser, await browser.$(graph + ' button[aria-label="' + name + '"]'), name);
+    await changeGraph("Категории");
+    await waitText(browser, graph + " .ps-list", /Продукты/);
+    await browser.waitUntil(async () => (await browser.$$(graph + " .ps-list button")).length === 1);
+    await waitText(browser, graph + " .ps-amount", money("125,30 ₽"));
+    await clickControl(browser, await browser.$(graph + " .ps-list button"), "Расходы по категории из выписки");
+    await waitText(browser, '[data-testid="chip-bank-category"]', /Продукты/);
+    await totals("txn", "0", "125,30", "−125,30");
+    await waitText(browser, '[data-testid="txn-count"]', /Показано 1 из 1/);
+    await openSection(browser, "Главная");
+    await waitText(browser, graph + " .ps-list", /Продукты/);
+    assert.equal(await field("home-bank-account").getValue(), card.id);
+    await changeGraph("Линии");
     // С графика на выбранном счёте должны перейти дата, режим и исключение переводов.
-    const day = await browser.$('[data-testid="home-days"] .ps-days button:last-child');
-    await clickControl(browser, day, "Последний день графика");
+    const day = await browser.$(graph + ' .ps-days button[data-date="' + today + '"]');
+    await clickControl(browser, day, "День операции на графике");
     await totals("txn", "600", "125,30", "+474,70");
     assert.equal(await browser.$('[name="dateFrom"]').getValue(), today);
     assert.equal(await browser.$('[name="dateTo"]').getValue(), today);

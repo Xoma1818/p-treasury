@@ -4,8 +4,14 @@ import { readFileSync } from "node:fs";
 // Версия сборки из репозитория служит независимым образцом для EXE и канала проверки.
 export const candidateVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version;
 
+export function sourceSchemaForUpgrade(version) {
+  if (version === "0.55.0" && ["0.56.0", "0.57.0", "0.58.0"].includes(candidateVersion)) return 44;
+  if (version === "0.57.0" && candidateVersion === "0.58.0") return 45;
+  assert.fail(`Неизвестный переход ${version} → ${candidateVersion}`);
+}
+
 export async function checkCandidateNavigation(browser, version) {
-  if (version !== "0.57.0") return;
+  if (!["0.57.0", "0.58.0"].includes(version)) return;
   await browser.$('.pulse-nav [data-testid="nav-more"]').waitForDisplayed({ timeout: 10000 });
   const sections = await browser.$$('.pulse-nav [data-testid="nav-list"] .pulse-tab[data-section]');
   assert.equal(sections.length, 5, "В «Пульсе 2.0» ожидаются пять основных вкладок");

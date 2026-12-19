@@ -3,7 +3,9 @@ using namespace System.Security.Cryptography
 using namespace System.Security.Cryptography.X509Certificates
 
 function Invoke-KaznaSettingsUpdate {
-    param([string]$Exe, [string]$Installer, [string]$Scratch, [string]$Evidence)
+    param([string]$Exe, [string]$Installer, [string]$Scratch, [string]$Evidence,
+          [Parameter(Mandatory)][ValidateSet('0.55.0','0.57.0')][string]$SourceVersion,
+          [Parameter(Mandatory)][ValidateSet('44','45')][int]$SourceSchema)
     $ErrorActionPreference = 'Stop'
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
         $env:RUNNER_ARCH -ne 'ARM64' -or !$IsWindows -or $env:KAZNA_INSTALLER_QA -ne '1' -or
@@ -11,7 +13,7 @@ function Invoke-KaznaSettingsUpdate {
         (Get-CimInstance Win32_OperatingSystem).Caption -notmatch 'Windows 11') {
         throw 'Для проверки обновления нужна одноразовая Windows 11 ARM64 проекта.'
     }
-    # Приложение 0.55.0 требует HTTPS и проверяет цепочку через Windows.
+    # Приложение требует HTTPS и проверяет цепочку через Windows.
     # Доверие только конкретному серверному сертификату без прав CA. Ключ остаётся
     # в памяти, передаётся локальному серверу через stdin, не попадает в команду или артефакты.
     $rsa = [RSA]::Create(2048)
@@ -33,7 +35,7 @@ function Invoke-KaznaSettingsUpdate {
         try {
             $test = Join-Path (Split-Path $PSScriptRoot -Parent) 'e2e/update-settings.mjs'
             @{ cert = $public.ExportCertificatePem(); key = $rsa.ExportPkcs8PrivateKeyPem() } |
-                ConvertTo-Json -Compress | & node $test $Exe $Installer $Scratch $Evidence | Out-Host
+                ConvertTo-Json -Compress | & node $test $Exe $Installer $Scratch $Evidence $SourceVersion | Out-Host
             if ($LASTEXITCODE) { throw 'Не удалось установить обновление через настройки.' }
         } finally {
             $store.Remove($public)
@@ -84,10 +86,12 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as src:
 '@
     & python -c $copy $liveDb $snapshot
     if ($LASTEXITCODE) { throw 'Не удалось прочитать бюджет перезапущенного приложения.' }
-    $saved = @(Get-ChildItem -LiteralPath (Join-Path $appFolder 'backups/system') -Filter 'before-update-v44-*.db' -File)
-    if ($saved.Count -ne 1) { throw 'Не найдена единственная копия перед миграцией.' }
+    $saved = @(Get-ChildItem -LiteralPath (Join-Path $appFolder 'backups/system') -Filter "before-update-v$SourceSchema-*.db" -File)
+    if ($saved.Count -ne [int]($SourceSchema -lt 45)) { throw "Неожиданное число копий перед миграцией для схемы $SourceSchema." }
+    $migration = @()
+    if ($saved.Count) { $migration = @($saved[0].FullName) }
     $env:PYTHONIOENCODING = 'utf-8'
-    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') (Join-Path $Scratch 'before.db') $snapshot $saved[0].FullName --schemas 44 45 | Out-Host
+    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') (Join-Path $Scratch 'before.db') $snapshot @migration --schemas $SourceSchema 45 | Out-Host
     if ($LASTEXITCODE) { throw 'Данные сразу после автоматического перезапуска не совпали.' }
     $restarted.Refresh()
     if ($restarted.HasExited -or $restarted.MainWindowTitle -ne 'Kazna' -or !$restarted.Responding) {

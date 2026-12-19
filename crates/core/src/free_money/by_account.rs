@@ -42,6 +42,19 @@ pub struct AccountForecast {
     pub trial: Option<TrialResult>,
 }
 
+impl AccountForecast {
+    /// Общая сумма известна не всегда, а для рекомендации по карте нужна
+    /// ещё и привязка всех платежей к действующим счетам.
+    pub(super) fn incomplete(&self) -> bool {
+        !self.unassigned.is_empty()
+            || !self.missing_rates.is_empty()
+            || self
+                .accounts
+                .iter()
+                .any(|a| (!a.open && !a.outside_period) || a.reconciliation_stale)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountLine {
@@ -51,6 +64,8 @@ pub struct AccountLine {
     pub symbol: String,
     pub minor_units: u32,
     pub open: bool,
+    /// Счёт ещё не открыт и никак не участвует в расчётном периоде.
+    pub outside_period: bool,
     pub can_pay: bool,
     pub reconciled_on: Option<String>,
     pub reconciliation_stale: bool,
@@ -110,14 +125,14 @@ pub struct Unassigned {
     pub currency_code: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Day {
     delta: i128,
     reserve_change: i128,
     payments: Vec<Payment>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Schedule {
     days: BTreeMap<String, Day>,
 }
@@ -154,6 +169,59 @@ impl Schedule {
             });
         }
         Ok(())
+    }
+
+    /// Сегодня платим сразу, даже если позже сегодня ожидаются поступления.
+    /// Для будущего дня примеряем оплату после движений за этот день.
+    pub(super) fn with_purchase(
+        &self,
+        today: &str,
+        start: i128,
+        reserve: i128,
+        date: &str,
+        price: i128,
+    ) -> Result<Projection> {
+        if date == today {
+            return self.project(today, start - price, reserve);
+        }
+        let mut trial = self.clone();
+        trial.add(date, "Покупка", exact(-price)?)?;
+        trial.project(today, start, reserve)
+    }
+
+    /// Покупка уменьшает все последующие остатки на одну и ту же сумму.
+    /// Нужна первая дата после последней нехватки цены с учётом резервов.
+    /// Дефицит даже без покупки нельзя устранить переносом даты оплаты.
+    pub(super) fn earliest(
+        &self,
+        today: &str,
+        until: &str,
+        start: i128,
+        reserve: i128,
+        price: i128,
+    ) -> Result<Option<String>> {
+        let mut free = start - reserve;
+        if free < 0 {
+            return Ok(None);
+        }
+        let mut candidate = (free >= price).then(|| today.to_owned());
+        for (date, day) in &self.days {
+            free += day.delta - day.reserve_change;
+            if free < 0 {
+                return Ok(None);
+            }
+            if free < price {
+                candidate = None;
+            } else if candidate.is_none() {
+                candidate = Some(if date == today {
+                    // Доступность прямо сейчас проверена по начальному остатку.
+                    (crate::time::parse_date(today)? + chrono::Duration::days(1)).to_string()
+                } else {
+                    date.clone()
+                });
+            }
+        }
+        Ok(candidate.filter(|day| day.as_str() < until))
     }
 
     pub(super) fn project(
@@ -300,6 +368,13 @@ pub(super) fn calculate(
         let a = &s.account;
         let check = checks.iter().find(|r| r.account_id == a.id);
         let open = a.opening_date <= free.today;
+        let last_entry_on: Option<String> =
+            last_entry.query_row([&a.id, &free.today], |r| r.get(0))?;
+        let outside_period = a.opening_date >= free.until
+            && s.balance == 0
+            && s.reserved == 0
+            && last_entry_on.is_none()
+            && schedules[a.id.as_str()].1.days.is_empty();
         let before =
             schedules[a.id.as_str()]
                 .1
@@ -311,10 +386,11 @@ pub(super) fn calculate(
             symbol: a.currency_symbol.clone(),
             minor_units: a.minor_units,
             open,
+            outside_period,
             can_pay: open && a.kind == "debit" && a.currency_code == free.base_currency,
             reconciled_on: check.map(|r| r.date.clone()),
             reconciliation_stale: check.is_some_and(|r| r.stale),
-            last_entry_on: last_entry.query_row([&a.id, &free.today], |r| r.get(0))?,
+            last_entry_on,
             reserved: exact(s.reserved)?,
             before,
         });

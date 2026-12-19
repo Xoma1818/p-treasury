@@ -23,6 +23,8 @@ export function journalTransactionFilter({ subscription, withoutTransfers, inclu
   if (filter.bankMode) {
     delete filter.counted;
     delete filter.budgetMonth;
+  } else {
+    delete filter.bankCategory;
   }
   if (!filter.counted) delete filter.countedDates;
   if (subscription) filter.paymentIds = paymentIds ?? [];

@@ -35,10 +35,15 @@ switch ("$OldVersion-$CandidateVersion") {
         $oldSchema = 43
         $newSchema = 44
     }
-    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0' } {
+    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0','0.55.0-0.58.0' } {
         $sourceHash = '96d2996b3993d7f2231a420fcced4b1adbb7f7e8784e3f6a9ede73e9e8c5065b'
         $oldSchema = 44
-        $newSchema = if ($CandidateVersion -in '0.56.0','0.57.0') { 45 } else { 44 }
+        $newSchema = if ($CandidateVersion -eq '0.55.1') { 44 } else { 45 }
+    }
+    '0.57.0-0.58.0' {
+        $sourceHash = '5eceeb7fcc03bb1393fa37983398d8ea224f7171130e611cf458d41ccbf3f251'
+        $oldSchema = 45
+        $newSchema = 45
     }
     default { throw "Для перехода $OldVersion → $CandidateVersion нет проверенного сценария." }
 }
@@ -98,9 +103,9 @@ foreach ($variable in 'PTREASURY_DATA_DIR','PTREASURY_DB','PTREASURY_BIN','PTREA
 if ($Mode -ne 'clean' -and (!$OldInstaller -or (Get-FileHash -LiteralPath $OldInstaller).Hash -ne $sourceHash)) {
     throw "Нужен официальный установщик Kazna $OldVersion с ожидаемой контрольной суммой."
 }
-if ($Mode -eq 'inapp' -and ("$OldVersion-$CandidateVersion" -notin '0.55.0-0.56.0','0.55.0-0.57.0' -or
+if ($Mode -eq 'inapp' -and ($newSchema -ne 45 -or
     !(Test-Path -LiteralPath "$CandidateInstaller.sig" -PathType Leaf))) {
-    throw 'Для проверки в настройках нужен подписанный установщик 0.56.0 или 0.57.0 и исходная 0.55.0.'
+    throw "Для проверки в настройках нужен поддерживаемый переход и подписанный установщик $CandidateVersion."
 }
 [void][IO.Directory]::CreateDirectory($scratch)
 [void][IO.Directory]::CreateDirectory($evidence)
@@ -123,7 +128,7 @@ if ($Mode -ne 'clean') {
 if ($Mode -eq 'inapp') {
     . (Join-Path $PSScriptRoot 'windows-update-settings.ps1')
     $exe = $oldExe
-    $report.update = Invoke-KaznaSettingsUpdate -Exe $exe -Installer $CandidateInstaller -Scratch $scratch -Evidence $evidence
+    $report.update = Invoke-KaznaSettingsUpdate -Exe $exe -Installer $CandidateInstaller -Scratch $scratch -Evidence $evidence -SourceVersion $OldVersion -SourceSchema $oldSchema
     $updated = Get-Registration 'Kazna'
     if (!$updated -or $updated.Version -ne $CandidateVersion -or (Join-Path $updated.Folder 'Kazna.exe') -ne $exe) {
         throw 'Регистрация программы после обновления не соответствует версии или пути.'
@@ -137,13 +142,21 @@ if ($Mode -eq 'clean') {
     if ($exe -ne $oldExe) { throw 'Обновление установилось в другую папку.' }
     $migration = @()
     if ($Mode -eq 'inapp') {
-        # Применение миграции уже произошло в окне после автоперезапуска.
+        # При смене схемы миграция уже прошла в окне после автоперезапуска.
         $system = Join-Path (Split-Path $exe -Parent) 'backups/system'
         $saved = @(Get-ChildItem -LiteralPath $system -Filter "before-update-v$oldSchema-*.db" -File)
         $appBackup = @(Get-ChildItem -LiteralPath $system -Filter 'before-app-update-*.db' -File)
-        # 0.55.0 сохраняет копию перед каждой попыткой, включая обрыв и неверную подпись.
-        if ($saved.Count -ne 1 -or $appBackup.Count -ne 3) { throw "Получено $($saved.Count) предмиграционных копий и $($appBackup.Count) страховок установки." }
-        $migration = @($saved[0].FullName)
+        # 0.55.0 копирует до загрузки, 0.57.0 только после успешной проверки подписи.
+        $expectedBackups = switch ($OldVersion) {
+            '0.55.0' { 3 }
+            '0.57.0' { 1 }
+            default { throw "Неизвестный порядок копирования для $OldVersion." }
+        }
+        if ($saved.Count -ne [int]($oldSchema -lt $newSchema) -or $appBackup.Count -ne $expectedBackups) {
+            throw "Получено $($saved.Count) предмиграционных копий и $($appBackup.Count) страховочных. Для $OldVersion ожидалось $expectedBackups страховочных."
+        }
+        if ($saved.Count) { $migration = @($saved[0].FullName) }
+        $report.update.migrationBackups = $saved.Count
         $report.update.installBackups = $appBackup.Count
         $current = Read-Window 'verify-restarted' $exe
         Copy-Item -LiteralPath (Join-Path $scratch 'after-settings.png') -Destination $evidence

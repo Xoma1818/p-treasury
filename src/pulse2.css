@@ -98,6 +98,36 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
 }
 .layout :is(.modal:not(.side), .palette-box) { border-radius: var(--radius); }
 .layout .modal-head h2 { font-size: 1.35rem; }
+.modal[role="dialog"] {
+  scroll-padding-block: 14px var(--footer-space, 72px);
+  scrollbar-gutter: stable;
+}
+.modal[role="dialog"] .modal-head { gap: 12px; }
+.modal[role="dialog"] .modal-head h2 { overflow-wrap: anywhere; min-width: 0; }
+.modal[role="dialog"] .modal-head > button { flex-shrink: 0; }
+.modal[role="dialog"] :is(.field > label, .field > .label, .hint) {
+  font-size: max(.92rem, 13px);
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.modal[role="dialog"] .actions { flex-wrap: wrap; }
+.modal[role="dialog"] .actions .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; }
+.modal[role="dialog"][data-flow-actions] form > .actions:last-child,
+.modal[role="dialog"][data-flow-actions] > .actions:last-child { position: static; }
+.layout :where(input, select, textarea, button, [tabindex]):focus-visible { scroll-margin-block: 8px; }
+.pulse-spend .ps-empty, .pulse-home .pulse-bills > .muted {
+  max-width: 42ch;
+  background-color: var(--fill);
+  padding: 14px 18px;
+  border-radius: var(--control-radius);
+  font-size: .96rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+@media (max-width: 760px), (max-height: 540px) {
+  .modal[role="dialog"]:not(.side) { padding: 14px 16px 0; }
+  .modal[role="dialog"] .modal-head h2 { font-size: 1.16rem; }
+}
 .layout :is(.menu-pop, .settings-finder-menu) { border-radius: 18px; }
 .layout .menu-item { border-radius: 12px; }
 .layout :is(.field input, .field select, .field textarea):not(:disabled) { background-color: var(--fill); }
@@ -177,6 +207,9 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .pulse-bay .sky::after { transition: opacity 420ms ease-in-out; }
+  .pulse-spend :is(.ps-empty, .ps-ring, .heat-grid), .purchase-window {
+    animation: pulse-arrive 210ms var(--ease-selection);
+  }
   .pulse-bay .boat { animation: bay-drift 4.8s 2 alternate ease-in-out; }
   @keyframes bay-drift {
     from { transform: translateX(-2px) rotate(-1.5deg); }

@@ -15,6 +15,7 @@ use crate::export::{write_csv, Sheet, TXN_HEADERS};
 use crate::transactions::TxnInput;
 use crate::{bank_import, import_log, money, Error, Result};
 
+pub mod impact;
 pub mod profiles;
 mod repeat_choice;
 
@@ -116,6 +117,9 @@ pub struct Preview {
     pub rows: Vec<Row>,
     pub planned_accounts: Vec<bank_import::PlannedAccount>,
     pub accounts_to_restore: Vec<AccountToRestore>,
+    /// Закрытый счёт назначения округления по строке. Нужен и при привязке покупки.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rounding_targets: BTreeMap<usize, String>,
     pub account_issues: Vec<bank_import::AccountIssue>,
     pub needs_fallback_account: bool,
     /// Число доступных исходных сторон Т-Банка с явной отметкой аналитики.
@@ -1665,11 +1669,13 @@ fn describe_plan(
         .iter()
         .map(|a| (a.id.as_str(), Vec::new()))
         .collect();
+    let mut rounding_targets = BTreeMap::new();
     if !restore_lines.is_empty() {
         for (p, row) in parsed.iter().zip(&rows) {
             if let Some(rounding) = &p.rounding {
                 if let Some(lines) = restore_lines.get_mut(rounding.target.as_str()) {
                     lines.push(row.line);
+                    rounding_targets.insert(row.line, rounding.target.clone());
                 }
             }
             if let Some(t) = p.input.as_ref().filter(|_| row.linked_to.is_none()) {
@@ -1683,6 +1689,7 @@ fn describe_plan(
     }
     let mut preview = Preview {
         planned_accounts: extra.planned_accounts.clone(),
+        rounding_targets,
         accounts_to_restore: extra
             .accounts_to_restore
             .iter()
@@ -1844,15 +1851,32 @@ pub fn import_confirmed(
     review: BankReview<'_>,
     approval: Option<&str>,
 ) -> Result<import_log::Saved> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let data = reviewed_file(&tx, path, account_id, self_id, &review)?;
+    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
+    let choices = repeat_choice::resolve(&tx, &data.0, review.decisions)?;
+    let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, &choices)?;
+    guard.check(&tx, review.expected_plan, approval)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Снимок для расчёта и запись используют одинаковый разбор файла и контроль плана.
+fn reviewed_file(
+    conn: &Connection,
+    path: &Path,
+    account_id: Option<&str>,
+    self_id: Option<&str>,
+    review: &BankReview<'_>,
+) -> Result<Parsed3> {
     let BankReview {
         restore_archived_accounts,
         expected_plan,
         decisions,
         overrides,
-    } = review;
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    } = *review;
     let mut data = parse_any(
-        &tx,
+        conn,
         path,
         account_id,
         self_id,
@@ -1860,15 +1884,10 @@ pub fn import_confirmed(
         restore_archived_accounts,
     )?;
     if let Some(expected) = expected_plan {
-        let review = describe_plan(&tx, &data, account_id, self_id)?;
+        let review = describe_plan(conn, &data, account_id, self_id)?;
         if review.bank_plan_digest.as_deref() != Some(expected) {
             return invalid("совпадения или настройки импорта изменились. Проверьте выписку снова");
         }
-        let rounding_targets: BTreeMap<_, _> = data
-            .0
-            .iter()
-            .filter_map(|p| Some((p.row.line, p.rounding.as_ref()?.target.as_str())))
-            .collect();
         data.1.accounts_to_restore = review
             .accounts_to_restore
             .into_iter()
@@ -1876,7 +1895,7 @@ pub fn import_confirmed(
                 a.lines.iter().any(|line| match decisions.get(line) {
                     Some(BankImportDecision::Skip | BankImportDecision::RememberSkip) => false,
                     Some(BankImportDecision::Link { .. }) => {
-                        rounding_targets.get(line).copied() == Some(a.account.id.as_str())
+                        review.rounding_targets.get(line) == Some(&a.account.id)
                     }
                     _ => true,
                 })
@@ -1886,12 +1905,7 @@ pub fn import_confirmed(
     } else if restore_archived_accounts || !decisions.is_empty() || !overrides.is_empty() {
         return invalid("сначала проверьте выписку в предпросмотре");
     }
-    let guard = crate::reconciliation::edits::ImportGuard::read(&tx)?;
-    let choices = repeat_choice::resolve(&tx, &data.0, decisions)?;
-    let result = apply_parsed(&tx, path, skip_errors, data, account_id, self_id, &choices)?;
-    guard.check(&tx, expected_plan, approval)?;
-    tx.commit()?;
-    Ok(result)
+    Ok(data)
 }
 
 fn import_parsed(

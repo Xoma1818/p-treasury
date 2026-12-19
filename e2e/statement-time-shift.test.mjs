@@ -40,14 +40,24 @@ test("Сдвиг времени покупки на секунду требуе�
   };
   await openSettings(browser, "data");
   await open("Первая", [first, second], /строк 2, без ошибок 2/);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*\+215\s*₽/);
+  await waitText(browser, byTest("import-balance-delta"), /−215\s*RUB/);
+  assert.equal((await ledger()).balances.Карта, 100_000);
+  await capture(browser, "import-impact");
   await save(2);
   const before = await ledger();
   assert.equal(before.balances.Карта, 78_500);
 
   await open("Только повтор", [shifted], /возможные совпадения 1/);
   await press(browser, byTest("statement-start-review"));
+  await waitText(browser, byTest("import-impact-row"), /Если добавить отдельно/);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*\+125\s*₽/);
+  await waitText(browser, byTest("import-balance-delta"), /−125\s*RUB/);
+  await capture(browser, "import-impact-row");
   await press(browser, 'input[name="statement-choice"][value="skip"]');
   await click(browser, "К итогу", dialog);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*0\s*₽/);
+  await waitText(browser, byTest("import-impact"), /Остатки на счетах не изменятся/);
   await save(0);
   assert.deepEqual(await ledger(), before);
 
@@ -83,6 +93,8 @@ test("Сдвиг времени покупки на секунду требуе�
     await click(browser, confirm, dialog);
   }
   await waitText(browser, byTest("statement-totals"), /Пропустить\s*1/);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*\+90\s*₽/);
+  await waitText(browser, byTest("import-balance-delta"), /−90\s*RUB/);
   assert.deepEqual(await ledger(), before);
   await save(1);
   const saved = await ledger();
@@ -90,6 +102,7 @@ test("Сдвиг времени покупки на секунду требуе�
   assert.equal(saved.items.length, 3);
   assert.ok(before.items.every(item => saved.items.some(t => t.id === item.id)));
   await open("Повтор", [another, first, second], /уже загружено раньше 3/);
+  await waitText(browser, byTest("import-impact"), /Остатки на счетах не изменятся/);
   assert.equal(await browser.$(byTest("statement-start-review")).isExisting(), false);
   await click(browser, "Закрыть", dialog);
   assert.deepEqual(await ledger(), saved);

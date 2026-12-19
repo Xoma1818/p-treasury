@@ -184,7 +184,17 @@ fn summarize(
             Horizon::Income => accounts::balance(conn, &a.id, Some(today))?,
             Horizon::Salary => accounts::historical_balance(conn, &a.id, today)?,
         };
-        let bal = conv(balance)?;
+        // Пустой счёт за границей прогноза не требует курса. Платежи
+        // конвертируются отдельно, а для резерва курс по-прежнему нужен.
+        let bal = if matches!(horizon, Horizon::Salary)
+            && balance == 0
+            && a.opening_date >= until
+            && !goals.contains_key(&a.id)
+        {
+            Some(0)
+        } else {
+            conv(balance)?
+        };
         if let Some(bal) = bal {
             liquid += i128::from(bal);
         } else if !missing.contains(&a.currency_code) {

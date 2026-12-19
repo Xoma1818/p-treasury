@@ -51,23 +51,30 @@ for (const [section, chart] of [["Главная", "home-days"], ["Отчёты"
   });
 }
 
-test("без выписки банк показывает подсказку, кольцо отдельно объясняет категории Kazna", async () => {
+test("без выписки и линии, и категории показывают пустую банковскую выборку", async () => {
   await openSection(browser, "Главная");
   await press('[data-testid="home-bank-mode"]');
   const chart = '[data-testid="home-days"]';
   await browser.waitUntil(async () => (await browser.$(chart).getText()).includes("Загрузите выписку"));
   await press(chart + ' button[aria-label="Категории"]');
-  assert.ok((await browser.$(chart).getText()).includes("Категории Kazna без своих переводов"));
+  await browser.waitUntil(async () => (await browser.$(chart).getText()).includes("Категории выписки"));
+  assert.ok((await browser.$(chart).getText()).includes("Загрузите выписку"));
+  assert.equal(await browser.$(chart + " .ps-list").isExisting(), false);
   assert.equal(await browser.$(chart + " .ps-amount").isExisting(), false);
   await press(chart + ' button[aria-label="Линии"]');
   await press('[data-testid="home-bank-mode"]');
 });
 
-test("тепловая карта сохраняет период графика и открывает выбранный стрелками день", async () => {
+test("тепловая карта не меняет счёт и период графика и открывает выбранный стрелками день", async () => {
   await openSection(browser, "Главная");
   const chart = '[data-testid="home-days"]';
   const period = chart + ' select[aria-label="Период графика расходов"]';
+  const account = chart + ' select[aria-label="Счёт графика расходов"]';
   const heat = chart + ' button[aria-label="Тепловая карта"]';
+  await browser.waitUntil(async () => (await browser.$$(account + " option")).length > 1);
+  await browser.$(account).selectByIndex(1);
+  const chosen = await browser.$(account).getValue();
+  assert.ok(chosen);
   await browser.$(period).selectByAttribute("value", "week");
   await press(heat);
   const cell = chart + ' [data-testid="heat-cell"]';
@@ -77,8 +84,11 @@ test("тепловая карта сохраняет период графика
   const [year, month] = current.split("-").map(Number);
   assert.equal((await browser.$$(cell)).length, new Date(year, month, 0).getDate());
   assert.equal(await browser.$(period).isExisting(), false);
+  assert.equal(await browser.$(account).isExisting(), false);
+  assert.ok((await browser.$(chart).getText()).includes("все счета без своих переводов"));
   await press(chart + ' button[aria-label="Линии"]');
   assert.equal(await browser.$(period).getValue(), "week");
+  assert.equal(await browser.$(account).getValue(), chosen);
   await press(heat);
   await browser.$(cell).waitForDisplayed();
   await browser.execute(s => document.querySelector(s).focus(), cell);

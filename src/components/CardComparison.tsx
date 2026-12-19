@@ -119,7 +119,8 @@ export function CardComparison({ accounts, choice, money, compare, beforePerDay 
     .sort((a, b) => a.after.firstGap!.date.localeCompare(b.after.firstGap!.date))[0];
   const gap = scenario.after.firstGap;
   const firstCardGap = first?.after.firstGap;
-  const uncertain = incompleteForecast(accounts);
+  const uncertain = incompleteForecast(accounts) || scenario.dateIncomplete;
+  const day = scenario.earliestDate;
   const history = accounts.accounts.some(a => a.reconciledOn !== accounts.today || a.reconciliationStale);
   const verdict = gap ? `${formatDate(gap.date)} не хватит ${money(gap.gap)} в общей сумме`
     : firstCardGap ? `${formatDate(firstCardGap.date)} на счёте «${account(first.id).name}» не хватит ${sum(account(first.id))(firstCardGap.gap)}`
@@ -129,6 +130,21 @@ export function CardComparison({ accounts, choice, money, compare, beforePerDay 
   const totals = [planned.before, planned.after, ...(withSeries ? [withSeries.after] : [])];
   return <div className="purchase-result card-comparison" data-testid="purchase-result">
     <strong className={gap || firstCardGap || uncertain ? "warn" : "plus"} data-testid="purchase-verdict">{verdict}</strong>
+    <div className="purchase-window" data-testid="purchase-window">
+      <div>
+        <span>Покупка {formatDate(choice.purchaseDate)}{transfer && " · перевод сегодня"}</span>
+        <b>{uncertain ? "Недостаточно данных для выбора дня"
+          : day ? `Ближайший день по прогнозу — ${day === accounts.today ? "сегодня" : formatDate(day)}`
+          : "До конца расчётного периода подходящего дня нет"}</b>
+        {!uncertain && day && day !== accounts.today &&
+          <span>В этот день сначала дождитесь поступлений.</span>}
+      </div>
+      {!uncertain && day && day !== choice.purchaseDate && compare &&
+        <button type="button" className="btn small" data-testid="purchase-earliest"
+          onClick={() => compare({ accountId, transfer, includeSeries: included, purchaseDate: day })}>
+          {day === accounts.today ? "Проверить сегодня" : `Проверить ${formatDate(day)}`}
+        </button>}
+    </div>
     {history && <p className="hint warn">Не все счета сверены на сегодня. Последняя запись не подтверждает полноту выписки.</p>}
     {accounts.unassigned.length > 0 && <p className="hint warn">Есть платежи без счёта. Учли их только в общей сумме · {accounts.unassigned.map(p => p.title).join(", ")}.</p>}
     {accounts.missingRates.length > 0 && <p className="hint warn">Не хватает курсов для {accounts.missingRates.join(", ")}.</p>}

@@ -2,20 +2,35 @@
 // Раздаём подписанный NSIS локально. Проверку подписи выполняет установленная Kazna.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { json } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { remote } from "webdriverio";
 import { openSettings, waitText } from "./app.mjs";
-import { candidateVersion } from "./candidate-version.mjs";
+import { candidateVersion, sourceSchemaForUpgrade } from "./candidate-version.mjs";
 
-const [exe, installer, scratch, evidence] = process.argv.slice(2);
+const [exe, installer, scratch, evidence, sourceVersion] = process.argv.slice(2);
 assert(process.platform === "win32" && process.env.GITHUB_ACTIONS === "true" &&
   process.env.RUNNER_ENVIRONMENT === "github-hosted" && process.env.KAZNA_INSTALLER_QA === "1");
 assert([exe, installer, scratch, evidence].every(isAbsolute));
-assert.ok(["0.56.0", "0.57.0"].includes(candidateVersion));
+const sourceSchema = sourceSchemaForUpgrade(sourceVersion);
+// 0.55.0 создаёт копию перед каждой загрузкой, 0.57.0 — после проверки подписи.
+const backsUpBeforeDownload = sourceVersion === "0.55.0";
+function checkInstallCopies(attempts) {
+  const dir = join(dirname(exe), "backups", "system");
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    names = [];
+  }
+  const count = names.filter(name => /^before-app-update-.*\.db$/i.test(name)).length;
+  assert.equal(count, backsUpBeforeDownload ? attempts : 0,
+    `Страховочные копии после ${attempts} неуспешных попыток, версия ${sourceVersion}`);
+}
 assert.equal(basename(installer), `Kazna_${candidateVersion}_x64-setup.exe`);
 assert(!process.env.PTREASURY_DATA_DIR && !process.env.PTREASURY_UPDATE_URL);
 const setup = readFileSync(installer);
@@ -84,13 +99,14 @@ try {
   });
   await browser.$("main h1").waitForDisplayed({ timeout: 30000 });
   const app = await browser.executeAsync(done => window.__TAURI_INTERNALS__.invoke("app_info").then(done));
-  assert.equal(app.version, "0.55.0");
-  assert.equal(app.schemaVersion, 44);
+  assert.equal(app.version, sourceVersion);
+  assert.equal(app.schemaVersion, sourceSchema);
   assert.equal(resolve(app.dbPath).toLowerCase(), join(dirname(exe), "saves", "budget.db").toLowerCase());
   const [oldPid] = livePids();
   assert(oldPid && livePids().length === 1);
   await openSettings(browser, "about");
-  await waitText(browser, ".updates-installed", /0\.55\.0/);
+  const sourcePattern = sourceVersion.replaceAll(".", "\\.");
+  await waitText(browser, ".updates-installed", new RegExp(sourcePattern));
   const dialog = '[role="dialog"] [data-testid="update-version"]';
   async function press(text, scope = '//*[@role="dialog"]') {
     const button = browser.$(scope + '//button[normalize-space()="' + text + '"]');
@@ -99,7 +115,7 @@ try {
   }
   async function offer() {
     await press("Проверить обновления", '//*[@data-testid="updates-card"]');
-    const expected = new RegExp(candidateVersion.replaceAll(".", "\\.") + "[\\s\\S]*0\\.55\\.0");
+    const expected = new RegExp(candidateVersion.replaceAll(".", "\\.") + "[\\s\\S]*" + sourcePattern);
     await waitText(browser, dialog, expected, 30000);
   }
   await offer();
@@ -108,21 +124,24 @@ try {
   await browser.$(dialog).waitForExist({ reverse: true, timeout: 10000 });
   assert.deepEqual(livePids(), [oldPid]);
   assert.equal(delivered, 0);
+  checkInstallCopies(0);
   await offer();
   await press("Обновить");
   await waitText(browser, '[role="dialog"] [role="alert"]', /\S/, 35000);
   assert(interrupted > 0 && delivered === 0);
+  checkInstallCopies(1);
   assert.deepEqual(livePids(), [oldPid]);
   await browser.saveScreenshot(join(evidence, "interrupted.png"));
-  // В исходной 0.55.0 имя копии зависит от секунд, копия делается до загрузки.
-  await sleep(1200);
+  // В 0.55.0 имя копии зависит от секунд.
+  if (backsUpBeforeDownload) await sleep(1200);
   mode = "damage";
   await press("Обновить");
   await waitText(browser, '[role="dialog"] [role="alert"]', /Подпись обновления не прошла проверку/, 35000);
   assert(damaged === 1 && delivered === 0);
+  checkInstallCopies(2);
   assert.deepEqual(livePids(), [oldPid]);
   await browser.saveScreenshot(join(evidence, "signature-rejected.png"));
-  await sleep(1200);
+  if (backsUpBeforeDownload) await sleep(1200);
   mode = "signed";
   await press("Обновить");
   installing = true;
