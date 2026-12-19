@@ -4,7 +4,7 @@
 
 ## План
 
-**0.62.0 «Пульс 2.2»** — локальный кандидат в ветке `codex/kazna-062` поверх [main после №174](https://github.com/Xoma1818/p-treasury/commit/2c2d0cb98a5a8d25cda978802b3951f349cbfb30). Схема 46 добавляет настройку категорий зарплаты. [Результаты и ограничения проверок](testing/kazna-0.62.0.md). Следующий этап — проверка того же кода в PR, сборка установщика, приёмка обновления и переносной версии. Слияние и публикация требуют отдельного решения OTTO.
+**0.62.0 «Пульс 2.2»** — [PR №175](https://github.com/Xoma1818/p-treasury/pull/175) в main поверх [0.58.0](https://github.com/Xoma1818/p-treasury/commit/2c2d0cb98a5a8d25cda978802b3951f349cbfb30). Схема 46 добавляет настройку категорий зарплаты. [Результаты и ограничения проверок](testing/kazna-0.62.0.md). OTTO разрешил слияние при успешных [проверках на итоговом коммите](https://github.com/Xoma1818/p-treasury/pull/175/checks). После слияния сверить состав main с проверенным кодом, выполнить [выпуск](https://github.com/Xoma1818/p-treasury/actions/workflows/release.yml) и проверить публичный канал.
 
 Опубликована [Kazna 0.58.0](https://github.com/Xoma1818/p-treasury-releases/releases/tag/v0.58.0), схема 45. [Список изменений](../CHANGELOG.md) · [Решения владельца](decisions.md).
 

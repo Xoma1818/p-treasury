@@ -4,10 +4,14 @@ import assert from "node:assert/strict";
 // when a calendar row and its destination cannot both fit in the viewport.
 export async function pointerDrag(browser, source, target, { allowed = true, beforeRelease, checkPageScroll = false } = {}) {
   const point = async (selector) => {
-    await browser.$(selector).waitForExist();
+    const item = await browser.$(selector);
+    await item.waitForExist();
+    // Используем прокрутку страницы. Команда wheel драйвера отпускает зажатую кнопку.
+    await browser.execute(el => el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }), item);
+    // После закрытия формы и прокрутки WebView2 может ещё менять координаты строки.
+    await item.waitForStable({ timeout: 2400, interval: 50 });
     return browser.execute((selector) => {
       const element = document.querySelector(selector);
-      element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       const r = element.getBoundingClientRect();
       const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
       const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
@@ -21,9 +25,13 @@ export async function pointerDrag(browser, source, target, { allowed = true, bef
   try {
     const start = await point(source);
     await actions([move(start, 0), { type: "pointerDown", button: 0 }, move({ x: start.x + 8, y: start.y }, 80)]);
+    // Ручка может быть внутри переносимой карточки. Проверяем захват до прокрутки к цели.
+    await browser.waitUntil(() => browser.execute(selector =>
+      !!document.querySelector(selector)?.closest("[data-drag-active]"), source), {
+      timeout: 2400, interval: 50, timeoutMsg: "Не начался перенос элемента " + source,
+    });
     if (checkPageScroll) {
       // Не помогаем прокруткой к цели, пока сама страница не сдвинулась.
-      await browser.$(source + "[data-drag-active]").waitForExist({ timeout: 2400 });
       const { x, y, top } = await browser.execute(() => ({
         x: Math.floor(document.documentElement.clientWidth / 2),
         y: document.documentElement.clientHeight - 20,

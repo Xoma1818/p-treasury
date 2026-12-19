@@ -120,10 +120,15 @@ test("календарь: дни без трат отмечены, итог не
   const rows = async () => (await browser.$$('[data-testid="day-panel"] [data-testid="txn-row"]')).length;
   const n = await rows();
   if (target !== today) {
-    await pointerDrag(browser, '[data-testid="day-panel"] tr.draggable', `[data-testid="cal-day"][data-date="${target}"]`);
+    const movable = '[data-testid="day-panel"] tr.draggable';
+    const id = await browser.$(movable).getAttribute("data-txn-id");
+    assert.ok(id, "У переносимой операции должен быть идентификатор");
+    const movedRow = `[data-testid="day-panel"] [data-txn-id="${id}"]`;
+    await pointerDrag(browser, movedRow, `[data-testid="cal-day"][data-date="${target}"]`);
     await browser.waitUntil(async () => (await rows()) === n - 1, { timeout: 5000, timeoutMsg: "операция не ушла с этого дня" });
+    assert.equal(await browser.$(movedRow).isExisting(), false);
     await browser.$(`[data-testid="cal-day"][data-date="${target}"]`).click();
-    await waitText(browser, '[data-testid="day-panel"]', /Пиццерия|Ремонт|Общепит/);
+    await browser.$(movedRow).waitForDisplayed({ timeout: 5000, timeoutMsg: "перенесённая операция не появилась на новой дате" });
   }
   await browser.$('[name="weeklySummary"]').click();
   await browser.waitUntil(async () => !(await browser.$('[name="weeklySummary"]').isSelected()), { timeout: 5000 });
