@@ -85,7 +85,20 @@ test("импорт CSV: три строки с ошибкой в дате вид
   writeFileSync(path, csv(fixed));
   await click(browser, "Проверить снова", '//*[@role="dialog"]');
   await waitText(browser, '[data-testid="import-summary"]', /строк 7, без ошибок 7$/);
-  await click(browser, "Загрузить 7", '//*[@role="dialog"]');
+  // В конце прокрутки кнопка не должна уходить из-под курсора,
+  // когда предварительный расчёт заменяет короткую строку ожидания.
+  const point = await browser.execute(() => {
+    const save = document.querySelector('[data-testid="statement-save"]');
+    const dialog = save.closest('[role="dialog"]');
+    dialog.scrollTop = dialog.scrollHeight;
+    const rect = save.getBoundingClientRect();
+    return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+  });
+  await waitText(browser, '[data-testid="import-expense-delta"]', money("+9 720,50 ₽"));
+  await waitText(browser, '[data-testid="import-income-delta"]', money("+85 000 ₽"));
+  assert.equal(await browser.execute(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest('[data-testid="statement-save"]')?.textContent.trim(), point), "Загрузить 7");
+  await browser.action("pointer").move(point).down().up().perform();
   await waitText(browser, '[data-testid="import-done"]', /Загружено операций: 7/);
   await browser.keys("Escape");
 

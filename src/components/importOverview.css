@@ -95,6 +95,12 @@
   width: 68rem;
 }
 
+/* В конце прокрутки за закреплёнными кнопками не должно быть пустого
+   блока. Иначе при появлении расчёта кнопка уходит из-под курсора. */
+.modal:has(> .import-overview-actions:last-child)::after {
+  display: none;
+}
+
 .import-overview-actions {
   border-block-start: 1px solid var(--border);
 }
