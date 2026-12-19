@@ -348,12 +348,14 @@ export function TxnTable({
               );
           }
         })}
-        {analytics && inclusion && <td className="txn-inclusion-cell">
+        {analytics && inclusion && <td className="txn-menu-cell">
           <button type="button" className="icon-btn txn-actions-menu" aria-label="Действия с операцией"
             title="Действия с операцией" data-testid="txn-actions" onClick={e => {
               const row = e.currentTarget.closest("tr");
               if (row) openContextMenu(e, menuFor(t, row, r.kind === "receipt"));
             }}><Ellipsis size={16} aria-hidden /></button>
+        </td>}
+        {analytics && inclusion && <td className="txn-inclusion-cell">
           <button type="button" className="icon-btn txn-inclusion" data-testid="txn-analytics-toggle"
             aria-label="Учитывать операцию в аналитике" aria-pressed={inclusion.pressed}
             aria-disabled={analytics.busy || !inclusion.available}
@@ -394,7 +396,7 @@ export function TxnTable({
               <td key={c} />
             ),
           )}
-          {analytics && <td />}
+          {analytics && <td colSpan={2} />}
         </tr>
       )),
     ];
@@ -433,6 +435,7 @@ export function TxnTable({
                   </th>
                 );
               })}
+              {analytics && <th scope="col" className="txn-menu-cell"><span className="sr-only">Действия</span></th>}
               {analytics && <th scope="col" className="txn-inclusion-cell">Учёт</th>}
             </tr>
           </thead>
@@ -441,7 +444,7 @@ export function TxnTable({
           <tbody key={g.key} data-testid={g.label ? "txn-group" : undefined}>
             {g.label && (
               <tr className="group-row">
-                <td className={view.group === "day" ? "txn-day-heading" : undefined} colSpan={cols.length + (selection ? 1 : 0) + (analytics ? 1 : 0)}>
+                <td className={view.group === "day" ? "txn-day-heading" : undefined} colSpan={cols.length + (selection ? 1 : 0) + (analytics ? 2 : 0)}>
                   <span className="group-label" data-testid="txn-group-label">
                     {view.group === "category" && <LookMark look={lookOf(g.key, catMap)} size={20} />}
                     {g.label}

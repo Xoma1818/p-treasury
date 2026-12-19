@@ -2,6 +2,14 @@
   container-type: inline-size;
 }
 
+/* Между двумя и четырьмя колонками по 200px не оставляем одиночную плитку. */
+@container (416px <= width < 848px) {
+  .secondary-screen .tiles:has(> .tile:nth-child(4):last-of-type) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.cal-totals > .warn { grid-column: 1 / -1; }
+
 .wallet-heading, .wallet-card h3, .wallet-card dl > div {
   display: flex;
   justify-content: space-between;

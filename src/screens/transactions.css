@@ -54,11 +54,14 @@
   vertical-align: middle;
 }
 
+.txn-table .txn-menu-cell,
 .txn-table .txn-inclusion-cell {
   inline-size: 1%;
   text-align: center;
   white-space: nowrap;
 }
+
+.txn-table .txn-menu-cell { padding-inline: 0; }
 
 .txn-table .txn-inclusion {
   inline-size: 32px;

@@ -936,7 +936,7 @@ body:has(.overlay) > .modal-veil.leaving { display: none; }
 /* 0.30 (тред 27, этап 2в): Главная — «+ Расход ▾», тихая «Настроить Главную», пустые карточки одной строкой. */
 .split-btn { position: relative; display: inline-flex; }
 .split-btn > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.split-btn > .split-toggle { border-top-left-radius: 0; border-bottom-left-radius: 0; padding-inline: 8px; border-left: 1px solid color-mix(in srgb, var(--on-accent) 30%, transparent); }
+.split-btn > .btn.split-toggle { border-top-left-radius: 0; border-bottom-left-radius: 0; padding-inline: 8px; border-left: 1px solid color-mix(in srgb, currentColor 30%, transparent); }
 .menu-pop { position: absolute; top: calc(100% + 6px); right: 0; min-width: 180px; z-index: 20; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 4px; display: flex; flex-direction: column; animation: pop-in 140ms var(--ease); }
 .menu-item { border: 0; background: none; text-align: left; padding: 8px 12px; border-radius: 6px; font: inherit; color: var(--text); cursor: pointer; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--hover, color-mix(in srgb, var(--accent) 10%, transparent)); outline: none; }
@@ -1169,8 +1169,7 @@ tr:hover .row-actions .link, .row-actions .link:focus-visible { color: var(--acc
 
 /* Этап 8д: заметки — закрепление и списки дел; цели — очередь и разложить */
 .note-list li.clickable { position: relative; padding-right: 32px; }
-.note-pin { position: absolute; top: 6px; right: 4px; opacity: 0.4; }
-.note-list li:hover .note-pin, .note-pin.on, .note-pin:focus-visible { opacity: 1; }
+.note-pin { position: absolute; top: 6px; right: 4px; }
 .note-pin.on { color: var(--accent); }
 .note-list li.pinned { background: var(--accent-soft, transparent); }
 .note-check { display: flex; align-items: baseline; gap: 6px; cursor: pointer; }

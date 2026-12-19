@@ -40,7 +40,7 @@
 }
 .txn-day-heading .group-total { font-weight: 650; }
 .txn-day-heading .group-count { color: var(--muted); }
-.txn-actions-menu { margin-inline-end: 3px; min-height: 30px; min-width: 30px; color: var(--muted); }
+.txn-actions-menu { min-height: 30px; min-width: 30px; color: var(--muted); }
 .txn-actions-menu:hover { color: var(--accent); }
 .menu-pop.ctx-menu {
   right: auto; width: max-content; min-width: min(180px, 85vw); max-width: min(28rem, 90vw);

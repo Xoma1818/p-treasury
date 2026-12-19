@@ -44,11 +44,19 @@ test("Главная и примерка остаются доступны пр�
 
 // Внутренние таблицы могут прокручиваться. Сама страница, заголовки и панель
 // навигации должны помещаться. У Главной заголовок доступен экранному диктору.
-function geometry() {
+function geometry(section) {
   const issues = [];
   const root = document.documentElement;
   if (root.scrollWidth > innerWidth + 1) issues.push("ширина страницы");
   if (document.querySelectorAll(".app-nav [aria-current=page]").length !== 1) issues.push("активный раздел");
+  const box = el => el.getBoundingClientRect();
+  const center = r => (r.left + r.right) / 2;
+  // На коротких страницах clientWidth корня включает зарезервированную полосу прокрутки.
+  const pageCenter = center(box(document.body));
+  for (const selector of [".pulse-dock", "main > .screen"]) {
+    const el = document.querySelector(selector);
+    if (!el || Math.abs(center(box(el)) - pageCenter) > 1) issues.push("центр " + selector);
+  }
   const selector = [
     ".pulse-nav", ".pulse-tab", ".rail-label", ".screen", ".screen-head", ".screen h1", ".screen h2",
     ".screen-hint", ".home-grid", ".tile-value", ".wallet-start", ".settings-section", ".pulse-free-content",
@@ -63,7 +71,56 @@ function geometry() {
     if (!style.fontFamily.includes("Segoe UI Variable")) issues.push("шрифт " + el.tagName);
     if (el.matches("h1") && parseFloat(style.fontSize) < 26) issues.push("размер заголовка");
   }
-  return { issues, theme: root.dataset.theme, width: innerWidth, height: innerHeight };
+  if (section === "Главная") {
+    const main = document.querySelector('[data-testid="add-main"]');
+    const toggle = document.querySelector('[data-testid="add-menu-toggle"]');
+    const left = getComputedStyle(main), right = getComputedStyle(toggle);
+    // У стыка может быть выемка даже при нулевом расстоянии между кнопками.
+    const corners = [left.borderTopRightRadius, left.borderBottomRightRadius,
+      right.borderTopLeftRadius, right.borderBottomLeftRadius];
+    if (corners.some(r => parseFloat(r) !== 0) || Math.abs(box(main).right - box(toggle).left) > 1 ||
+        Math.abs(box(main).top - box(toggle).top) > 1 || Math.abs(box(main).bottom - box(toggle).bottom) > 1) {
+      issues.push("стык «+ Расход» и стрелки");
+    }
+
+    const list = document.querySelector(".pulse-account-rows");
+    const card = list.closest(".pulse-accounts");
+    const bottom = box(card).bottom - parseFloat(getComputedStyle(card).paddingBottom);
+    const limit = list.nextElementSibling ? box(list.nextElementSibling).top : bottom;
+    const row = box(list.firstElementChild).height;
+    if (list.children.length <= 3 || !row) issues.push("нужно больше трёх счетов в примере");
+    if (list.scrollHeight > list.clientHeight + 1 && limit - box(list).bottom >= row) {
+      issues.push("под прокручиваемым списком помещается ещё один счёт");
+    }
+  }
+  if (section === "Операции") {
+    const table = document.querySelector(".txn-screen .txn-table");
+    const title = box(table.querySelector("th.txn-inclusion-cell"));
+    const button = table.querySelector('[data-testid="txn-analytics-toggle"]');
+    const menu = box(button.closest("tr").querySelector('[data-testid="txn-actions"]'));
+    if (Math.abs(center(title) - center(box(button))) > 1) issues.push("центр «Учёт»");
+    if (menu.right > box(button).left || menu.left < box(table).left || !menu.width) issues.push("меню операции");
+  }
+  if (section === "Взгляд вперёд") {
+    // У равных по ширине кнопок текст может смещаться внутрь правого отступа.
+    const label = document.createRange();
+    for (const button of document.querySelectorAll('[data-testid="fc-horizon"] button')) {
+      label.selectNodeContents(button);
+      const text = box(label);
+      if (!text.width || text.width > box(button).width + 1 || Math.abs(center(text) - center(box(button))) > 1) {
+        issues.push("подпись «" + button.textContent + "»");
+      }
+    }
+  }
+  if (section === "Отчёты") {
+    const sizes = [...document.querySelectorAll(".reports-tiles .tile-value")].map(el => getComputedStyle(el).fontSize);
+    if (sizes.length !== 4 || new Set(sizes).size !== 1) issues.push("размеры сумм в отчётах");
+  }
+  if (section === "Заметки") {
+    const pin = document.querySelector('[data-testid="note-pin"]');
+    if (!pin || getComputedStyle(pin).opacity !== "1") issues.push("видимость кнопки закрепления");
+  }
+  return { issues, pageCenter, theme: root.dataset.theme, width: innerWidth, height: innerHeight };
 }
 
 test("11 разделов помещаются в широкое и узкое окно в обеих темах", async t => {
@@ -74,17 +131,29 @@ test("11 разделов помещаются в широкое и узкое �
   await browser.$('[data-testid="pulse-free"]').waitForDisplayed({ timeout: 15000 });
   for (const [prefix, w, h] of [["", WIN ? 1440 : 1200, WIN ? 900 : 720], ["small-", 1024, 640]]) {
     await resizeAppWindow(browser, w, h);
+    let expectedCenter;
     for (const theme of ["light", "dark"]) {
       await selectTheme(browser, theme);
       for (const [index, title] of sections.entries()) {
         await openSection(browser, title);
+        if (title === "Главная") await browser.$(".pulse-account-rows li").waitForExist();
+        if (title === "Операции") {
+          // Первого числа в учебном бюджете за текущий месяц может не быть операций.
+          await click(browser, "Всё время", '//*[@data-testid="period"]');
+          await browser.$(byTest("txn-analytics-toggle")).waitForExist();
+        }
+        if (title === "Взгляд вперёд") await browser.$(byTest("fc-horizon-12")).waitForDisplayed();
+        if (title === "Отчёты") await browser.$(byTest("savings-rate")).waitForExist();
+        if (title === "Заметки") await browser.$(byTest("note-pin")).waitForExist();
         await browser.executeAsync(done => {
           const transitions = document.getAnimations().filter(a =>
             a.playState === "running" && a.effect?.getComputedTiming().endTime <= 1500);
           Promise.allSettled(transitions.map(a => a.finished)).then(() => requestAnimationFrame(() => done(true)));
         });
-        const result = await browser.execute(geometry);
+        const result = await browser.execute(geometry, title);
         const label = title + " " + theme + " " + result.width + "×" + result.height;
+        expectedCenter ??= result.pageCenter;
+        assert.ok(Math.abs(result.pageCenter - expectedCenter) <= 1, label + " — сдвиг страницы при переходе");
         if (WIN) {
           // На дробном масштабе окна WebView2 допустимо округление на один пиксель.
           assert.ok(Math.abs(result.width - w) <= 1 && Math.abs(result.height - h) <= 1, label + " вместо " + w + "×" + h);
@@ -92,7 +161,71 @@ test("11 разделов помещаются в широкое и узкое �
         await capture(browser, prefix + theme + "-" + index);
         assert.equal(result.theme, theme, label);
         assert.deepEqual(result.issues, [], label);
+        if (title === "Главная") {
+          await press(browser, byTest("add-menu-toggle"));
+          const menu = browser.$('[data-testid="add-menu"] [role="menu"]');
+          await menu.waitForDisplayed();
+          await browser.keys("Escape");
+          await menu.waitForExist({ reverse: true });
+          const last = await browser.$(".pulse-account-rows li:last-child button");
+          await last.scrollIntoView({ block: "nearest", behavior: "instant" });
+          await last.waitForClickable();
+        }
+        if (title === "Операции") {
+          const actions = await browser.$(byTest("txn-actions"));
+          await browser.execute(el => {
+            el.scrollIntoView({ block: "center", behavior: "instant" });
+            el.focus();
+          }, actions);
+          await actions.waitForDisplayed();
+          await browser.keys("Enter");
+          await browser.$(byTest("context-menu")).waitForDisplayed();
+          await browser.keys("ArrowDown");
+          await browser.waitUntil(() => browser.execute(() => !!document.activeElement?.closest('[data-testid="context-menu"]')));
+          await browser.keys("Escape");
+          await browser.$(byTest("context-menu")).waitForExist({ reverse: true });
+          assert.ok(await actions.isFocused(), label + " — возврат фокуса после Esc");
+        }
       }
     }
   }
+
+  // В коротком окне при 150% не оставляем одиночную плитку в следующем ряду.
+  const width = await browser.execute(() => innerWidth);
+  const zoom = value => browser.execute(value =>
+    window.__TAURI_INTERNALS__.invoke("plugin:webview|set_webview_zoom", { label: "main", value }), value);
+  try {
+    await zoom(1.5);
+    await browser.waitUntil(() => browser.execute(w => Math.abs(innerWidth - w / 1.5) < 3, width));
+    await openSection(browser, "Главная");
+    await press(browser, byTest("home-purchase"));
+    await browser.$('[name="purchaseDate"]').waitForDisplayed();
+    const closeVisible = await browser.execute(() => {
+      const modal = document.querySelector('[role="dialog"]');
+      const close = modal.querySelector(".purchase-form > .actions button").getBoundingClientRect();
+      const area = modal.getBoundingClientRect();
+      return close.top >= area.top && close.bottom <= area.bottom;
+    });
+    assert.ok(closeVisible, "Кнопка «Закрыть» при 150%");
+    await browser.keys("Escape");
+    await browser.$('[role="dialog"]').waitForExist({ reverse: true });
+    for (const [section, selector, perRow] of [
+      ["Календарь", ".cal-totals > .tile", 2],
+      ["Отчёты", ".reports-tiles > .tile", 2],
+      ["Взгляд вперёд", ".forecast-screen .tiles > .tile", 2],
+      ["Займы и долги", ".tiles > .tile", 2],
+      ["Настройки", ".settings-topics > button", 3],
+    ]) {
+      await openSection(browser, section);
+      await browser.$(selector).waitForDisplayed();
+      const rows = await browser.execute(selector => {
+        const counts = new Map();
+        for (const tile of document.querySelectorAll(selector)) {
+          counts.set(tile.offsetTop, (counts.get(tile.offsetTop) ?? 0) + 1);
+        }
+        return [...counts.values()];
+      }, selector);
+      assert.deepEqual(rows, [perRow, perRow], section + " при 150%");
+    }
+  } finally { await zoom(1); }
 });

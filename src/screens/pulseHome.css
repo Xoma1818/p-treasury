@@ -209,10 +209,12 @@
   border: 1px solid var(--border);
   background: var(--fill);
 }
+.pulse-accounts { display: flex; flex-direction: column; }
 .pulse-accounts .tabs.small { border-radius: 24px; flex-wrap: wrap; }
 .pulse-accounts .tabs.small .tab { font-size: .91rem; border-radius: 22px; padding: 5px 11px; }
 .pulse-account-tools { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
 .pulse-home .pulse-total {
+  align-self: flex-start;
   margin: 8px 0;
   font: 580 clamp(1.7rem, 9.4cqi, 2.6rem) / 1.16 var(--font-display);
   letter-spacing: -.04em;
@@ -224,11 +226,16 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  /* Три обычные строки и две разделительные линии. */
-  max-height: calc(3 * var(--account-height) + 2px);
   padding-inline-end: 6px;
   overflow: auto;
   scrollbar-width: thin;
+}
+.pulse-home .pulse-account-rows:has(> li:nth-child(4)) {
+  /* В высоту ряда вносим только три строки. Если соседняя карточка выше,
+     список занимает оставшееся место, не вытесняя прогноз под ним. */
+  contain: size;
+  min-height: calc(3 * var(--account-height) + 2px);
+  flex-grow: 1;
 }
 .pulse-account-rows li + li,
 .pulse-bill + .pulse-bill { border-block-start: 1px solid var(--border); }
