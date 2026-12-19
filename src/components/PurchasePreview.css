@@ -51,6 +51,13 @@
 
 .purchase-form .actions { flex-wrap: wrap; }
 .purchase-form [role="status"]:empty { display: none; }
+
+/* Не складываем поля абзаца и интервалы формы на невысоком экране. */
+@media (max-height: 500px) {
+  .form.purchase-form { gap: 8px; }
+  .purchase-form > .sub { margin-block: 0; }
+  .purchase-form .purchase-inputs { row-gap: 8px; }
+}
 .purchase-result {
   padding: 14px;
   border: 1px solid var(--border);

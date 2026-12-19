@@ -116,6 +116,10 @@ function geometry(section) {
     const sizes = [...document.querySelectorAll(".reports-tiles .tile-value")].map(el => getComputedStyle(el).fontSize);
     if (sizes.length !== 4 || new Set(sizes).size !== 1) issues.push("размеры сумм в отчётах");
   }
+  if (section === "Заметки") {
+    const pin = document.querySelector('[data-testid="note-pin"]');
+    if (!pin || getComputedStyle(pin).opacity !== "1") issues.push("видимость кнопки закрепления");
+  }
   return { issues, pageCenter, theme: root.dataset.theme, width: innerWidth, height: innerHeight };
 }
 
@@ -140,6 +144,7 @@ test("11 разделов помещаются в широкое и узкое �
         }
         if (title === "Взгляд вперёд") await browser.$(byTest("fc-horizon-12")).waitForDisplayed();
         if (title === "Отчёты") await browser.$(byTest("savings-rate")).waitForExist();
+        if (title === "Заметки") await browser.$(byTest("note-pin")).waitForExist();
         await browser.executeAsync(done => {
           const transitions = document.getAnimations().filter(a =>
             a.playState === "running" && a.effect?.getComputedTiming().endTime <= 1500);
@@ -192,6 +197,18 @@ test("11 разделов помещаются в широкое и узкое �
   try {
     await zoom(1.5);
     await browser.waitUntil(() => browser.execute(w => Math.abs(innerWidth - w / 1.5) < 3, width));
+    await openSection(browser, "Главная");
+    await press(browser, byTest("home-purchase"));
+    await browser.$('[name="purchaseDate"]').waitForDisplayed();
+    const closeVisible = await browser.execute(() => {
+      const modal = document.querySelector('[role="dialog"]');
+      const close = modal.querySelector(".purchase-form > .actions button").getBoundingClientRect();
+      const area = modal.getBoundingClientRect();
+      return close.top >= area.top && close.bottom <= area.bottom;
+    });
+    assert.ok(closeVisible, "Кнопка «Закрыть» при 150%");
+    await browser.keys("Escape");
+    await browser.$('[role="dialog"]').waitForExist({ reverse: true });
     for (const [section, selector, perRow] of [
       ["Календарь", ".cal-totals > .tile", 2],
       ["Отчёты", ".reports-tiles > .tile", 2],

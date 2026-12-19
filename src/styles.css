@@ -1169,8 +1169,7 @@ tr:hover .row-actions .link, .row-actions .link:focus-visible { color: var(--acc
 
 /* Этап 8д: заметки — закрепление и списки дел; цели — очередь и разложить */
 .note-list li.clickable { position: relative; padding-right: 32px; }
-.note-pin { position: absolute; top: 6px; right: 4px; opacity: 0.4; }
-.note-list li:hover .note-pin, .note-pin.on, .note-pin:focus-visible { opacity: 1; }
+.note-pin { position: absolute; top: 6px; right: 4px; }
 .note-pin.on { color: var(--accent); }
 .note-list li.pinned { background: var(--accent-soft, transparent); }
 .note-check { display: flex; align-items: baseline; gap: 6px; cursor: pointer; }
