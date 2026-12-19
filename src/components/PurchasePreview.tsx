@@ -3,7 +3,7 @@ import { Calculator } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type Currency } from "../lib/api";
 import { firstRisk, incompleteForecast } from "../lib/accountForecast";
-import { formatDate } from "../lib/dates";
+import { addDays, formatDate } from "../lib/dates";
 import { useFine } from "../lib/fine";
 import { formatMoney, parseAmount } from "../lib/money";
 import { freeBalanceQuery, freePeriod, samePurchasePlan, type PurchasePreview, type PurchaseOptions } from "../lib/purchase";
@@ -34,7 +34,9 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
         <span className="home-calculation-link">Как посчитано</span>
       </button>
       <dl className="purchase-facts" data-testid="home-free-facts">
-        <div><dt>Доступно сейчас</dt><dd>{money(free.liquid)}</dd></div>
+        <div><dt>На счетах прогноза</dt><dd>{money(free.liquid)}</dd></div>
+        <div><dt>Можно потратить сегодня</dt><dd>{plan.data.todayAvailable == null ? "Неполный прогноз"
+          : <BaseMoney amount={plan.data.todayAvailable} currencyCode={free.baseCurrency} wholeUnits={false} />}</dd></div>
         {free.inflowTotal > 0 && <div><dt>Поступления</dt><dd>{money(free.inflowTotal, true)}</dd></div>}
         <div><dt>Обязательства</dt><dd>{money(-free.paymentsTotal)}</dd></div>
         <div><dt>Резерв к концу срока</dt><dd>{money(-free.reservedTotal)}</dd></div>
@@ -65,7 +67,8 @@ export function PurchaseDialog({ date, onClose }: { date: string; onClose: () =>
       {error ? <ErrorText error={String(error)} />
         : !plan.data || currencies.isPending ? <PendingStatus busy>Загружаем данные…</PendingStatus>
         : !currency ? <ErrorText error="Не удалось определить основную валюту." />
-        : <PurchaseForm key={currency.code} currency={currency} plan={plan.data} refreshing={plan.isFetching} onClose={onClose} />}
+        : <PurchaseForm key={[currency.code, plan.data.before.today, plan.data.before.until].join("/")}
+            currency={currency} plan={plan.data} refreshing={plan.isFetching} onClose={onClose} />}
     </Modal>
   );
 }
@@ -80,6 +83,9 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
   const privacy = useFormAmounts(currency.code);
   const cards = plan.accountForecast?.accounts.filter(a => a.canPay) ?? [];
   const [selected, setSelected] = useState<string | null>(null);
+  const [purchaseDate, setPurchaseDate] = useState(plan.before.today);
+  const lastDay = addDays(plan.before.until, -1);
+  const validDate = purchaseDate >= plan.before.today && purchaseDate <= lastDay;
   const accountId = cards.find(a => a.id === selected)?.id ?? cards[0]?.id ?? null;
   // Запрос только по кнопке. После правки поля старый результат уже не подходит.
   const check = useMutation({
@@ -102,30 +108,34 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
     setChanged(true);
   }, [stale, reset]);
   const price = parseAmount(text, currency.minorUnits);
-  const result = !privacy.concealed && !refreshing && !stale && check.data?.amount === price
+  const previous = !privacy.concealed && !refreshing && !stale && check.data?.amount === price
     ? check.data : undefined;
+  const sameCard = check.variables?.options.accountId === accountId;
+  const result = sameCard && check.variables?.options.purchaseDate === purchaseDate ? previous : undefined;
   const compare = (options: PurchaseOptions) => {
     if (privacy.concealed || check.isPending || refreshing) return;
     if (price === null || price <= 0) {
       setInvalid(true);
       return;
     }
+    const date = options.purchaseDate ?? purchaseDate;
+    if (date < plan.before.today || date > lastDay) return;
+    setPurchaseDate(date);
     setSelected(options.accountId);
     setChanged(false);
-    check.mutate({ price, options });
+    check.mutate({ price, options: { ...options, purchaseDate: date } });
   };
   const selectCard = (id: string) => {
     setSelected(id);
     if (result) compare({ accountId: id, transfer: null, includeSeries: result.choice?.included ?? [] });
-    else check.reset();
   };
   return (
     <div className="form purchase-form" data-testid="purchase-form">
-      <p className="sub">Проверим покупку сегодня {freePeriod(plan)}. Покупка и пробный перевод не попадут в журнал.</p>
+      <p className="sub">Прогноз {freePeriod(plan)}. Покупка и пробный перевод не попадут в журнал.</p>
       <FormAmountsToggle privacy={privacy} />
       <form className="purchase-inputs" onSubmit={event => {
         event.preventDefault();
-        compare({ accountId, transfer: null, includeSeries: [] });
+        compare({ accountId, transfer: sameCard ? previous?.choice?.transfer ?? null : null, includeSeries: previous?.choice?.included ?? [] });
       }}>
         <Field label={`Цена покупки, ${currency.code}`}>
           {id => <AmountInput id={id} name="purchaseAmount" autoFocus value={text} minorUnits={currency.minorUnits}
@@ -142,9 +152,19 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
             {cards.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>}
         </Field> : <p className="hint">В прогнозе нет открытых дебетовых карт в {currency.code}. Проверим только общую сумму.</p>}
-        <button type="submit" className="btn primary" disabled={privacy.concealed || refreshing || check.isPending}
+        <Field label="Дата покупки">
+          {id => <input id={id} type="date" name="purchaseDate" required min={plan.before.today} max={lastDay}
+            value={purchaseDate} disabled={check.isPending || refreshing} onChange={event => {
+              const date = event.target.value;
+              setPurchaseDate(date);
+              setChanged(false);
+            }} />}
+        </Field>
+        <button type="submit" className="btn primary" disabled={privacy.concealed || refreshing || check.isPending || !validDate}
           aria-busy={check.isPending}>Проверить</button>
       </form>
+      {!validDate && <p className="hint warn" role="alert">Выберите день с {formatDate(plan.before.today)} по {formatDate(lastDay)}.</p>}
+      {validDate && previous && !result && <p className="hint">Условия изменились. Нажмите «Проверить» для пересчёта.</p>}
       <ErrorText error={invalid ? "Введите цену покупки больше нуля." : check.error ? String(check.error) : null} />
       <PendingStatus busy={check.isPending || refreshing}>Проверяем платежи…</PendingStatus>
       <div role="status" aria-atomic="true">

@@ -34,6 +34,7 @@ export interface AccountLine {
   symbol: string;
   minorUnits: number;
   open: boolean;
+  outsidePeriod?: boolean;
   canPay?: boolean;
   lastEntryOn?: string | null;
   reconciledOn?: string | null;
@@ -54,7 +55,7 @@ export interface AccountForecast {
 }
 
 export const incompleteForecast = (plan: AccountForecast) =>
-  !!(plan.unassigned.length || plan.missingRates.length || plan.accounts.some(a => !a.open || a.reconciliationStale));
+  !!(plan.unassigned.length || plan.missingRates.length || plan.accounts.some(a => (!a.open && !a.outsidePeriod) || a.reconciliationStale));
 
 export function firstRisk(accounts: AccountLine[]) {
   // В первую очередь показываем опасность реальной нехватки, затем риск затронуть резерв.

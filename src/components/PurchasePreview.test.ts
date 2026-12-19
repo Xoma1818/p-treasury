@@ -7,6 +7,7 @@ import { FreeBalance, PurchaseResult } from "./PurchasePreview";
 
 const currency = { code: "JPY", name: "Иена", symbol: "¥", minorUnits: 0 };
 const preview: PurchasePreview = {
+  todayAvailable: 650,
   before: {
     baseCurrency: "JPY", today: "2026-10-10", until: "2026-10-15", income: null, days: 5,
     liquid: 12_345, paymentsTotal: 7_000, reservedTotal: 4_000, inflowTotal: 0,
@@ -33,13 +34,14 @@ it("показывает остаток и раскладку по послед�
   expect(html).toContain("−7 000 ¥");
   expect(html).toContain("−4 000 ¥");
   expect(html).toContain("269 ¥");
+  expect(html).toContain("650 ¥");
   expect(html).toContain("Хватит на покупку?");
 });
 
 it("скрывает суммы Главной и при неизвестной пока настройке", () => {
   for (const hidden of [true, undefined]) {
     const html = card(hidden);
-    expect(html.match(/•••/g)).toHaveLength(5);
+    expect(html.match(/•••/g)).toHaveLength(6);
     expect(html).not.toMatch(/345|269|¥/);
   }
 });
@@ -71,6 +73,7 @@ it("повторная проверка нужна после изменения
   const plan = { ...preview, before: { ...preview.before, payments: [payment] } };
   const initial = { ...structuredClone(plan), amount: null, afterFree: 1345, afterPerDay: 269 };
   expect(samePurchasePlan(initial, plan)).toBe(true);
+  expect(samePurchasePlan(initial, { ...plan, todayAvailable: null })).toBe(false);
   expect(samePurchasePlan(initial, { ...plan, before: { ...plan.before, liquid: 456 } })).toBe(false);
   expect(samePurchasePlan(initial, {
     ...plan, before: { ...plan.before, payments: [{ ...payment, date: "2026-10-11" }] },

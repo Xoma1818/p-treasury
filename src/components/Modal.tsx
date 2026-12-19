@@ -106,6 +106,33 @@ export function Modal({
       if (!top) fadeBackdrop(!!side);
     });
   }, [opener, side]);
+  // Высота панели меняется при переносе кнопок и увеличении масштаба.
+  // Браузер должен прокручивать поле до видимой части диалога.
+  useLayoutEffect(() => {
+    const dialog = box.current;
+    if (!dialog) return;
+    let panel: HTMLElement | null = null;
+    const measure = () => {
+      const height = panel?.offsetHeight ?? 0;
+      const tooTall = height > dialog.clientHeight / 3;
+      dialog.toggleAttribute("data-flow-actions", tooTall);
+      dialog.style.setProperty("--footer-space", (tooTall ? 12 : height + 12) + "px");
+    };
+    const resize = new ResizeObserver(measure);
+    resize.observe(dialog);
+    const watchPanel = () => {
+      const current = dialog.querySelector<HTMLElement>(":scope > .actions:last-child, :scope form > .actions:last-child");
+      if (panel === current) return;
+      if (panel) resize.unobserve(panel);
+      panel = current;
+      if (panel) resize.observe(panel);
+      measure();
+    };
+    watchPanel();
+    const changes = new MutationObserver(watchPanel);
+    changes.observe(dialog, { childList: true, subtree: true });
+    return () => { resize.disconnect(); changes.disconnect(); };
+  }, []);
   // Если последняя кнопка отключилась во время записи, браузер может вернуть
   // фокус на body. До следующего Tab переносим его на само верхнее окно.
   useLayoutEffect(() => {

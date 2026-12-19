@@ -227,7 +227,7 @@ function FreeParts({ on }: { on: string }) {
       {data.missingRates.length > 0 && <p className="hint warn">Неполный расчёт. Нет курса для {data.missingRates.join(", ")}. Суммы в этих валютах не вошли в итог.</p>}
       <dl className="explain-free-summary">
         <div data-testid="explain-group" data-kind="liquid">
-          <dt>Доступно сейчас</dt><dd><Money amount={data.liquid} {...money} /></dd>
+          <dt>На счетах прогноза</dt><dd><Money amount={data.liquid} {...money} /></dd>
         </div>
         <div data-testid="explain-group" data-kind="inflow">
           <dt>Поступления</dt><dd><Money amount={data.inflowTotal} {...money} signed /></dd>
@@ -244,7 +244,15 @@ function FreeParts({ on }: { on: string }) {
         <div>
           <dt>В среднем в день</dt><dd data-testid="explain-per-day"><Money amount={data.perDay} {...money} /></dd>
         </div>
+        <div>
+          <dt>Можно потратить сегодня</dt>
+          <dd data-testid="explain-today">{plan.data.todayAvailable == null ? "Неполный прогноз"
+            : <Money amount={plan.data.todayAvailable} {...money} wholeUnits={false} />}</dd>
+        </div>
       </dl>
+      <p className="hint">{plan.data.todayAvailable == null
+        ? "Чтобы уточнить сумму на сегодня, проверьте курсы, сверку, открытие счетов и платежи без привязки к счёту."
+        : "Сумма на сегодня ограничена наименьшим свободным остатком за весь срок с учётом дат платежей и резервов. Это общий ориентир. Перед оплатой проверьте выбранную карту."}</p>
       <p className="muted">
         К остаткам наличных, дебетовых и накопительных счетов, включённых в прогноз, прибавляем ожидаемые поступления. Вычитаем платежи и резервы. Валютные суммы пересчитываем по курсу на сегодня.
       </p>

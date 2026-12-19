@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BankImportDecision, ImportRow, MatchSide } from "../lib/api";
 import { formatDate } from "../lib/dates";
 import { HIDDEN_AMOUNT } from "../lib/money";
@@ -7,6 +7,7 @@ import { Modal } from "./Modal";
 import { Money } from "./Money";
 
 interface Props {
+  impact: ReactNode;
   row: ImportRow;
   currencySymbol?: string;
   matches: MatchSide[];
@@ -30,7 +31,9 @@ function decisionSummary(row: ImportRow, decision: BankImportDecision, balanceCh
   if (decision.action === "skip") return row.timeConflict
     ? "Сохраним прежнюю покупку без изменений. Эту строку пропустим в текущей загрузке."
     : "Эта строка не изменит учёт.";
-  if (decision.action === "link") return "Строка подтвердит проведённую операцию. Остаток сохранится.";
+  if (decision.action === "link") return row.rounding
+    ? "Свяжем с проведённой операцией и добавим перевод округления. Изменения будут видны в итоге по файлу."
+    : "Строка подтвердит проведённую операцию. Остаток сохранится.";
   if (row.rounding) return "Добавим покупку и перевод округления в Инвесткопилку.";
   return `По этой строке будет добавлена одна операция.${balanceChange}`;
 }
@@ -39,7 +42,7 @@ function statementTime(stamp: string) {
   return <>{formatDate(stamp.slice(0, 10))} <strong><time dateTime={stamp}>{stamp.slice(11)}</time></strong></>;
 }
 
-export function StatementRowReview({ row, currencySymbol, matches, bank, showAmounts, used, initial, hasNext, onBack, onAccept }: Props) {
+export function StatementRowReview({ row, currencySymbol, matches, bank, showAmounts, used, initial, hasNext, onBack, onAccept, impact }: Props) {
   const [choice, setDecision] = useState(initial);
   const currencies = useCurrencies().data;
   const heading = useRef<HTMLHeadingElement>(null);
@@ -132,6 +135,7 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
             <span>Пропустить и запомнить для этого файла</span>
           </label>}
         </fieldset>
+        {impact}
         {decision && <p className="hint" role="status">{decisionSummary(row, decision, balanceChange)}</p>}
         <div className="actions">
           <button type="button" className="btn" onClick={onBack}>Назад</button>

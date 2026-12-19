@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, Ellipsis, ListMinus, RotateCcw } from "lucide-react";
-import { api, type Txn } from "../lib/api";
+import { api, type BankLeg, type Txn } from "../lib/api";
 import type { JournalFilter } from "../lib/journalFilters";
 import { useAction } from "../lib/useAction";
 import { operationInclusion } from "../lib/operationInclusion";
@@ -26,12 +26,16 @@ export interface TableSelection {
 }
 
 const OVERVIEW_COLS: Col[] = ["date", "what", "account", "amount"];
+function matchesBankScope(leg: BankLeg, view: JournalFilter) {
+  return (!view.accountId || leg.accountId === view.accountId)
+    && (view.bankCategory === undefined || leg.category === view.bankCategory)
+    && (!view.dateFrom || leg.date >= view.dateFrom) && (!view.dateTo || leg.date <= view.dateTo);
+}
 function BankRowNote({ items, view }: { items: Txn[]; view: JournalFilter }) {
   const notes = new Set<string>();
   for (const txn of items) {
     for (const leg of txn.bankLegs ?? []) {
-      if (view.accountId && leg.accountId !== view.accountId) continue;
-      if ((view.dateFrom && leg.date < view.dateFrom) || (view.dateTo && leg.date > view.dateTo)) continue;
+      if (!matchesBankScope(leg, view)) continue;
       const category = leg.category || "Без категории";
       const account = !view.accountId && (txn.bankLegs?.length ?? 0) > 1
         ? (leg.accountId === txn.toAccountId ? txn.toAccountName : txn.accountName) : null;
@@ -91,7 +95,7 @@ export function TxnTable({
   analytics?: {
     accountId?: string;
     busy: boolean;
-    set: (txnId: string, included: boolean | null, focus: HTMLElement) => void;
+    set: (txnId: string, included: boolean | null, focus: HTMLElement, accountId?: string) => void;
   };
 }) {
   const open = useUi((s) => s.openTxnForm);
@@ -189,10 +193,14 @@ export function TxnTable({
     const spendingLabel = r.kind === "receipt" && parts.some(p => p.effectiveIncluded) ? "Есть исключённые позиции"
       : t.type === "expense" || t.refund ? "Вне расходов" : "Вне итогов";
     const ruleTitle = ruleName(t);
-    const inclusion = analytics && operationInclusion(parts, !!bankView, analytics.accountId);
+    // У сторон одного перевода могут различаться категории выписки. Из
+    // сектора графика меняем только ту сторону, которую показывает фильтр.
+    const legs = bankView?.bankCategory !== undefined ? t.bankLegs?.filter(leg => matchesBankScope(leg, bankView)) : null;
+    const side = legs?.length === 1 ? legs[0].accountId : analytics?.accountId;
+    const inclusion = analytics && operationInclusion(parts, !!bankView, side);
     const toggleTitle = inclusion?.pressed === true ? "Не учитывать в аналитике" : "Учитывать в аналитике";
     const scopeHint = r.kind === "receipt" ? "Настройка действует на весь чек."
-      : t.type === "transfer" ? (analytics?.accountId ? "Настройка действует на выбранный счёт." : "Настройка действует на обе стороны перевода.") : "";
+      : t.type === "transfer" ? (side ? "Настройка действует на выбранный счёт." : "Настройка действует на обе стороны перевода.") : "";
     const refundDate = bankView && t.bankLegs?.find(leg => leg.refundPurchaseDate)?.refundPurchaseDate;
     const ruleHint = refundDate ? `При включении возврат уменьшает траты за ${formatDate(refundDate)}, если покупка учтена.`
       : !bankView && t.unpairedOwnTransfer ? "В режиме «Без переводов» свои переводы исключены из итогов."
@@ -315,7 +323,7 @@ export function TxnTable({
                         event.stopPropagation();
                         if (analytics.busy || event.detail > 1) return;
                         const button = event.currentTarget.closest("tr")?.querySelector<HTMLElement>('[data-testid="txn-analytics-toggle"]');
-                        if (button) { button.focus(); analytics.set(t.id, null, button); }
+                        if (button) { button.focus(); analytics.set(t.id, null, button, side); }
                       }}><RotateCcw size={12} aria-hidden="true" /> По умолчанию</button>
                   )}
                 </td>
@@ -353,7 +361,7 @@ export function TxnTable({
             onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}
             onClick={event => {
               event.stopPropagation();
-              if (!analytics.busy && inclusion.available && event.detail <= 1) analytics.set(t.id, inclusion.pressed !== true, event.currentTarget);
+              if (!analytics.busy && inclusion.available && event.detail <= 1) analytics.set(t.id, inclusion.pressed !== true, event.currentTarget, side);
             }}>
             {inclusion.pressed === "mixed" ? <CircleMinus aria-hidden="true" size={17} /> :
               inclusion.pressed ? <CircleDot aria-hidden="true" size={17} /> : <Ban aria-hidden="true" size={17} />}

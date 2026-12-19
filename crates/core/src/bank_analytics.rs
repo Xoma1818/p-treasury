@@ -231,6 +231,9 @@ pub(crate) fn describe(conn: &Connection, items: &mut [Txn]) -> Result<()> {
 pub struct BankSums {
     #[serde(flatten)]
     pub sums: Sums,
+    /// При дневной разбивке те же расходы по категориям выписки.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expense_by_category: Option<std::collections::BTreeMap<String, i64>>,
     pub source_rows: usize,
     pub counted_rows: usize,
     pub manual_rows: usize,
@@ -345,6 +348,7 @@ fn sums_with_trace(
         None => currencies::base_currency(conn)?,
     };
     let mut out = BankSums {
+        expense_by_category: daily.then(Default::default),
         sums: Sums {
             count: conn.query_row(
                 &format!("SELECT count(*) {matched}"),
@@ -369,6 +373,7 @@ fn sums_with_trace(
     }
     for (clause, value) in [
         ("b.account_id =", &filter.account_id),
+        ("b.category =", &filter.bank_category),
         ("b.bank_date >=", &filter.date_from),
         ("b.bank_date <=", &filter.date_to),
     ] {
@@ -442,6 +447,10 @@ fn sums_with_trace(
         let before = (out.sums.income, out.sums.expense);
         if amount < 0 {
             let expense = amount.checked_neg().ok_or_else(sum_overflow)?;
+            if let Some(categories) = &mut out.expense_by_category {
+                let part = categories.entry(leg.category).or_default();
+                *part = part.checked_add(expense).ok_or_else(sum_overflow)?;
+            }
             out.sums.record_day(&leg.date, true, Some(expense))?;
             out.sums.expense = out
                 .sums
@@ -533,6 +542,67 @@ mod tests {
             account_id: None,
             without_transfers: false,
             counted: false,
+        }
+    }
+
+    #[test]
+    fn expense_categories_use_the_same_statement_side_as_journal_totals() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        categories::seed_defaults(c).unwrap();
+        let a = accounts::create(c, &input("Карта", "debit", "RUB", 0)).unwrap();
+        let b = accounts::create(c, &input("Резерв", "savings", "RUB", 0)).unwrap();
+        batch(c, "batch");
+        let transfer = add(c, &a, Some(&b), "transfer", 1005);
+        save_leg(
+            c,
+            &transfer,
+            &leg(&a, -1005, "Переводы", Some(true)),
+            "batch",
+        )
+        .unwrap();
+        let credit = BankLeg {
+            date: "2026-12-02".into(),
+            ..leg(&b, 1005, "Пополнение", Some(true))
+        };
+        save_leg(c, &transfer, &credit, "batch").unwrap();
+        for (price, included) in [(150, true), (203, true), (999, false)] {
+            let id = add(c, &a, None, "expense", price);
+            save_leg(c, &id, &leg(&a, -price, "Моя еда", Some(included)), "batch").unwrap();
+        }
+        let scope = |name: &str| Filter {
+            bank_mode: true,
+            bank_category: Some(name.into()),
+            ..Default::default()
+        };
+        for include in [false, true] {
+            let sums = journal_sums(c, &Filter::default(), include, true).unwrap();
+            let groups = sums.expense_by_category.unwrap();
+            assert_eq!(groups["Моя еда"], 353);
+            assert_eq!(groups.contains_key("Переводы"), include);
+            assert_eq!(groups.values().sum::<i64>(), sums.sums.expense);
+            for (name, value) in groups {
+                let f = scope(&name);
+                let by_group = journal_sums(c, &f, include, false).unwrap();
+                assert_eq!(by_group.sums.expense, value);
+                assert_eq!(by_group.sums.income, 0);
+                assert!(by_group.expense_by_category.is_none());
+                let rows = transactions::list(c, &f).unwrap();
+                assert_eq!(rows.items.len(), if name == "Моя еда" { 3 } else { 1 });
+            }
+        }
+        for filter in [
+            Filter {
+                account_id: Some(b),
+                ..scope("Переводы")
+            },
+            Filter {
+                date_to: Some("2026-12-01".into()),
+                ..scope("Пополнение")
+            },
+        ] {
+            assert_eq!(transactions::list(c, &filter).unwrap().total, 0);
+            assert_eq!(sums(c, &filter, true).unwrap().sums.count, 0);
         }
     }
 
@@ -1016,6 +1086,20 @@ mod tests {
         for transfers in [false, true] {
             assert_eq!(totals(&buy_day, transfers), (0, 3800 * 80));
             assert_eq!(totals(&credit_day, transfers), (0, 0));
+            let filtered = Filter {
+                bank_category: Some("Учебная покупка".into()),
+                ..buy_day.clone()
+            };
+            let by_cat = journal_sums(c, &filtered, transfers, true).unwrap();
+            assert_eq!(
+                by_cat.expense_by_category.unwrap()["Учебная покупка"],
+                3800 * 80
+            );
+            assert_eq!(by_cat.sums.expense, 3800 * 80);
+            assert_eq!(
+                transactions::list(c, &filtered).unwrap().items[0].id,
+                purchase
+            );
             let sums = journal_sums(c, &Filter::default(), transfers, true)
                 .unwrap()
                 .sums;

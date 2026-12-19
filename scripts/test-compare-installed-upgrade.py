@@ -1,4 +1,4 @@
-"""Synthetic tests for the Windows 0.55.0 to 0.56.0 acceptance comparator."""
+"""Synthetic tests for the installed Windows upgrade with and without a migration."""
 
 from contextlib import closing
 from pathlib import Path
@@ -41,6 +41,27 @@ class CompareUpgrade(unittest.TestCase):
     def test_both_modes(self):
         verify(self.db, 44, 45)
         verify(self.db, 44, 45, app_backup=True)
+
+    def test_same_schema_45(self):
+        self.db.executescript("""
+            UPDATE candidate.habit_goal SET scope_kind='payee';
+            UPDATE candidate.month_reviews SET closing_snapshot='{}';
+            INSERT INTO candidate.statement_skip VALUES ('saved');
+        """)
+        for name in ("original", "preinstall"):
+            self.db.deserialize(self.db.serialize(name="candidate"), name=name)
+        verify(self.db, 45, 45)
+        verify(self.db, 45, 45, app_backup=True)
+        for sql in [
+            "DELETE FROM preinstall.statement_skip",
+            "UPDATE candidate.transactions SET amount=701",
+            "UPDATE candidate.month_reviews SET closing_snapshot=NULL",
+        ]:
+            with self.subTest(sql=sql):
+                self.db.execute(sql)
+                with self.assertRaises(ValueError):
+                    verify(self.db, 45, 45, app_backup=True)
+                self.db.rollback()
 
     def test_unexpected_changes(self):
         for sql in [

@@ -20,7 +20,7 @@ const row: ImportRow = {
 function render(input: ImportRow, showAmounts: boolean, initial?: BankImportDecision) {
   return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
     createElement(StatementRowReview, {
-      row: input, showAmounts, initial, bank: true, currencySymbol: "₽",
+      row: input, showAmounts, initial, bank: true, currencySymbol: "₽", impact: null,
       matches: [{ id: "old" } as MatchSide], used: new Set<string>(), hasNext: false,
       onBack: vi.fn(), onAccept: vi.fn(),
     })));

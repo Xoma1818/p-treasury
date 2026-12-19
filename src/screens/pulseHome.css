@@ -114,6 +114,29 @@
 }
 .pulse-free-period strong { font-size: 1.08rem; font-weight: 600; }
 .pulse-free-period > span::before { content: "·"; margin-right: 14px; }
+.pulse-today {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  width: fit-content;
+  max-width: 80%;
+  margin-top: 12px;
+  border-radius: 15px;
+  padding: 7px 13px;
+  background: #ffffffa6;
+  color: #103336;
+  font-weight: 520;
+}
+.pulse-today .money {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font: 635 1.18rem/1.3 var(--font-display);
+}
+.pulse-card-risk { flex-basis: 100%; font-size: .92rem; }
+:root[data-theme="dark"] .pulse-today { background: #0c253be0; color: #edfffa; }
+.pulse-balance-date { margin-block-start: 9px; font-size: .92rem; color: var(--muted); }
+.pulse-balance-date + button.pulse-total { margin-block-start: 2px; }
 .pulse-home .pulse-free-note {
   display: block;
   width: fit-content;
@@ -129,7 +152,7 @@
   gap: 9px;
   flex-wrap: wrap;
   align-items: center;
-  margin-top: clamp(24px, 3.8vh, 42px);
+  margin-top: clamp(18px, 2.8vh, 32px);
 }
 .pulse-home .pulse-free-actions .btn {
   display: inline-flex;
@@ -154,7 +177,7 @@
 }
 .pulse-home .pulse-free-actions .btn:hover { filter: brightness(1.1); }
 @container pulse-hero (max-width: 510px) {
-  .pulse-home .pulse-free-number, .pulse-free-period { max-width: 100%; }
+  .pulse-home .pulse-free-number, .pulse-free-period, .pulse-today { max-width: 100%; }
   .pulse-free-period { flex-direction: column; }
   .pulse-free-period > span::before { content: none; }
   .pulse-free-actions { margin-top: 20px; }

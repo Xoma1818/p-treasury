@@ -2502,6 +2502,57 @@ pub fn import_preview(
     })
 }
 
+/// Предварительный расчёт не проходит через историю отмены и не захватывает
+/// рабочий бюджет на время разбора файла. Снимок файла удаляется при выходе.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn import_impact(
+    state: State<AppState>,
+    path: String,
+    file_digest: String,
+    account_id: Option<String>,
+    self_account_id: Option<String>,
+    csv_mapping: Option<csv_import::profiles::CsvMapping>,
+    bank_decisions: csv_import::BankImportDecisions,
+    transfer_overrides: csv_import::TransferOverrides,
+    restore_archived_accounts: bool,
+    review_line: Option<usize>,
+) -> CmdResult<csv_import::impact::Impact> {
+    let (_dir, snapshot, raw) = statement_snapshot(Path::new(&path))?;
+    let (digest, expected_plan) = match file_digest.split_once(':') {
+        Some((digest, plan)) => (digest, Some(plan)),
+        None => (file_digest.as_str(), None),
+    };
+    let actual = if let Some(mapping) = &csv_mapping {
+        if expected_plan.is_some() || restore_archived_accounts || !transfer_overrides.is_empty() {
+            return Err("Проверьте параметры CSV заново".into());
+        }
+        let account = account_id.as_deref().ok_or("выберите счёт для CSV")?;
+        csv_preview_digest(&raw, &snapshot, account, mapping)?
+    } else {
+        raw
+    };
+    if actual != digest {
+        return Err("Файл или настройки импорта изменились. Проверьте выписку снова".into());
+    }
+    let simulation = with_db(&state, |db| csv_import::impact::Simulation::capture(db))?;
+    simulation
+        .estimate(
+            &snapshot,
+            account_id.as_deref(),
+            self_account_id.as_deref(),
+            csv_mapping.as_ref(),
+            csv_import::BankReview {
+                restore_archived_accounts,
+                expected_plan,
+                decisions: &bank_decisions,
+                overrides: &transfer_overrides,
+            },
+            review_line,
+        )
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 pub fn import_csv(

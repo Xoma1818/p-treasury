@@ -20,6 +20,9 @@ use crate::Result;
 #[serde(rename_all = "camelCase")]
 pub struct PurchasePreview {
     pub before: FreeMoney,
+    /// Общий минимум до конца срока с вычетом резервов, до пробной покупки.
+    /// На конкретной карте может быть доступно меньше этой суммы.
+    pub today_available: Option<i64>,
     pub account_forecast: AccountForecast,
     pub choice: Option<choice::PurchaseChoice>,
     /// Название сохраняется даже без курса зарплаты. Сама зарплата не входит в итог.
@@ -157,6 +160,15 @@ fn evaluate(
         }
         None => (after_month(conn, today)?, None, None),
     };
+    let purchase_date = options
+        .and_then(|opts| opts.purchase_date.as_deref())
+        .unwrap_or(today);
+    if purchase_date < today
+        || purchase_date >= until.as_str()
+        || !crate::time::parse_date(purchase_date).is_ok_and(|d| d.to_string() == purchase_date)
+    {
+        return invalid("Выберите дату покупки в пределах расчёта");
+    }
     let mut items = Vec::new();
     schedule.truncate(schedule.partition_point(|i| i.date < until));
     for entry in &schedule {
@@ -185,8 +197,15 @@ fn evaluate(
         .copied()
         .unwrap_or_default();
     let baseline = total.project(today, i128::from(before.liquid), reserved)?;
-    let after = total.project(today, i128::from(before.liquid) - price, reserved)?;
+    let after = total.with_purchase(
+        today,
+        i128::from(before.liquid),
+        reserved,
+        purchase_date,
+        price,
+    )?;
     let mut book = by_account::calculate(conn, &before, summary.snapshots, &schedule, trial)?;
+    let today_available = (!book.forecast.incomplete()).then_some(baseline.available);
     let choice = options
         .map(|opts| {
             choice::compare(
@@ -195,6 +214,7 @@ fn evaluate(
                 &mut book,
                 &schedule,
                 choice::Totals {
+                    purchase_date: purchase_date.into(),
                     total,
                     reserved,
                     baseline: baseline.clone(),
@@ -209,6 +229,7 @@ fn evaluate(
     Ok(PurchasePreview {
         amount,
         salary_title,
+        today_available,
         account_forecast: book.forecast,
         choice,
         after_free,

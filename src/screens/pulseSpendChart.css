@@ -21,12 +21,19 @@
 }
 .ps-period {
   margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
   position: relative;
   padding: 6px 10px 6px 13px;
   border: 1px solid var(--border);
   font-size: .88rem;
   font-weight: 550;
 }
+.ps-period span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-period svg { flex: none; }
+.ps-account { max-width: min(12rem, 45%); }
+.ps-account + .ps-period { margin-left: 0; }
+.ps-account:focus-within span { white-space: normal; overflow-wrap: anywhere; }
 .ps-period:hover { background: var(--hover); }
 .ps-period:focus-within { outline: 2px solid var(--accent); }
 .ps-period select {
@@ -207,6 +214,7 @@
   .ps-ring { width: 55%; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) :is(.ps-chart, .ps-categories, .pulse-spend .heat) { animation: ps-fill .18s ease-out; }
   :root:not([data-motion="reduce"]) .ps-stroke { animation: ps-draw .7s ease-out backwards; }
   :root:not([data-motion="reduce"]) .ps-area { animation: ps-fill .44s .275s ease-out backwards; }
   :root:not([data-motion="reduce"]) .ps-bar { animation: ps-grow .41s ease-out backwards; }

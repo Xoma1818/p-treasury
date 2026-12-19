@@ -34,6 +34,7 @@ describe("Разбор выписки", () => {
     expect(simpleScope({ ...filter, search: "кафе" })).toBe(false);
     expect(simpleScope({ ...filter, paymentIds: [] })).toBe(false);
     expect(simpleScope({ ...filter, comparePayee: "" })).toBe(false);
+    expect(simpleScope({ ...filter, bankMode: true, bankCategory: "" })).toBe(false);
     expect(simpleScope({ ...filter, types: ["income"] })).toBe(false);
   });
 

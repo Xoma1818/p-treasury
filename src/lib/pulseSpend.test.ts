@@ -1,11 +1,73 @@
 import { describe, expect, it } from "vitest";
-import type { Sums } from "./api";
-import { journalTransactionFilter } from "./journalFilters";
-import { heatDayLabel, reportExpenseFilter, reportSpendRanges, sameExpense, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges } from "./pulseSpend";
+import type { BankSums, Sums } from "./api";
+import { journalTransactionFilter, readJournalFilter, saveJournalFilter } from "./journalFilters";
+import { categoryJump, heatDayLabel, reportExpenseFilter, reportSpendRanges, sameExpense, spendCategories, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges, transferSlice } from "./pulseSpend";
 
 const march = { month: "2026-03", start: "2026-03-01", end: "2026-03-31" };
 const february = { month: "2026-02", start: "2026-02-01", end: "2026-02-28" };
 const mode = { bank: false, bankWithoutTransfers: false, includeOwnTransfers: false };
+
+describe("Пульс · единая выборка трат", () => {
+  const range = { from: "2026-03-08", to: "2026-03-14" };
+  const bank = { ...mode, bank: true, accountId: "card", bankWithoutTransfers: true };
+  const sums: Sums = { count: 3, baseCurrency: "RUB", expense: 400, income: 0, total: -400, missingRates: [] };
+  const statement: BankSums = {
+    ...sums, sourceRows: 3, manualRows: 0, countedRows: 2, expenseByCategory: { "Моя еда": 300, "": 100 },
+  };
+  it("оставляет пустую категорию отдельным ключом и передаёт в журнал категорию выписки", () => {
+    const report = spendCategories(statement)!;
+    expect(report.items.map(i => [i.categoryId, i.name, i.amount, i.percent])).toEqual([
+      ["Моя еда", "Моя еда", 300, 75], ["", "Без категории", 100, 25],
+    ]);
+    for (const { categoryId } of report.items) {
+      const jump = categoryJump(range, bank, categoryId);
+      const restored = readJournalFilter(saveJournalFilter(jump));
+      expect(restored.bankWithoutTransfers).toBe(true);
+      expect(journalTransactionFilter(restored)).toEqual({ ...spendFilter(range, bank), bankCategory: categoryId });
+      expect(journalTransactionFilter({ ...restored, bankMode: false }).bankCategory).toBeUndefined();
+    }
+    expect(spendCategories({ ...statement, expenseByCategory: undefined })).toBeNull();
+    expect(spendCategories({ ...statement, missingRates: ["USD"] })).toBeNull();
+  });
+  it("собственные переводы не смешиваются с одноимённой категорией, а доли считаются от общего итога", () => {
+    const turnover = { ...mode, includeOwnTransfers: true, accountId: "card" };
+    const regular = { baseCurrency: "RUB", total: 240, missingRates: [], items: [
+      { categoryId: "custom", name: "Переводы", amount: 240, percent: 100, children: [] },
+    ] };
+    const report = spendCategories(sums, regular, { ...sums, expense: 160 })!;
+    expect(report.items.map(i => [i.categoryId, i.amount, i.percent])).toEqual([
+      ["custom", 240, 60], [transferSlice, 160, 40],
+    ]);
+    const transfer = categoryJump(range, turnover, transferSlice);
+    expect(transfer.includeOwnTransfers).toBe(true);
+    expect(journalTransactionFilter(transfer)).toEqual({ ...spendFilter(range, turnover), types: ["transfer"] });
+    expect(journalTransactionFilter(categoryJump(range, turnover, "custom"))).toEqual({
+      ...spendFilter(range, turnover), categoryId: "custom", types: ["expense"],
+    });
+    expect(spendCategories(sums, regular)).toBeNull();
+    expect(spendCategories(sums, regular, { ...sums, baseCurrency: "USD", expense: 160 })).toBeNull();
+  });
+  it("сохраняет границы банковского интервала и не создаёт тысячи кнопок за все годы", () => {
+    const row = { expense: 250, total: -250, missingRate: false };
+    const other = { expense: 150, total: -150, missingRate: false };
+    const data = { ...sums, daily: { "2016-01-02": row, "2026-12-01": other } };
+    const all = { from: "", to: "" };
+    const points = spendDates(all, data);
+    expect(points.length).toBeLessThanOrEqual(31);
+    expect(points[0].date).toBe("2016-01-02");
+    const end = points[points.length - 1];
+    expect(end.to).toBe("2026-12-01");
+    expect(points.reduce((sum, p) => sum + p.value, 0)).toBe(sums.expense);
+    expect(spendJump(end.date, bank, end.to)).toEqual({
+      dateFrom: end.date, dateTo: end.to, accountId: "card", bankMode: true, bankWithoutTransfers: true,
+    });
+    expect(spendLabel(all)).toBe("Всё время");
+    expect(spendFilter(all, bank).dateFrom).toBeUndefined();
+    expect(spendDates({ from: "2026-10-25", to: "2026-12-06" }, data).map(p => [p.date, p.to, p.value])).toEqual([
+      ["2026-10-25", "2026-10-31", 0], ["2026-11-01", "2026-11-30", 0], ["2026-12-01", "2026-12-06", 150],
+    ]);
+  });
+});
 
 describe("Пульс · тепловая карта календаря", () => {
   const cal = { currencySymbol: "€", minorUnits: 2 };

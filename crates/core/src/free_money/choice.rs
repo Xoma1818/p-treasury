@@ -1,4 +1,4 @@
-//! Покупка сейчас, при желании после перевода. Расписание и остатки общие
+//! Покупка в выбранный день, при желании после перевода сегодня. Расписание и остатки общие
 //! для вариантов. Возможные списания не меняют исходный план.
 
 use rusqlite::Connection;
@@ -14,6 +14,8 @@ use crate::{error::invalid, forecast::ScheduledItem, Result};
 pub struct PurchaseOptions {
     /// При отсутствии подходящей карты можно проверить общий остаток.
     pub account_id: Option<String>,
+    /// Включая сегодня, но до даты зарплаты либо конца расчётного периода.
+    pub purchase_date: Option<String>,
     pub transfer: Option<TransferTrial>,
     /// Идентификаторы конкретных ожидаемых списаний. Суммы читает ядро.
     #[serde(default)]
@@ -24,6 +26,7 @@ pub struct PurchaseOptions {
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseChoice {
     pub account_id: Option<String>,
+    pub purchase_date: String,
     pub transfer: Option<TransferTrial>,
     pub possible: Vec<series::Possible>,
     pub included: Vec<String>,
@@ -37,6 +40,9 @@ pub struct Scenario {
     pub before: Projection,
     pub after: Projection,
     pub after_per_day: i64,
+    /// Ближайшая дата с сегодняшнего дня во всём исходном горизонте.
+    pub earliest_date: Option<String>,
+    pub date_incomplete: bool,
     pub accounts: Vec<Line>,
     /// Варианты без перевода и источники, которые покрывают весь дефицит
     /// без риска на других счетах, даже с будущими резервами.
@@ -52,6 +58,7 @@ pub struct Line {
 }
 
 pub(super) struct Totals {
+    pub purchase_date: String,
     pub total: Schedule,
     pub reserved: i128,
     pub baseline: Projection,
@@ -88,6 +95,18 @@ fn validate(book: &Book, opts: &PurchaseOptions) -> Result<()> {
 
 fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scenario> {
     let plan = &book.forecast;
+    let date_incomplete = plan.incomplete();
+    let mut earliest_date = if date_incomplete {
+        None
+    } else {
+        totals.total.earliest(
+            &plan.today,
+            &plan.until,
+            i128::from(totals.baseline.start),
+            totals.reserved,
+            totals.price,
+        )?
+    };
     let mut accounts = Vec::new();
     let mut alternatives = Vec::new();
     let mut sources = Vec::new();
@@ -96,19 +115,36 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
         let start = i128::from(a.before.start);
         let reserve = i128::from(a.reserved);
         let before = days.project(&plan.today, start, reserve)?;
-        let mut delta = if Some(&a.id) == opts.account_id.as_ref() {
-            -totals.price
-        } else {
-            0
-        };
+        let mut transferred = start;
         if let Some(t) = &opts.transfer {
             if a.id == t.from_account_id {
-                delta -= i128::from(t.amount);
+                transferred -= i128::from(t.amount);
             } else if a.id == t.to_account_id {
-                delta += i128::from(t.amount);
+                transferred += i128::from(t.amount);
             }
         }
-        let after = days.project(&plan.today, start + delta, reserve)?;
+        let after = if Some(&a.id) == opts.account_id.as_ref() {
+            // Перенос покупки на более позднюю дату не уменьшает минимумы.
+            // Берём позднюю из двух границ — общей и на карте оплаты.
+            if let Some(first) = earliest_date.take() {
+                earliest_date = days
+                    .earliest(&plan.today, &plan.until, transferred, reserve, totals.price)?
+                    .map(|day| day.max(first));
+            }
+            days.with_purchase(
+                &plan.today,
+                transferred,
+                reserve,
+                &totals.purchase_date,
+                totals.price,
+            )?
+        } else {
+            let other = days.project(&plan.today, transferred, reserve)?;
+            if other.needed > 0 {
+                earliest_date = None;
+            }
+            other
+        };
         accounts.push(Line {
             id: a.id.clone(),
             before,
@@ -120,12 +156,7 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
         .find(|line| Some(&line.id) == opts.account_id.as_ref());
     if let Some(target) = target.filter(|_| {
         totals.after.needed == 0
-            && plan.unassigned.is_empty()
-            && plan.missing_rates.is_empty()
-            && plan
-                .accounts
-                .iter()
-                .all(|a| a.open && !a.reconciliation_stale)
+            && !date_incomplete
             && accounts
                 .iter()
                 .all(|line| Some(&line.id) == opts.account_id.as_ref() || line.before.needed == 0)
@@ -136,7 +167,15 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
             }
             if a.can_pay
                 && target.before.needed == 0
-                && i128::from(line.before.available) >= totals.price
+                && book.schedules[&a.id]
+                    .earliest(
+                        &plan.today,
+                        &plan.until,
+                        i128::from(line.before.start),
+                        i128::from(a.reserved),
+                        totals.price,
+                    )?
+                    .is_some_and(|date| date <= totals.purchase_date)
             {
                 alternatives.push(a.id.clone());
             }
@@ -149,6 +188,8 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
         }
     }
     Ok(Scenario {
+        earliest_date,
+        date_incomplete,
         before: totals.baseline.clone(),
         after: totals.after.clone(),
         after_per_day: totals.after.free_closing.max(0) / totals.days,
@@ -194,12 +235,17 @@ pub(super) fn compare(
         let start = i128::from(totals.baseline.start);
         let today = &book.forecast.today;
         totals.baseline = totals.total.project(today, start, totals.reserved)?;
-        totals.after = totals
-            .total
-            .project(today, start - totals.price, totals.reserved)?;
+        totals.after = totals.total.with_purchase(
+            today,
+            start,
+            totals.reserved,
+            &totals.purchase_date,
+            totals.price,
+        )?;
         Some(project(book, opts, &totals)?)
     };
     Ok(PurchaseChoice {
+        purchase_date: totals.purchase_date,
         account_id: opts.account_id.clone(),
         transfer: opts.transfer.clone(),
         possible,

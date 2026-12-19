@@ -16,9 +16,11 @@ import { AccountSelect, Field } from "./Fields";
 import { ErrorText, Modal } from "./Modal";
 import { DecorativeIcon } from "./DecorativeIcon";
 import { ImportSaveGuard } from "../lib/importSaveGuard";
+import { accountsToRestore } from "../lib/importRecovery";
 import { HIDDEN_AMOUNT } from "../lib/money";
 import { plural } from "../lib/receipt";
 import { StatementRowReview } from "./StatementRowReview";
+import { ImportImpactPanel, useImportImpact } from "./ImportImpact";
 import { StatementReconciliation, statementDates } from "./StatementReconciliation";
 import "./importOverview.css";
 
@@ -234,8 +236,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const accounts = (accountQuery.data ?? []).filter((a) => !a.archived);
   const plannedAccounts = preview?.plannedAccounts ?? [];
   const proposedRestore = preview?.accountsToRestore ?? [];
-  const restoreAccounts = proposedRestore.filter(a =>
-    a.lines.some(line => !decisions[line] || decisions[line].action === "add"));
+  const restoreAccounts = accountsToRestore(preview, decisions);
   const canPlanRestore = !restoreArchived && !!preview?.accountIssues?.some(i => i.reason === "archived" && i.accounts.length);
   const saveWithAccounts = restoreAccounts.length
     ? `Восстановить ${restoreAccounts.length} ${plural(restoreAccounts.length, "счёт", "счёта", "счетов")} и ${saveLabel.toLowerCase()}`
@@ -456,6 +457,24 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     setReviewLine(null);
   };
   const reviewRow = reviewRows.find((row) => row.line === reviewLine);
+  const impactRequest = useMemo(() => {
+    if (!path || !preview || pending || mapperOpen || !showAmounts || allInvalid ||
+        !preview.rows.length || next === "history" || next === "matches") return null;
+    // Временный пропуск спорной строки действует только в предварительном
+    // расчёте. Само сохранение по-прежнему требует явного ответа.
+    const bankDecisions: Record<number, BankImportDecision> = { ...decisions };
+    if (preview.bank || activeMapping) {
+      for (const row of rowsByFilter.review) bankDecisions[row.line] ??= { action: "skip" };
+    }
+    return {
+      path, fileDigest: preview.fileDigest, accountId: preview.bank || activeMapping ? accountId : null,
+      csvMapping: activeMapping, transferOverrides, restoreArchivedAccounts: restoreArchived,
+      bankDecisions, reviewLine: reviewRow?.line ?? null,
+    };
+  }, [path, preview, pending, mapperOpen, showAmounts, allInvalid, next, decisions, rowsByFilter,
+    activeMapping, accountId, transferOverrides, restoreArchived, reviewRow, accountQuery.dataUpdatedAt]);
+  const impact = useImportImpact(impactRequest);
+  const impactPanel = <ImportImpactPanel result={impact} unresolved={unresolved} />;
   if (reviewRow && preview) {
     const nextRow = remaining.find((row) => row.line !== reviewLine);
     const used = new Set<string>();
@@ -466,7 +485,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       if (choice?.action === "link") used.add(choice.transactionId);
       if (row.linkedTo) for (const match of preview.matches?.[row.line] ?? []) used.add(match.id);
     }
-    return <StatementRowReview key={reviewRow.line} row={reviewRow} matches={preview.matches?.[reviewRow.line] ?? []}
+    return <StatementRowReview key={reviewRow.line} row={reviewRow} matches={preview.matches?.[reviewRow.line] ?? []} impact={impactPanel}
       bank={!!preview.bank} currencySymbol={choices.find((a) => a.id === reviewRow.accountId)?.currencySymbol}
       showAmounts={showAmounts} used={used} initial={decisions[reviewRow.line]} hasNext={!!nextRow} onBack={finishReview}
       onAccept={(choice) => {
@@ -561,6 +580,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
             </p>}
             {allAccountedFor && canUpdateAnalytics && <p className="hint">Можно обновить отметки и категории из этой выписки для режима «Как в банке».</p>}
           </div>
+          {impactPanel}
           {proposedRestore.length > 0 && <div className="import-restore-plan" data-testid="import-restore-plan">
             {restoreAccounts.length > 0 ? <>
               <strong>Выписка относится к закрытым счетам · {restoreAccounts.length}</strong>

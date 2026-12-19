@@ -49,9 +49,18 @@ export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
             <BaseMoney amount={free.free} currencyCode={free.baseCurrency} animate />
           </button>
           <div className="pulse-free-period" data-testid="home-free-facts">
-            <strong><BaseMoney amount={free.perDay} currencyCode={free.baseCurrency} /> в день</strong>
+            <strong>В среднем <BaseMoney amount={free.perDay} currencyCode={free.baseCurrency} /> в день</strong>
             <span>{free.days} {form === "one" ? "день" : form === "few" ? "дня" : "дней"}
               {hasSalary ? " до " : " по "}{dayMonth.format(new Date((hasSalary ? free.until : addDays(free.until, -1)) + "T12:00:00"))}</span>
+          </div>
+          <div className="pulse-today" data-testid="home-today">
+            <span>Можно потратить сегодня</span>
+            {plan.todayAvailable == null
+              ? <span>Неполный прогноз</span>
+              : <BaseMoney amount={plan.todayAvailable} currencyCode={free.baseCurrency} wholeUnits={false} animate />}
+            {plan.todayAvailable != null && plan.accountForecast && firstRisk(plan.accountForecast.accounts) &&
+              settings && settings.hide_amounts !== "1" &&
+              <span className="pulse-card-risk">На отдельном счёте есть риск нехватки. Проверьте карту перед оплатой.</span>}
           </div>
           {free.missingRates.length > 0
             ? <p className="pulse-free-note">Неполный расчёт. Нет курса для {free.missingRates.join(", ")}.</p>
@@ -101,12 +110,13 @@ export function PulseAccounts({ date, total, totalError, showForecast, onBalance
         </div>
         <div className="pulse-account-tools">
           <Hint title="Счета">
-            Нажмите на счёт, чтобы открыть его операции. Чтобы записать расход, перетащите счёт на категорию в карточке «Куда тратите». Её можно добавить в «Настроить Главную».
+            Остатки приведены на сегодня. Проведённые операции будущих дат видны в разделе «Счета». Нажмите на счёт, чтобы открыть его операции. Чтобы записать расход, перетащите счёт на категорию в карточке «Куда тратите». Её можно добавить в «Настроить Главную».
           </Hint>
           <button type="button" className="icon-btn pulse-open" data-testid="home-all-accounts"
             aria-label="Все счета" title="Все счета" onClick={() => go("accounts")}><ArrowUpRight size={18} aria-hidden="true" /></button>
         </div>
       </div>
+      {!available && <div className="pulse-balance-date">На {formatDate(date)}</div>}
       <button type="button" className="pulse-total" onClick={available ? onFree : onBalance} aria-haspopup="dialog">
         <span className="sr-only">{available ? "Как посчитан свободный остаток" : "Как посчитан общий баланс"}</span>
         {combined == null ? "—" : <BaseMoney amount={combined} currencyCode={available ? plan?.before.baseCurrency : total?.baseCurrency} animate />}
@@ -118,7 +128,7 @@ export function PulseAccounts({ date, total, totalError, showForecast, onBalance
       <ul className="pulse-account-rows">
         {accounts.data?.map(a => {
           const line = projected.get(a.id);
-          const amount = available ? (line?.open ? line.before.available : null) : a.value ?? a.balance;
+          const amount = available ? (line?.open ? line.before.available : null) : total?.balancesOnDate[a.id];
           return (
             <li key={a.id} data-testid="home-account">
               <button type="button" {...(!editing ? spendAccount.source(a.id) : {})}
@@ -130,7 +140,7 @@ export function PulseAccounts({ date, total, totalError, showForecast, onBalance
                   <AccountMark account={a} />
                   <span>{a.name}{!available && !a.includeInTotal && <small>Вне баланса</small>}</span>
                 </span>
-                {amount == null ? <small>{!forecast ? "—" : "Вне прогноза"}</small> :
+                {amount == null ? <small>{!available || !forecast ? "—" : "Вне прогноза"}</small> :
                   <Money amount={amount} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} />}
               </button>
             </li>

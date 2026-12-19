@@ -612,6 +612,8 @@ pub(crate) fn record_adjustment(
 pub struct Totals {
     pub base_currency: String,
     pub base_symbol: String,
+    /// В валюте каждого счёта на ту же дату, что и общий баланс.
+    pub balances_on_date: std::collections::BTreeMap<String, i64>,
     /// Сумма счетов с «учитывать в общем балансе» в основной валюте.
     pub total: i64,
     /// Валюты, для которых нет курса: такие счета в общий баланс не вошли.
@@ -625,16 +627,15 @@ pub fn totals(conn: &Connection, on: &str) -> Result<Totals> {
     let base_symbol = currencies::get(conn, &base)?.symbol;
     let mut total = 0i64;
     let mut missing_rates = Vec::new();
-    for a in list(conn, false)?
-        .into_iter()
-        .filter(|a| a.include_in_total)
-    {
+    let mut balances_on_date = std::collections::BTreeMap::new();
+    for a in list(conn, false)? {
         let bal = if a.kind == "investment" {
             crate::invest::value_on(conn, &a.id, on)?.0
         } else {
             historical_balance(conn, &a.id, on)?
         };
-        if a.opening_date.as_str() > on && bal == 0 {
+        balances_on_date.insert(a.id, bal);
+        if !a.include_in_total || (a.opening_date.as_str() > on && bal == 0) {
             continue;
         }
         match currencies::convert(conn, bal, &a.currency_code, &base, on)? {
@@ -648,6 +649,7 @@ pub fn totals(conn: &Connection, on: &str) -> Result<Totals> {
     Ok(Totals {
         base_currency: base,
         base_symbol,
+        balances_on_date,
         total,
         missing_rates,
     })
@@ -900,6 +902,26 @@ pub(crate) mod tests {
         let mut card = input("Кредитка", "cash", "RUB", 0);
         card.credit_limit = Some(10_000_000);
         assert!(create(c, &card).is_err(), "лимит только у кредитки");
+    }
+
+    #[test]
+    fn snapshot_uses_one_date_even_for_excluded_and_future_accounts() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let card = create(c, &input("Карта", "debit", "RUB", 80_000)).unwrap();
+        let mut other = input("Вне баланса", "cash", "RUB", 4_000);
+        other.include_in_total = false;
+        let other_id = create(c, &other).unwrap();
+        let before = totals(c, "2026-09-30").unwrap();
+        assert_eq!(before.balances_on_date[&card], 0);
+        assert_eq!(before.balances_on_date[&other_id], 0);
+        adjust_balance(c, &card, 79_900, "2026-10-03", None).unwrap();
+        let current = totals(c, "2026-10-02").unwrap();
+        assert_eq!(current.balances_on_date[&card], current.total);
+        assert_eq!(current.total, 80_000);
+        assert_eq!(current.balances_on_date[&other_id], 4_000);
+        assert_eq!(totals(c, "2026-10-03").unwrap().total, 79_900);
+        assert_eq!(balance(c, &card, None).unwrap(), 79_900);
     }
 
     #[test]

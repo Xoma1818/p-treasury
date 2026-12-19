@@ -254,6 +254,9 @@ export function Transactions() {
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
+  if (f.bankMode && f.bankCategory !== undefined) chips.push({
+    id: "chip-bank-category", label: "По выписке · " + (f.bankCategory || "Без категории"), clear: () => set({ bankCategory: undefined }),
+  });
   const includeOwnTransfers = !!f.includeOwnTransfers;
   const daily = table.group === "day";
   const dailyTotals = useFlowSums(activeFilter, includeOwnTransfers, !!f.bankWithoutTransfers, true,
@@ -309,9 +312,9 @@ export function Transactions() {
       withBudgetWrite(generation, () => api.setBankOperationIncluded(id, accountId, included)),
     undefined, { singleSubmit: true, networkMode: "always" },
   );
-  const setInclusion = (id: string, included: boolean | null, button: HTMLElement) => {
+  const setInclusion = (id: string, included: boolean | null, button: HTMLElement, accountId?: string) => {
     if (finding || inclusion.busy) return;
-    void inclusion.runAsync(id, f.accountId ?? null, included).then(() => {
+    void inclusion.runAsync(id, accountId ?? null, included).then(() => {
       if (!button.isConnected && document.activeElement === document.body) resultsTitle.current?.focus({ preventScroll: true });
     }).catch(() => {});
   };
@@ -388,7 +391,7 @@ export function Transactions() {
           }} />
           <BankSwitch screen="txn" checked={!!f.bankMode} onChange={on => setF(current => on
             ? { ...current, bankMode: true, counted: undefined, countedDates: undefined, budgetMonth: undefined, withoutTransfers: undefined }
-            : { ...current, bankMode: undefined })} />
+            : { ...current, bankMode: undefined, bankCategory: undefined })} />
           {f.bankMode
             ? <BankSwitch screen="txn" transfers checked={!!f.bankWithoutTransfers} onChange={on => setF(current => ({ ...current, bankWithoutTransfers: on || undefined }))} />
             : <TransferTotalsSwitch checked={!includeOwnTransfers} onChange={without => setF(current => ({ ...current, includeOwnTransfers: !without || undefined }))}

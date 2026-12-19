@@ -126,6 +126,13 @@ impl Storage {
         Ok(conn)
     }
 
+    /// Копируем в пустую базу, чтобы SQLite сохранила размер страницы источника.
+    pub(crate) fn working_copy(&self) -> Result<Self> {
+        let mut copy = Connection::open_in_memory()?;
+        self.copy_into(&mut copy)?;
+        Self::upgrade_snapshot(copy)
+    }
+
     pub(crate) fn upgrade_snapshot(mut conn: Connection) -> Result<Self> {
         configure(&conn)?;
         let version = schema_version(&conn)?;

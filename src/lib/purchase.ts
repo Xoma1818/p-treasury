@@ -8,6 +8,7 @@ import { currentBudgetGeneration } from "./uiPrefs";
 type PurchaseItem = Omit<ForecastItem, "kind"> & { kind: ForecastItem["kind"] | "cleared" | "opening" };
 
 export interface PurchaseOptions {
+  purchaseDate?: string | null;
   accountId: string | null;
   transfer: TransferTrial | null;
   includeSeries: string[];
@@ -36,6 +37,8 @@ export interface CardProjection extends Projection {
 }
 
 export interface CardScenario {
+  earliestDate: string | null;
+  dateIncomplete: boolean;
   before: CardProjection;
   after: CardProjection;
   afterPerDay: number;
@@ -45,6 +48,7 @@ export interface CardScenario {
 }
 
 export interface PurchaseChoice {
+  purchaseDate: string;
   accountId: string | null;
   transfer: TransferTrial | null;
   possible: PossiblePayment[];
@@ -54,6 +58,7 @@ export interface PurchaseChoice {
 }
 
 export interface PurchasePreview {
+  todayAvailable: number | null;
   before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };
   accountForecast?: import("./accountForecast").AccountForecast;
   choice?: PurchaseChoice | null;
@@ -72,6 +77,7 @@ export interface PurchasePreview {
  * при той же итоговой сумме. Настройки отображения в сравнение не входят. */
 export function samePurchasePlan(a: PurchasePreview, b: PurchasePreview) {
   return a.salaryTitle === b.salaryTitle
+    && a.todayAvailable === b.todayAvailable
     && a.beforeShortfall === b.beforeShortfall
     && a.beforeShortfallDate === b.beforeShortfallDate
     && JSON.stringify(a.accountForecast) === JSON.stringify(b.accountForecast)

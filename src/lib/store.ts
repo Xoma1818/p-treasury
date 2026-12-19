@@ -31,6 +31,7 @@ export interface TxnJump {
   /** Только способ расчёта сводки. Состав строк журнала не меняется. */
   includeOwnTransfers?: boolean;
   bankMode?: boolean;
+  bankCategory?: string;
   bankWithoutTransfers?: boolean;
   accountId?: string;
   categoryId?: string;

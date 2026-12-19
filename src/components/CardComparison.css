@@ -8,7 +8,7 @@
 }
 
 .purchase-inputs {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(10rem, .85fr) auto;
   align-items: end;
 }
 
@@ -28,6 +28,24 @@
 .card-comparison :is(h3, h4, p, dl, dd) { margin: 0; }
 .card-comparison h3 { font-size: 1rem; margin-top: 6px; }
 .card-comparison > strong { font-size: 1.08rem; }
+.purchase-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+}
+.purchase-window > div { display: grid; gap: 4px; min-width: 0; }
+.purchase-window span { font-size: .92rem; color: var(--muted); }
+.purchase-window b { font-weight: 600; }
+.purchase-form { container-type: inline-size; }
+@container (max-width: 43rem) {
+  .purchase-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 .card-actions,
 .card-series-item,
@@ -61,7 +79,7 @@
 .card-series-item > :is(div, p) { flex-basis: 100%; }
 .card-series-item label { cursor: pointer; }
 
-@media (max-width: 620px) {
+@container (max-width: 30rem) {
   .purchase-inputs { grid-template-columns: minmax(0, 1fr); }
   .card-comparison { padding: 10px; }
   .card-comparison table { font-size: .86rem; }
