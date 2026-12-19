@@ -3629,7 +3629,8 @@ pub fn create_receipt(
 ) -> CmdResult<String> {
     with_undo(&state, "Разбитый чек", |c| {
         save_with_reminder(c, reminder.as_ref(), |tx| {
-            Ok((receipts::create_in(tx, &input)?, None))
+            let (split, anchor) = receipts::create_with_anchor_in(tx, &input)?;
+            Ok((split, Some(anchor)))
         })
     })
 }

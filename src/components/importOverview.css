@@ -184,6 +184,20 @@
 .statement-review-description { display: grid; min-width: 0; }
 .statement-review-amount { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .statement-review .actions { flex-wrap: wrap; }
+.modal > .statement-review:not(.refund-choice) > .actions:last-child {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  padding-block: 10px;
+  margin: 0;
+  z-index: 2;
+}
+.modal > .statement-review:not(.refund-choice) {
+  gap: 10px;
+}
+.modal > .statement-review .import-impact {
+  block-size: clamp(9rem, 19dvh, 12rem);
+}
 .refund-choice {
   margin-block: 12px;
   padding: 14px;

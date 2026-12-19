@@ -121,11 +121,21 @@ pub fn create(conn: &mut Connection, input: &ReceiptInput) -> Result<String> {
 
 /// Записать чек внутри уже открытой транзакции вызывающего кода.
 pub fn create_in(conn: &Connection, input: &ReceiptInput) -> Result<String> {
+    create_with_anchor_in(conn, input).map(|(split, _)| split)
+}
+
+/// Напоминание ссылается на реальную операцию. Для него возвращаем также
+/// ID первой части в журнале, как и при пересборке чека в update.
+pub fn create_with_anchor_in(conn: &Connection, input: &ReceiptInput) -> Result<(String, String)> {
     check(input)?;
     let split_id = ids::new_id();
     let ids = insert_parts(conn, &split_id, input)?;
     crate::events::assign(conn, input.event_id.as_deref(), &ids)?;
-    Ok(split_id)
+    let anchor = ids
+        .into_iter()
+        .max()
+        .expect("проверено не меньше двух частей");
+    Ok((split_id, anchor))
 }
 
 /// Поездка или событие чека; ошибка, если чека нет.
@@ -337,6 +347,94 @@ mod tests {
             .find(|t| t.split_id.as_deref() == Some(split))
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn reminder_receipt_keeps_an_anchor_through_edit_and_undo() {
+        use crate::reminders::{self, Key, PaymentCreation, ReminderInput};
+
+        let mut db = Storage::open_in_memory().unwrap();
+        let c = db.conn_mut();
+        categories::seed_defaults(c).unwrap();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let food = cat(c, "Магазины");
+        let drug = cat(c, "Лекарства");
+        let data = receipt(&card, &[(&food, 2_000), (&drug, 500)], 2_500);
+        let plan = ReminderInput {
+            title: "Закупка".into(),
+            start_at: format!("{}T10:00", data.date),
+            repeat: "once".into(),
+            account_id: Some(card.clone()),
+            txn_type: Some("expense".into()),
+            amount: Some(data.total),
+            ..Default::default()
+        };
+        let key = Key {
+            source: "reminder".into(),
+            ref_id: reminders::create(c, &plan).unwrap(),
+            scheduled_at: plan.start_at,
+        };
+        let context = PaymentCreation {
+            revision: reminders::payment_review(c, &key, &data.date)
+                .unwrap()
+                .revision,
+            key,
+            allow_separate: false,
+        };
+        let pay = |c: &mut Connection| {
+            reminders::create_payment_checked(c, &context, &data.date, |tx| {
+                let (split, anchor) = create_with_anchor_in(tx, &data)?;
+                Ok((split, Some(anchor)))
+            })
+        };
+        let verify = |c: &Connection, split: Option<&str>, total: i64| {
+            let o = reminders::occurrence(c, &context.key).unwrap();
+            assert_eq!(o.transaction_id, split.map(|s| visible_part(c, s)));
+            assert_eq!(o.actual_payment.is_some(), split.is_some());
+            assert_eq!(accounts::balance(c, &card, None).unwrap(), 100_000 - total);
+        };
+        // Если закрытие напоминания не удалось, не остаётся ни одной части.
+        c.execute_batch(
+            "CREATE TEMP TRIGGER fail_link BEFORE UPDATE OF transaction_id
+            ON reminder_occurrences BEGIN SELECT RAISE(ABORT, 'fail'); END;",
+        )
+        .unwrap();
+        assert!(pay(c).is_err());
+        c.execute_batch("DROP TRIGGER fail_link").unwrap();
+        verify(c, None, 0);
+        assert_eq!(
+            reminders::occurrence(c, &context.key).unwrap().status,
+            "pending"
+        );
+
+        let mut undo = crate::undo::Journal::default();
+        let split = undo.record(c, "Разбитый чек", pay).unwrap();
+        assert!(pay(c).is_err());
+        verify(c, Some(&split), 2_500);
+        undo.undo(c).unwrap();
+        verify(c, None, 0);
+        assert_eq!(
+            reminders::occurrence(c, &context.key).unwrap().status,
+            "pending"
+        );
+        undo.redo(c).unwrap();
+        verify(c, Some(&split), 2_500);
+
+        let edited = receipt(&card, &[(&food, 800), (&drug, 2_200)], 3_000);
+        undo.record(c, "Изменение чека", |c| {
+            update(c, &split, &edited)
+        })
+        .unwrap();
+        verify(c, Some(&split), 3_000);
+        undo.undo(c).unwrap();
+        verify(c, Some(&split), 2_500);
+        undo.redo(c).unwrap();
+        verify(c, Some(&split), 3_000);
+        undo.record(c, "Удаление чека", |c| delete(c, &split))
+            .unwrap();
+        verify(c, None, 0);
+        undo.undo(c).unwrap();
+        verify(c, Some(&split), 3_000);
     }
 
     #[test]

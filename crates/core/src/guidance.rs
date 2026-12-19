@@ -24,7 +24,13 @@ pub struct Pace {
     pub reduce_by: i64,
 }
 
-fn simulate(today: &str, average: i64, spent: i64, balances: &[i64]) -> Result<Pace> {
+fn simulate(
+    today: &str,
+    average: i64,
+    spent: i64,
+    before_inflows: i64,
+    balances: &[i64],
+) -> Result<Pace> {
     let date = time::parse_date(today)?;
     let mut result = Pace {
         average,
@@ -37,8 +43,15 @@ fn simulate(today: &str, average: i64, spent: i64, balances: &[i64]) -> Result<P
     for (day, &balance) in balances.iter().enumerate() {
         let today_left = (average - spent).max(0);
         spent_later += i128::from(if day == 0 { today_left } else { average });
-        let left = i128::from(balance) - spent_later;
-        result.projected = exact(left)?;
+        // Итог на конец дня учитывает ожидаемые деньги. Для риска сегодня
+        // оставляем средства на платежи до зачисления, как в дневном плане.
+        result.projected = exact(i128::from(balance) - spent_later)?;
+        let available = if day == 0 {
+            balance.min(before_inflows)
+        } else {
+            balance
+        };
+        let left = i128::from(available) - spent_later;
         if left < 0 && result.first_gap.is_none() {
             result.first_gap = Some((date + Duration::days(day as i64)).to_string());
             result.first_gap_amount = exact(-left)?;
@@ -95,19 +108,27 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
     let scope = serde_json::to_string(&ids).map_err(|e| Error::Validation(e.to_string()))?;
     // Отбираем физические движения на доступных счетах. Покупки из календаря
     // уже представлены в будущих платежах, поэтому не экстраполируем их.
-    let mut stmt=tx.prepare(
-        "SELECT t.date, CASE WHEN t.refund=1 THEN -t.amount ELSE t.amount END, a.currency_code
+    // Прогноз покупки работает с перечнем доступных счетов. В общий
+    // отбор серий передаём его дополнение, включая архив и инвестиции.
+    let excluded: String = tx.query_row(
+        "SELECT json_group_array(id) FROM accounts WHERE id NOT IN (SELECT value FROM json_each(?1))",
+        [&scope],
+        |r| r.get(0),
+    )?;
+    let mut stmt = tx.prepare(&format!(
+        "{}
+         SELECT t.date, CASE WHEN t.refund=1 THEN -t.amount ELSE t.amount END, a.currency_code
          FROM counted_transactions t JOIN accounts a ON a.id=t.account_id
+         LEFT JOIN transactions p ON p.id=t.refund_of
          WHERE t.status='cleared' AND t.date>=?1 AND t.date<=?2
-           AND t.account_id IN (SELECT value FROM json_each(?3))
+           AND t.account_id IN (SELECT value FROM json_each(?4))
            AND (t.type='expense' OR t.refund=1)
            AND t.recurring_rule_id IS NULL AND t.debt_id IS NULL
-           AND t.id NOT IN (SELECT transaction_id FROM reminder_occurrences WHERE transaction_id IS NOT NULL)
-           AND NOT EXISTS (SELECT 1 FROM transactions p WHERE p.id=t.refund_of
-             AND (p.recurring_rule_id IS NOT NULL OR p.debt_id IS NOT NULL OR
-                  p.id IN (SELECT transaction_id FROM reminder_occurrences WHERE transaction_id IS NOT NULL)))"
-    )?;
-    let rows = stmt.query_map(params![out.from, today, scope], |r| {
+           AND p.recurring_rule_id IS NULL AND p.debt_id IS NULL
+           AND t.id NOT IN (SELECT id FROM scheduled)",
+        forecast::SCHEDULED
+    ))?;
+    let rows = stmt.query_map(params![out.from, today, excluded, scope], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
@@ -132,7 +153,12 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
             activity.insert(d);
         }
     }
-    let history:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM transactions WHERE status='cleared' AND date<=?1 AND account_id IN (SELECT value FROM json_each(?2)))",params![out.from,scope],|r|r.get(0))?;
+    let history: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transactions WHERE status='cleared' AND date<=?1
+           AND account_id IN (SELECT value FROM json_each(?2)))",
+        params![out.from, scope],
+        |r| r.get(0),
+    )?;
     if !history || activity.len() < 4 || sum <= 0 {
         out.reason = Some("Нужно 28 дней истории и покупки хотя бы в четыре разных дня.");
     } else {
@@ -140,6 +166,7 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
             today,
             exact((sum + 14) / 28)?,
             exact(spent.max(0))?,
+            days.before_inflows,
             &days.free_by_day,
         )?);
     }
@@ -320,15 +347,26 @@ mod tests {
     use super::*;
     #[test]
     fn shortfall_precedes_future_income() {
-        let p = simulate("2026-03-01", 1000, 200, &[1300, 1300, 6000]).unwrap();
+        let p = simulate("2026-03-01", 1000, 200, 1300, &[1300, 1300, 6000]).unwrap();
         assert_eq!(p.first_gap.as_deref(), Some("2026-03-02"));
         assert_eq!(
             (p.first_gap_amount, p.reduce_by, p.projected),
             (500, 250, 3200)
         );
-        let p = simulate("2026-03-01", 1000, 1300, &[100, 200, 200]).unwrap();
+        let p = simulate("2026-03-01", 1000, 1300, 100, &[100, 200, 200]).unwrap();
         assert_eq!((p.reduce_by, p.projected), (900, -1800));
     }
+    #[test]
+    fn pending_inflow_does_not_pay_for_shopping_right_now() {
+        let p = simulate("2026-03-01", 6000, 0, 1000, &[11000]).unwrap();
+        assert_eq!(p.projected, 5000);
+        assert_eq!(p.first_gap.as_deref(), Some("2026-03-01"));
+        assert_eq!((p.first_gap_amount, p.reduce_by), (5000, 5000));
+        let p = simulate("2026-03-01", 6000, 4500, -100, &[9900]).unwrap();
+        assert!(p.reduce_by > p.average);
+        assert_eq!(p.first_gap_amount, 1600);
+    }
+
     #[test]
     fn empty_budget_does_not_invent_history() {
         let db = crate::storage::Storage::open_in_memory().unwrap();

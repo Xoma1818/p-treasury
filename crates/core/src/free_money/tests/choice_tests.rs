@@ -110,6 +110,7 @@ fn pending_income_today_cannot_fund_spending_before_a_payment() {
     assert_eq!((p.before.per_day, p.today_available), (11_000, Some(5_000)));
     let daily = p.daily_plan.unwrap();
     assert_eq!(daily.free_by_day, [11_000]);
+    assert_eq!(daily.before_inflows, 1_000);
     assert_eq!((daily.amount, daily.remaining), (1_000, 1_000));
     cleared(c, "expense", DAY, &card, 1_001);
     let p = preview_purchase(c, DAY, None, None).unwrap();

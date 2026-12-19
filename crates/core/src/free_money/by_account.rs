@@ -90,6 +90,9 @@ pub struct DailyPlan {
     /// Свободный остаток на конец каждого дня без условных ежедневных трат.
     /// Фактические списания за сегодня уже учтены в остатках.
     pub free_by_day: Vec<i64>,
+    /// После резервов и обязательных платежей сегодня, до ожидаемых поступлений.
+    #[serde(skip)]
+    pub(crate) before_inflows: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -225,6 +228,7 @@ impl Schedule {
             remaining: (amount - spent).max(0),
             limiting_date,
             free_by_day,
+            before_inflows: exact(i128::from(free.liquid) - reserve - due)?,
         }))
     }
 

@@ -75,14 +75,14 @@ function Pace({ date }: { date: string }) {
       <div className="guide-row"><span>В среднем за день</span><strong>{money(pace.average)}</strong></div>
       <div className="guide-row"><span>Свободно к концу дня {formatDate(addDays(until, -1))}</span><strong>{money(pace.projected)}</strong></div>
       {pace.firstGap ? <>
-        <p className="warn">{formatDate(pace.firstGap)} может не хватить {money(pace.firstGapAmount)}.</p>
+        <p className="warn">{pace.firstGap === date ? "Сегодня до ожидаемых поступлений" : formatDate(pace.firstGap)} может не хватить {money(pace.firstGapAmount)}.</p>
         <p>{pace.reduceBy > pace.average ? "Даже без новых покупок нужно проверить ближайшие платежи и резервы."
           : <>Чтобы сохранить запас до конца срока, сократите привычные расходы на {money(pace.reduceBy)} в день.</>}</p>
       </> : <p className="ok-text">По этому сценарию общей суммы хватит до конца срока.</p>}
     </> : <p>{reason}</p>}
     <p className="hint">Оценка по покупкам за 28 дней с {formatDate(from)} по {formatDate(addDays(date, -1))}. Учитываем возвраты.
       Переводы, долги и связанные с расписанием платежи в среднее не входят. Ближайшие платежи и резервы уже в прогнозе.
-      Сегодня вычитаем только остаток обычной суммы. Пропуски в истории и крупные разовые покупки влияют на оценку.</p>
+      Сегодня оставляем деньги на платежи до зачисления доходов. Из обычных трат вычитаем уже сделанные покупки. Пропуски в истории и крупные разовые покупки влияют на оценку.</p>
   </section>;
 }
 

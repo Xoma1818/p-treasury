@@ -250,6 +250,33 @@ fn reminder_categories(conn: &Connection, skip: &HashSet<String>) -> Result<Hash
     Ok(out)
 }
 
+/// Платежи, уже представленные расписанием. Параметр ?3 — JSON со
+/// счетами вне прогноза. У чека связь ведёт на одну часть, но учитывает весь чек.
+pub(crate) const SCHEDULED: &str = "
+    WITH linked(id) AS (
+        SELECT s.transaction_id FROM reminder_plan_sources s
+        JOIN reminders r ON r.id = s.reminder_id
+        WHERE s.is_current = 1 AND s.transaction_id IS NOT NULL AND r.active = 1
+          AND r.amount IS NOT NULL AND r.repeat <> 'once'
+          AND (r.account_id IS NULL OR r.account_id NOT IN (SELECT value FROM json_each(?3)))
+        UNION
+        SELECT o.transaction_id FROM reminder_occurrences o
+        WHERE o.transaction_id IS NOT NULL AND (o.linked_actual_amount IS NULL
+          OR o.id IN (SELECT occurrence_id FROM valid_reminder_actual_links))
+    ), scheduled_parts(id) AS (
+        SELECT id FROM linked
+        UNION
+        SELECT part.id FROM linked
+        JOIN transactions anchor ON anchor.id = linked.id
+        JOIN transactions part ON part.split_id = anchor.split_id
+        WHERE anchor.split_id IS NOT NULL
+    ), scheduled(id) AS (
+        SELECT id FROM scheduled_parts
+        UNION
+        SELECT id FROM transactions
+        WHERE refund = 1 AND refund_of IN (SELECT id FROM scheduled_parts)
+    )";
+
 /// Обычные доходы и расходы по категориям за каждый из периодов (`None` —
 /// пропустить): ключ — (тип, категория). Один запрос на весь диапазон вместо
 /// запроса на месяц; строки раскладываются по периодам, суммы те же.
@@ -269,23 +296,14 @@ fn regular_by_periods(
         return Ok(Vec::new());
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT t.type, t.category_id, t.date, t.amount, a.currency_code, t.account_id FROM txn_by_month t
+        "{SCHEDULED}
+         SELECT t.type, t.category_id, t.date, t.amount, a.currency_code, t.account_id FROM txn_by_month t
          JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type IN ('income', 'expense')
            AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1
            AND t.debt_id IS NULL AND {} IS NULL
            AND t.date BETWEEN ?1 AND ?2
-           AND t.id NOT IN (SELECT s.transaction_id FROM reminder_plan_sources s
-                            JOIN reminders r ON r.id = s.reminder_id
-                            WHERE s.is_current = 1 AND s.transaction_id IS NOT NULL
-                              AND r.active = 1 AND r.amount IS NOT NULL AND r.repeat <> 'once'
-                              AND (r.account_id IS NULL OR r.account_id NOT IN (SELECT value FROM json_each(?3))))
-           AND t.id NOT IN (SELECT o.transaction_id FROM reminder_occurrences o
-                            WHERE o.transaction_id IS NOT NULL AND (
-                                o.linked_actual_amount IS NULL OR o.id IN (
-                                    SELECT occurrence_id FROM valid_reminder_actual_links
-                                )
-                            ))",
+           AND t.id NOT IN (SELECT id FROM scheduled)",
         crate::events::MONTH_EVENT
     ))?;
     type Row = (String, String, String, i64, String, String);
@@ -1423,6 +1441,74 @@ pub fn flow(conn: &Connection, kind: &str, month: &str) -> Result<Flow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_excludes_scheduled_sources_whole_receipts_and_their_refunds() {
+        let db = crate::storage::Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        c.execute_batch("INSERT INTO accounts(id,name,type,currency_code,opening_date,opening_balance,created_at,updated_at)
+            VALUES ('card','Карта','debit','RUB','2026-01-01',1000000,'x','x');
+            INSERT INTO categories(id,name,kind,created_at,updated_at) VALUES('cat','Еда','expense','x','x');
+            INSERT INTO transactions(id,type,date,account_id,amount,category_id,created_at,updated_at)
+            WITH RECURSIVE days(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM days WHERE n<27)
+            SELECT 'food'||n,'expense',date('2026-02-01','+'||n||' days'),'card',1000,'cat','x','x' FROM days;
+            INSERT INTO reminders(id,title,start_at,repeat,amount,account_id,created_at,updated_at) VALUES
+                ('bill','Связь','2026-02-12T10:00','monthly',2800,'card','x','x'),
+                ('check','Поездка','2026-02-13T10:00','once',5600,'card','x','x'),
+                ('actual','Клуб','2026-02-14T10:00','once',2800,'card','x','x');
+            INSERT INTO transactions(id,type,date,account_id,amount,category_id,split_id,refund,refund_of,created_at,updated_at) VALUES
+                ('source','expense','2026-02-12','card',2800,'cat',NULL,0,NULL,'x','x'),
+                ('p1','expense','2026-02-13','card',2800,'cat','receipt',0,NULL,'x','x'),
+                ('p2','expense','2026-02-13','card',2800,'cat','receipt',0,NULL,'x','x'),
+                ('r','income','2026-02-15','card',1400,'cat',NULL,1,'p2','x','x'),
+                ('linked','expense','2026-02-14','card',2800,'cat',NULL,0,NULL,'x','x');
+            INSERT INTO reminder_plan_sources VALUES ('bill','source','series',1);
+            INSERT INTO reminder_occurrences(id,source,reminder_id,scheduled_at,status,transaction_id,linked_actual_amount,linked_actual_date)
+            VALUES ('o1','reminder','check','2026-02-13T10:00','done','p1',NULL,NULL),
+                   ('o2','reminder','actual','2026-02-14T10:00','done','linked',2800,'2026-02-14');").unwrap();
+        let average = || {
+            crate::guidance::outlook(c, "2026-03-01")
+                .unwrap()
+                .pace
+                .unwrap()
+                .average
+        };
+        let ordinary = || {
+            let period = Period {
+                month: "2026-02".into(),
+                start: "2026-02-01".into(),
+                end: "2026-02-28".into(),
+            };
+            regular_by_periods(
+                c,
+                "RUB",
+                &[Some(period)],
+                &HashSet::new(),
+                &HashSet::new(),
+                &mut vec![],
+            )
+            .unwrap()[0][&("expense".into(), "cat".into())]
+        };
+        assert_eq!(average(), 1000);
+        assert_eq!(ordinary(), 28000);
+        c.execute_batch("INSERT INTO accounts(id,name,type,currency_code,opening_date,archived_at,created_at,updated_at)
+            VALUES ('old','Старый','debit','RUB','2026-01-01','2026-02-28','x','x');
+            UPDATE reminders SET account_id='old' WHERE id='bill';").unwrap();
+        assert_eq!(average(), 1100);
+        c.execute("UPDATE reminders SET account_id='card' WHERE id='bill'", [])
+            .unwrap();
+        c.execute("UPDATE transactions SET amount=5600 WHERE id='linked'", [])
+            .unwrap();
+        assert_eq!(average(), 1200);
+        c.execute("UPDATE reminders SET active=0 WHERE id='bill'", [])
+            .unwrap();
+        assert_eq!(average(), 1300);
+        c.execute("DELETE FROM reminder_occurrences WHERE id='o1'", [])
+            .unwrap();
+        assert_eq!(average(), 1450);
+        assert_eq!(ordinary(), 40600);
+    }
+
     use crate::accounts::tests::input;
     use crate::debts::{self, DebtInput};
     use crate::reminders::ReminderInput;

@@ -8,8 +8,9 @@ import { assertReadable } from "./contrast.mjs";
 import { byTest, capture, localDate, moneyBudget, press } from "./money-budget.mjs";
 
 test("Ориентир до зарплаты, недельная сводка, подтверждение взноса и сверка сумм по выписке", async t => {
-  const { today, day, ids, invoke, ledger, record, home } = await moneyBudget(t, { Карта: 10_000_000 });
+  const { today, day, ids, invoke, ledger, record, home } = await moneyBudget(t, { Карта: 10_000_000, Запас: 0 });
   const accountId = ids.Карта;
+  await invoke("archive_account", { id: ids.Запас, archived: true });
   await invoke("set_setting", { key: "home_layout", value: JSON.stringify({ v: 3, preset: "overview" }) });
   const category = (kind, name) => invoke("create_category", { input: { kind, name, parentId: null } });
   const shop = await category("expense", "Кофе с собой");
@@ -27,6 +28,9 @@ test("Ориентир до зарплаты, недельная сводка, �
   await planned("income", "По договору", 6, 8_000_000, wages);
   const goalId = await invoke("create_goal", { input: {
     name: "Путешествие", target: 500_000, currencyCode: "RUB", accountId: null, deadline: null, reserve: false,
+  }, shareBp: null, funding: null });
+  const otherId = await invoke("create_goal", { input: {
+    name: "Путешествие", target: 500_000, currencyCode: "RUB", accountId: null, deadline: day(65), reserve: false,
   }, shareBp: null, funding: null });
   const saved = async () => (await invoke("list_goals")).find(g => g.id === goalId).saved;
 
@@ -76,6 +80,10 @@ test("Ориентир до зарплаты, недельная сводка, �
   await text("guidance", /Платежи на семь дней[\s\S]*Интернет/);
   await tap("guide-week");
   await text("digest-week", /Траты по дате списания\s*700\s*₽/);
+  await browser.$(byTest("digest-goal")).waitForDisplayed();
+  const labels = await browser.$$(byTest("digest-goal") + " option").map(option => option.getText());
+  assert.equal(labels.filter(t => t.includes("Путешествие")).length, 2);
+  assert.ok(labels.some(t => t.includes("без срока")) && labels.some(t => t.includes(localDate(day(65)))));
   await selectValue(browser, await browser.$(byTest("digest-goal")), goalId);
   assert.equal(await browser.$('[name="weeklyGoalAmount"]').getValue(), "100");
   await click(browser, "Проверить взнос", dialog);
@@ -93,9 +101,15 @@ test("Ориентир до зарплаты, недельная сводка, �
   assert.equal(await saved(), 8_000);
   assert.deepEqual(await ledger(), before);
 
+  assert.equal((await invoke("list_goals")).find(g => g.id === otherId).saved, 0);
   await openSection(browser, "Операции");
+  await click(browser, "Всё время", '//*[@data-testid="period"]');
   await tap("txn-bank-screen");
-  await text("bank-screen", /Счета\s*·\s*1/);
+  await text("bank-screen", /Счета\s*·\s*2/);
+  await text("bank-screen", /Запас · RUB · архив/);
+  for (const name of ["controlFrom", "controlTo"]) {
+    assert.equal(await browser.$('[name="' + name + '"]').getValue(), "");
+  }
   await setDate(browser, "controlFrom", today);
   await setDate(browser, "controlTo", today);
   await fill(browser, "controlExpense", "125");
