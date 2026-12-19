@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { click, clickControl, openSection, start, stop, waitContent, waitText } from "./app.mjs";
+import { holdCommands } from "./hold-commands.mjs";
 
 const dialog = '//*[@role="dialog"]';
 const byTest = name => `[data-testid="${name}"]`;
@@ -131,10 +132,27 @@ test("Архивный счёт возвращается только вмест
   await invoke("archive_account", { id: reserveId, archived: true });
   await writeFile(mixed, [header, row("-80", "Переводы", "Учебный перевод"),
     row("-50", "Продукты", "Покупка с резерва", reserve)].join("\n"));
-  await pick(mixed);
-  await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 1, с ошибками 1/);
+  // Наводим курсор на строку до получения расчёта. Нажатие по прежнему
+  // месту после ответа должно открыть именно этот перевод.
+  await holdCommands(browser, ["import_impact"]);
+  let point;
+  try {
+    await pick(mixed);
+    await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 1, с ошибками 1/);
+    await browser.waitUntil(() => browser.execute(() => window.heldCommands.calls.includes("import_impact")));
+    const button = await browser.$('tr[data-testid="import-row"] button[aria-label="Уточнить перевод в строке 2"]');
+    await browser.execute(b => b.scrollIntoView({ block: "center", inline: "nearest" }), button);
+    await button.moveTo();
+    point = await browser.execute(b => {
+      const rect = b.getBoundingClientRect();
+      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    }, button);
+  } finally { await browser.execute(() => window.heldCommands.restore()); }
+  await waitText(browser, byTest("import-impact"), /Что изменится/);
+  assert.equal(await browser.execute(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label"), point), "Уточнить перевод в строке 2");
+  await browser.action("pointer").move(point).down().up().perform();
   const transfer = browser.$('//tr[@data-testid="import-row"][contains(., "Учебный перевод")]');
-  await clickControl(browser, await transfer.$("button=Уточнить перевод"), "Уточнить перевод");
   await transfer.$('select[name="transfer-row-account"]').selectByAttribute("value", "@own");
   await waitText(browser, byTest("import-transfer-source"), /Ваш выбор/);
   for (const [control, summary] of [

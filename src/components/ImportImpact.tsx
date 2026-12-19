@@ -62,14 +62,20 @@ export function ImportImpactPanel({ result, unresolved }: {
   unresolved: number;
 }) {
   if (!result) return null;
-  if (result === "pending") return <p className="hint" role="status">Считаем изменения на копии бюджета…</p>;
-  if ("error" in result) return <p className="hint warn" role="status">Не удалось рассчитать изменения. {result.error}</p>;
+  if (result === "pending" || "error" in result) return (
+    <div className="import-impact import-impact-status" role="status" tabIndex={result === "pending" ? undefined : 0}>
+      {result === "pending"
+        ? <p className="hint">Считаем изменения на копии бюджета…</p>
+        : <p className="hint warn">Не удалось рассчитать изменения. {result.error}</p>}
+    </div>
+  );
 
   const row = result.data.ifAdded;
   const changes = row ?? result.data.totals;
   const { baseCurrency, income, expense, missingRates } = changes;
   return (
-    <section className="import-impact" data-testid={row ? "import-impact-row" : "import-impact"} aria-live="polite">
+    <section className="import-impact" data-testid={row ? "import-impact-row" : "import-impact"}
+      aria-label={row ? "Изменения от одной строки" : "Изменения после загрузки"} tabIndex={0} aria-live="polite">
       <div className="impact-summary">
         <strong>{row ? "Если добавить отдельно" : "Что изменится после загрузки"}</strong>
         <span data-testid="import-expense-delta">Траты <BaseMoney amount={expense} currencyCode={baseCurrency} wholeUnits={false} signed /></span>

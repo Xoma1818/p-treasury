@@ -4,7 +4,7 @@
 
 ## План
 
-Кандидат **0.58.0 «Пульс 2.1»** в ветке `codex/kazna-pulse-058` основан на [№173](https://github.com/Xoma1818/p-treasury/pull/173). Схема 45 сохранена. [Проверки и учебные снимки](testing/pulse-2-1-0.58.0.md). Перед решением о слиянии сверить результаты GitHub и статус Windows 11 x64 на одном коммите. Слияние и публикация ждут решения OTTO.
+Кандидат **0.58.0 «Пульс 2.1»** в [PR №174](https://github.com/Xoma1818/p-treasury/pull/174) основан на [№173](https://github.com/Xoma1818/p-treasury/pull/173). Схема 45 сохранена. [Проверки и учебные снимки](testing/pulse-2-1-0.58.0.md). [Проверки GitHub и статус Windows 11 x64](https://github.com/Xoma1818/p-treasury/pull/174/checks) сверяем на одном коммите. Слияние и публикация ждут решения OTTO.
 
 Опубликована [Kazna 0.57.0](https://github.com/Xoma1818/p-treasury-releases/releases/tag/v0.57.0), схема SQLite 45. [№171](https://github.com/Xoma1818/p-treasury/pull/171) и [№172](https://github.com/Xoma1818/p-treasury/pull/172) вошли в [main](https://github.com/Xoma1818/p-treasury/commit/0fd3feec44c9f09abd1c6814b21774ceb0f31771). Доступно прямое обновление с 0.55.0. [Отчёт о публикации](testing/publication-0.57.0.md) · [Список изменений](../CHANGELOG.md).
 
