@@ -6,11 +6,13 @@ import {
 import { useState } from "react";
 import { AccountForecastControl } from "../components/AccountForecast";
 import { accountLook, LookMark } from "../components/CategoryMark";
+import { DailyOutlook } from "../components/DailyOutlook";
 import { Hint } from "../components/Hint";
 import { BaseMoney, Money } from "../components/Money";
 import { ErrorText } from "../components/Modal";
 import { PendingStatus } from "../components/PendingStatus";
 import { PulseBay } from "../components/PulseBay";
+import { DailyPlan, SalaryControl } from "../components/PurchasePreview";
 import { firstRisk, incompleteForecast } from "../lib/accountForecast";
 import type { Account, Totals } from "../lib/api";
 import { addDays, formatDate } from "../lib/dates";
@@ -43,18 +45,22 @@ export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
       <div className="pulse-free-content">
         <ErrorText error={error && String(error)} />
         {!free && <PendingStatus busy={isFetching}>Считаем свободный остаток…</PendingStatus>}
-        {free && plan && <>
+        {!error && free && plan && <>
           <button type="button" className="pulse-free-number" onClick={onExplain} aria-haspopup="dialog" data-testid="home-free">
             <span>Свободно {hasSalary ? "до зарплаты" : "до конца бюджетного месяца"}</span>
             <BaseMoney amount={free.free} currencyCode={free.baseCurrency} animate />
           </button>
-          <div className="pulse-free-period" data-testid="home-free-facts">
-            <strong>В среднем <BaseMoney amount={free.perDay} currencyCode={free.baseCurrency} /> в день</strong>
-            <span>{free.days} {form === "one" ? "день" : form === "few" ? "дня" : "дней"}
-              {hasSalary ? " до " : " по "}{dayMonth.format(new Date((hasSalary ? free.until : addDays(free.until, -1)) + "T12:00:00"))}</span>
+          <div data-testid="home-free-facts">
+            <div className="pulse-free-period">
+              <strong>{free.days} {form === "one" ? "день" : form === "few" ? "дня" : "дней"}
+                {hasSalary ? " до " : " по "}{dayMonth.format(new Date((hasSalary ? free.until : addDays(free.until, -1)) + "T12:00:00"))}</strong>
+              <SalaryControl />
+            </div>
+            <DailyPlan plan={plan} />
+            <div className="daily-average">Без учёта дат платежей · в среднем <BaseMoney amount={free.perDay} currencyCode={free.baseCurrency} animate /> в день</div>
           </div>
           <div className="pulse-today" data-testid="home-today">
-            <span>Можно потратить сегодня</span>
+            <span>Разовый максимум сегодня</span>
             {plan.todayAvailable == null
               ? <span>Неполный прогноз</span>
               : <BaseMoney amount={plan.todayAvailable} currencyCode={free.baseCurrency} wholeUnits={false} animate />}
@@ -66,7 +72,7 @@ export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
             ? <p className="pulse-free-note">Неполный расчёт. Нет курса для {free.missingRates.join(", ")}.</p>
             : settings && settings.hide_amounts !== "1" && plan.beforeShortfallDate && (
               <p className="pulse-free-note">{formatDate(plan.beforeShortfallDate)} не хватит <BaseMoney amount={plan.beforeShortfall}
-                currencyCode={free.baseCurrency} wholeUnits={false} />.</p>
+                currencyCode={free.baseCurrency} wholeUnits={false} animate />.</p>
             )}
           <div className="pulse-free-actions">
             <button type="button" className="btn primary" data-testid="home-purchase" onClick={onPurchase} aria-haspopup="dialog">
@@ -77,6 +83,7 @@ export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
             </button>
             {showForecast && plan.accountForecast && <AccountForecastControl plan={plan.accountForecast} refreshing={isFetching} />}
           </div>
+          <DailyOutlook date={date} />
         </>}
       </div>
     </section>
@@ -141,7 +148,7 @@ export function PulseAccounts({ date, total, totalError, showForecast, onBalance
                   <span>{a.name}{!available && !a.includeInTotal && <small>Вне баланса</small>}</span>
                 </span>
                 {amount == null ? <small>{!available || !forecast ? "—" : "Вне прогноза"}</small> :
-                  <Money amount={amount} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} />}
+                  <Money amount={amount} symbol={a.currencySymbol} currencyCode={a.currencyCode} minorUnits={a.minorUnits} animate />}
               </button>
             </li>
           );
@@ -204,7 +211,7 @@ export function PulseActions({ date, onPayments }: { date: string; onPayments: (
               aria-haspopup={inCalendar ? undefined : "dialog"}>
               {payment.kind === "debt" ? <House size={18} aria-hidden="true" /> : <ReceiptText size={18} aria-hidden="true" />}
               <span>{payment.title}<small>{dayMonth.format(new Date(payment.date + "T12:00:00"))}</small></span>
-              <BaseMoney amount={-payment.amount} currencyCode={plan.before.baseCurrency} />
+              <BaseMoney amount={-payment.amount} currencyCode={plan.before.baseCurrency} animate />
             </button>
           );
         })}

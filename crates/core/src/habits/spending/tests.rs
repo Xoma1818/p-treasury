@@ -403,6 +403,82 @@ fn cafe_frequency_and_monthly_scenario_do_not_change_the_journal() {
 }
 
 #[test]
+fn salary_dates_follow_the_home_rule_and_survive_failed_and_successful_merges() {
+    let (mut db, card) = setup();
+    let c = db.conn();
+    let old = category(c, "Прочие доходы");
+    let new = category(c, "Дополнительный доход");
+    let salary = record(c, &card, "2026-11-02", "Прочие доходы", 60_000, "Оклад");
+    record(c, &card, "2026-11-03", "Магазины", 1_001, "Чай");
+    record(
+        c,
+        &card,
+        "2026-11-09",
+        "Полученные подарки",
+        9_000_000,
+        "Друг",
+    );
+    record(c, &card, "2026-11-12", "Кешбэк и бонусы", 50_000, "Аванс");
+    record(c, &card, "2026-11-14", "Магазины", 2_002, "Кофе");
+    record(c, &card, "2026-11-18", "Прочие доходы", 40_000, "Оклад");
+    let check = |c: &Connection, dates: &[&str], spent: i64, until: &str| {
+        let changes = c.total_changes();
+        let payday = november(c).payday.unwrap();
+        assert_eq!(payday.dates, dates);
+        assert_eq!(
+            (payday.purchases.count, payday.purchases.amount),
+            (1, spent)
+        );
+        let p = crate::free_money::preview_purchase(c, "2026-11-05", None, None).unwrap();
+        assert_eq!(p.before.until, until);
+        assert_eq!(c.total_changes(), changes);
+    };
+    let stale = serde_json::to_string(&["missing".to_string(), category(c, "Питание")]).unwrap();
+    settings::set(c, "salary_categories", &stale).unwrap();
+    check(c, &["2026-11-12"], 2_002, "2026-11-12");
+
+    let selected = serde_json::to_string(&[&old]).unwrap();
+    settings::set(c, "salary_categories", &selected).unwrap();
+    let dates = ["2026-11-02", "2026-11-18"];
+    categories::set_archived(c, &old, true).unwrap();
+    check(c, &dates, 1_001, "2026-11-18");
+    categories::set_archived(c, &old, false).unwrap();
+    // Отказ после смены категории и записи настройки должен откатить обе правки.
+    c.execute_batch(
+        "CREATE TEMP TRIGGER deny_delete BEFORE DELETE ON categories
+         BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+    )
+    .unwrap();
+    assert!(categories::merge(db.conn_mut(), &old, &new).is_err());
+    let c = db.conn();
+    assert_eq!(
+        settings::get(c, "salary_categories").unwrap(),
+        Some(selected)
+    );
+    assert_eq!(
+        transactions::get(c, &salary).unwrap().category_id,
+        Some(old.clone())
+    );
+    check(c, &dates, 1_001, "2026-11-18");
+    c.execute_batch("DROP TRIGGER deny_delete").unwrap();
+
+    categories::merge(db.conn_mut(), &old, &new).unwrap();
+    let c = db.conn();
+    let selected = serde_json::to_string(&[&new]).unwrap();
+    assert_eq!(
+        settings::get(c, "salary_categories").unwrap(),
+        Some(selected)
+    );
+    assert_eq!(
+        transactions::get(c, &salary).unwrap().category_id,
+        Some(new)
+    );
+    check(c, &dates, 1_001, "2026-11-18");
+    crate::forecast::set_excluded_accounts(c, &[card]).unwrap();
+    assert!(november(c).payday.is_none());
+}
+
+#[test]
 fn salary_windows_and_receipts_are_counted_once_even_in_adjacent_subcategories() {
     let (db, card) = setup();
     let c = db.conn();

@@ -333,14 +333,14 @@ export function Reports() {
             <div className="card tile" data-testid="report-income">
               <div className="tile-label"><ArrowDownLeft size={18} aria-hidden />Доходы</div>
               <button type="button" data-report-source="total-income" className="tile-value tile-explain plus" title="Операции по доходам за период" onClick={() => openPeriodOperations("income")}>
-                <M amount={s.income} />
+                <M amount={s.income} animate />
                 <span className="sr-only"> — открыть доходы за период</span>
               </button>
             </div>
             <div className="card tile" data-testid="report-expense">
               <div className="tile-label"><ArrowUpRight size={18} aria-hidden />Расходы</div>
               <button type="button" data-report-source="total-expense" className="tile-value tile-explain" title="Операции по расходам за период" onClick={() => openPeriodOperations("expense")}>
-                <M amount={s.expense} />
+                <M amount={s.expense} animate />
                 <span className="sr-only"> — открыть расходы и возвраты за период</span>
               </button>
             </div>
@@ -348,7 +348,7 @@ export function Reports() {
               <div className="tile-label"><Scale size={18} aria-hidden />Сальдо</div>
               <button type="button" className={s.income - s.expense < 0 ? "tile-value tile-explain over" : "tile-value tile-explain"}
                 data-report-source="total-balance" title="Операции по доходам и расходам за период" onClick={() => openPeriodOperations("balance")}>
-                <M amount={s.income - s.expense} signed />
+                <M amount={s.income - s.expense} signed animate />
                 <span className="sr-only"> — открыть доходы и расходы за период</span>
               </button>
               {s.adjustments !== 0 && (
@@ -579,7 +579,7 @@ function Structure({ period, reportContext, update, openOperations, onDraft }: {
           key={JSON.stringify([period.start, period.end, filter])}
           period={period} ranges={dailyRanges} fullMonth={reportContext.kind === "month"}
           filter={filter} report={r} view={daily} setView={setDaily}
-          open={day => openOperations(reportExpenseFilter({ from: day, to: day }, filter), "daily-" + day)} />}
+          open={(day, last = day) => openOperations(reportExpenseFilter({ from: day, to: last }, filter), "daily-" + day)} />}
         {showDonut ? <section className="card reports-ring">
           <h2>{kind === "expense" ? "Структура трат" : "Структура доходов"}</h2>
           <Donut key={JSON.stringify([period.start, period.end, filter, kind])}

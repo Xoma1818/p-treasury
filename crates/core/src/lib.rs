@@ -32,6 +32,7 @@ pub mod export;
 pub mod forecast;
 pub mod free_money;
 pub mod goals;
+pub mod guidance;
 pub mod habits;
 pub mod history;
 pub mod home_figures;

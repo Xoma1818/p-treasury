@@ -4,8 +4,9 @@ using namespace System.Security.Cryptography.X509Certificates
 
 function Invoke-KaznaSettingsUpdate {
     param([string]$Exe, [string]$Installer, [string]$Scratch, [string]$Evidence,
-          [Parameter(Mandatory)][ValidateSet('0.55.0','0.57.0')][string]$SourceVersion,
-          [Parameter(Mandatory)][ValidateSet('44','45')][int]$SourceSchema)
+          [Parameter(Mandatory)][ValidateSet('0.55.0','0.57.0','0.58.0')][string]$SourceVersion,
+          [Parameter(Mandatory)][ValidateSet('44','45')][int]$SourceSchema,
+          [ValidateSet('45','46')][int]$TargetSchema = 45)
     $ErrorActionPreference = 'Stop'
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
         $env:RUNNER_ARCH -ne 'ARM64' -or !$IsWindows -or $env:KAZNA_INSTALLER_QA -ne '1' -or
@@ -77,21 +78,21 @@ function Invoke-KaznaSettingsUpdate {
 from pathlib import Path
 import sqlite3, sys
 with sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as src:
-    if src.execute('PRAGMA user_version').fetchone() != (45,):
-        sys.exit('Expected schema 45 after restart')
+    if src.execute('PRAGMA user_version').fetchone() != (int(sys.argv[3]),):
+        sys.exit('Unexpected schema after restart')
     if src.execute("SELECT value FROM settings WHERE key='close_to_tray'").fetchone() != ('0',):
         sys.exit('Expected exit on close for the test window')
     with sqlite3.connect(sys.argv[2]) as dst:
         src.backup(dst)
 '@
-    & python -c $copy $liveDb $snapshot
+    & python -c $copy $liveDb $snapshot $TargetSchema
     if ($LASTEXITCODE) { throw 'Не удалось прочитать бюджет перезапущенного приложения.' }
     $saved = @(Get-ChildItem -LiteralPath (Join-Path $appFolder 'backups/system') -Filter "before-update-v$SourceSchema-*.db" -File)
-    if ($saved.Count -ne [int]($SourceSchema -lt 45)) { throw "Неожиданное число копий перед миграцией для схемы $SourceSchema." }
+    if ($saved.Count -ne [int]($SourceSchema -lt $TargetSchema)) { throw "Неожиданное число копий перед миграцией для схемы $SourceSchema." }
     $migration = @()
     if ($saved.Count) { $migration = @($saved[0].FullName) }
     $env:PYTHONIOENCODING = 'utf-8'
-    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') (Join-Path $Scratch 'before.db') $snapshot @migration --schemas $SourceSchema 45 | Out-Host
+    & python (Join-Path $PSScriptRoot 'compare-installed-upgrade.py') (Join-Path $Scratch 'before.db') $snapshot @migration --schemas $SourceSchema $TargetSchema | Out-Host
     if ($LASTEXITCODE) { throw 'Данные сразу после автоматического перезапуска не совпали.' }
     $restarted.Refresh()
     if ($restarted.HasExited -or $restarted.MainWindowTitle -ne 'Kazna' -or !$restarted.Responding) {

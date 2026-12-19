@@ -544,7 +544,10 @@ pub(crate) fn scheduled_items(
                 COALESCE(NULLIF(trim(t.payee), ''), c.name, CASE t.type
                     WHEN 'transfer' THEN 'Перевод' WHEN 'adjustment' THEN 'Корректировка'
                     ELSE 'Запланировано' END), t.account_id,
-                t.category_id, t.refund = 0 AND t.debt_id IS NULL AND t.unpaired_own_transfer = 0,
+                t.category_id, CASE WHEN ?3 AND t.type = 'income' THEN
+                    t.refund = 0 AND t.debt_id IS NULL AND t.unpaired_own_transfer = 0
+                    AND t.id NOT IN (SELECT id FROM analytics_excluded_transactions)
+                    ELSE 0 END,
                 t.status = 'cleared',
                 t.to_account_id, t.to_amount, dest.currency_code
          FROM transactions t JOIN accounts a ON a.id = t.account_id

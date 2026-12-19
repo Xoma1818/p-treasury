@@ -1,21 +1,110 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Calculator } from "lucide-react";
+import { Calculator, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, type Currency } from "../lib/api";
 import { firstRisk, incompleteForecast } from "../lib/accountForecast";
 import { addDays, formatDate } from "../lib/dates";
 import { useFine } from "../lib/fine";
 import { formatMoney, parseAmount } from "../lib/money";
 import { freeBalanceQuery, freePeriod, samePurchasePlan, type PurchasePreview, type PurchaseOptions } from "../lib/purchase";
-import { useCurrencies, useSettings } from "../lib/queries";
+import { useCategories, useCurrencies, useSettings } from "../lib/queries";
+import { currentBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
+import { useAction } from "../lib/useAction";
 import { AmountInput, Field } from "./Fields";
 import { AccountForecastControl } from "./AccountForecast";
 import { CardComparison } from "./CardComparison";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
+import { Hint } from "./Hint";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney } from "./Money";
 import { PendingStatus } from "./PendingStatus";
 import "./PurchasePreview.css";
+import "./DailyPlan.css";
+
+export function DailyPlan({ plan }: { plan: PurchasePreview }) {
+  const daily = plan.dailyPlan;
+  const amount = (value: number) => <BaseMoney amount={value} currencyCode={plan.before.baseCurrency} wholeUnits={false} animate />;
+  if (!daily) return <p className="daily-plan incomplete" data-testid="home-daily-plan">
+    Дневной ориентир пока недоступен. Проверьте курсы, счета и привязку платежей.
+  </p>;
+  return <dl className="daily-plan" data-testid="home-daily-plan">
+    <div><dt>Дневной ориентир <Hint of="home.daily" /></dt><dd>{amount(daily.amount)}</dd></div>
+    <div><dt>Потрачено сегодня</dt><dd>{amount(daily.spent)}</dd></div>
+    <div><dt>Осталось на сегодня</dt><dd>{amount(daily.remaining)}</dd></div>
+  </dl>;
+}
+
+function salaryCategories(raw: string | undefined): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(parsed) && parsed.every(id => typeof id === "string") ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function SalaryControl() {
+  const settings = useSettings();
+  const [open, setOpen] = useState(false);
+  const selected = salaryCategories(settings.data?.salary_categories);
+  return <>
+    <button type="button" className="salary-control" aria-haspopup="dialog" data-testid="salary-settings"
+      disabled={!settings.data} onClick={() => setOpen(true)}>
+      <SlidersHorizontal aria-hidden="true" size={15} />
+      {selected.length ? "Категории зарплаты" : "Настроить зарплату"}
+    </button>
+    {open && createPortal(<SalaryDialog initial={selected} onClose={() => setOpen(false)} />, document.body)}
+  </>;
+}
+
+function SalaryDialog({ initial, onClose }: { initial: string[]; onClose: () => void }) {
+  const [generation] = useState(currentBudgetGeneration);
+  const [draft, setDraft] = useState(initial);
+  const categories = useCategories(true);
+  const income = categories.data?.filter(c => c.kind === "income") ?? [];
+  const active = categories.data ? draft.filter(id => income.some(c => c.id === id)) : draft;
+  const stale = active.length !== draft.length;
+  const save = useAction(
+    () => withBudgetWrite(generation, () => api.setSetting("salary_categories", JSON.stringify(draft))),
+    onClose, { singleSubmit: true, networkMode: "always" },
+  );
+  return <Modal title="Что считать зарплатой" onClose={onClose} dismissDisabled={save.busy}>
+    <p>Выбор действует для периода «От зарплаты», свободного остатка, проверки покупки и отчёта «Привычки».</p>
+    <p className="hint">Без отметок Kazna ищет зарплату и аванс по названию дохода или категории.
+      Если отметить категории, учитываются только они и их подкатегории.</p>
+    <div className="salary-mode">
+      <strong>{active.length ? "По выбранным категориям" : "Автоматически"}</strong>
+      {!!draft.length && <button type="button" className="link" disabled={save.busy}
+        onClick={() => setDraft([])}>Вернуть автовыбор</button>}
+    </div>
+    {stale && <p className="hint warn">Недоступные категории пропускаем. Верните автовыбор или выберите категории заново.</p>}
+    {categories.isPending && <PendingStatus busy>Загружаем категории…</PendingStatus>}
+    {categories.isError && <ErrorText error={String(categories.error)} />}
+    {categories.data && !income.length && <p className="hint">В бюджете ещё нет категорий дохода.</p>}
+    <div className="salary-list" role="group" aria-label="Категории дохода">
+      {income.map(c => {
+        const parent = c.parentId && income.find(p => p.id === c.parentId);
+        const inherited = !!c.parentId && draft.includes(c.parentId);
+        return <label key={c.id}>
+          <input type="checkbox" checked={inherited || draft.includes(c.id)} disabled={inherited || save.busy}
+            onChange={event => {
+              const next = draft.filter(id => income.some(row => row.id === id && row.parentId !== c.id && id !== c.id));
+              setDraft(event.target.checked ? [...next, c.id] : next);
+            }} />
+          <span>{parent && parent.name + " / "}{c.name}{c.archived && " (в архиве)"}</span>
+        </label>;
+      })}
+    </div>
+    <ErrorText error={save.error} />
+    <div className="actions">
+      <button type="button" className="btn" disabled={save.busy} onClick={onClose}>Отмена</button>
+      <button type="button" className="btn primary" data-testid="salary-apply" aria-busy={save.busy}
+        disabled={save.busy || !categories.data || stale || JSON.stringify(initial) === JSON.stringify(draft)}
+        onClick={() => save.run()}>Применить</button>
+    </div>
+  </Modal>;
+}
 
 export function FreeBalance({ date, onExplain, onPurchase }: {
   date: string; onExplain: () => void; onPurchase: () => void;
@@ -25,7 +114,7 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
   if (plan.isError) return <ErrorText error={String(plan.error)} />;
   if (!plan.data) return <PendingStatus busy>Считаем свободный остаток…</PendingStatus>;
   const { before: free, beforeShortfall, beforeShortfallDate } = plan.data;
-  const money = (amount: number, signed = false) => <BaseMoney amount={amount} currencyCode={free.baseCurrency} signed={signed} />;
+  const money = (amount: number, signed = false) => <BaseMoney amount={amount} currencyCode={free.baseCurrency} signed={signed} animate />;
   return (
     <div className="home-free-detail purchase-overview">
       <button type="button" className="home-free-explain" data-testid="home-free" onClick={onExplain} aria-haspopup="dialog">
@@ -35,13 +124,14 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
       </button>
       <dl className="purchase-facts" data-testid="home-free-facts">
         <div><dt>На счетах прогноза</dt><dd>{money(free.liquid)}</dd></div>
-        <div><dt>Можно потратить сегодня</dt><dd>{plan.data.todayAvailable == null ? "Неполный прогноз"
-          : <BaseMoney amount={plan.data.todayAvailable} currencyCode={free.baseCurrency} wholeUnits={false} />}</dd></div>
+        <div><dt>Разовый максимум сегодня</dt><dd>{plan.data.todayAvailable == null ? "Неполный прогноз"
+          : <BaseMoney amount={plan.data.todayAvailable} currencyCode={free.baseCurrency} wholeUnits={false} animate />}</dd></div>
         {free.inflowTotal > 0 && <div><dt>Поступления</dt><dd>{money(free.inflowTotal, true)}</dd></div>}
         <div><dt>Обязательства</dt><dd>{money(-free.paymentsTotal)}</dd></div>
         <div><dt>Резерв к концу срока</dt><dd>{money(-free.reservedTotal)}</dd></div>
         <div><dt>В среднем в день</dt><dd>{money(free.perDay)}</dd></div>
       </dl>
+      <DailyPlan plan={plan.data} />
       {free.missingRates.length > 0
         ? <p className="hint warn">Неполный расчёт. Нет курса для {free.missingRates.join(", ")}.</p>
         : settings && settings.hide_amounts !== "1" && beforeShortfallDate && (
@@ -52,6 +142,7 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
           <Calculator size={16} aria-hidden="true" /> Хватит на покупку?
         </button>
         {plan.data.accountForecast && <AccountForecastControl plan={plan.data.accountForecast} refreshing={plan.isFetching} />}
+        <SalaryControl />
       </div>
     </div>
   );

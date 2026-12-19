@@ -3,7 +3,10 @@
 //! операция сравниваются на одном и том же состоянии, без служебных записей в базе.
 
 use super::{profiles, BankImportDecision, BankImportDecisions, BankReview};
-use crate::{accounts, error::invalid, storage::Storage, transactions, Error, Result};
+use crate::{
+    accounts, bank_analytics, error::invalid, settings, storage::Storage, transactions, Error,
+    Result,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -23,26 +26,38 @@ pub struct AccountChange {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BankChanges {
+    pub income: i64,
+    pub expense: i64,
+    pub missing_rates: Vec<String>,
+    pub without_transfers: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Changes {
     pub accounts: Vec<AccountChange>,
     pub base_currency: String,
     pub income: i64,
     pub expense: i64,
     pub missing_rates: Vec<String>,
+    pub bank: Option<BankChanges>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Impact {
-    /// От исходного бюджета до итога по файлу. В разборе текущую строку пропускаем.
+    /// От исходного бюджета до итога по файлу с принятыми решениями.
     pub totals: Changes,
-    /// Разница между добавлением и пропуском одной спорной строки.
-    pub if_added: Option<Changes>,
+    /// Выбор по одной строке относительно её пропуска. До выбора показываем
+    /// пример добавления, но в общий итог его пока не включаем.
+    pub row: Option<Changes>,
 }
 
 struct Snapshot {
     accounts: Vec<accounts::Account>,
     sums: transactions::Sums,
+    bank: Option<(bool, transactions::Sums)>,
 }
 
 fn difference(after: i64, before: i64) -> Result<i64> {
@@ -58,13 +73,32 @@ fn difference(after: i64, before: i64) -> Result<i64> {
         .ok_or_else(|| Error::Validation("Сумма превышает точность предпросмотра".into()))
 }
 
+fn missing_rates(before: &transactions::Sums, after: &transactions::Sums) -> Vec<String> {
+    let mut rates = before.missing_rates.clone();
+    rates.extend_from_slice(&after.missing_rates);
+    rates.sort();
+    rates.dedup();
+    rates
+}
+
 impl Snapshot {
-    fn read(conn: &Connection) -> Result<Self> {
+    fn read(conn: &Connection, statement: bool) -> Result<Self> {
+        let filter = transactions::Filter::default();
+        let bank = if statement {
+            // Сверяемся с режимом Главной за всё время. Этот же расчёт
+            // учитывает личные исключения, переводы и связанные возвраты.
+            let without =
+                settings::get(conn, "home_bank_without_transfers")?.as_deref() == Some("1");
+            Some((without, bank_analytics::sums(conn, &filter, !without)?.sums))
+        } else {
+            None
+        };
         Ok(Self {
             accounts: accounts::list(conn, true)?,
             // Как в журнале «За всё время» без переводов. Возврат уменьшает
             // расход. Связи с покупками из старых загрузок тоже меняют итог.
-            sums: transactions::sum_filter(conn, &transactions::Filter::default())?,
+            sums: transactions::sum_filter(conn, &filter)?,
+            bank,
         })
     }
 
@@ -87,16 +121,22 @@ impl Snapshot {
                 delta: difference(a.balance, before)?,
             });
         }
-        let mut missing_rates = self.sums.missing_rates.clone();
-        missing_rates.extend_from_slice(&next.sums.missing_rates);
-        missing_rates.sort();
-        missing_rates.dedup();
+        let bank = match (&self.bank, &next.bank) {
+            (Some((_, before)), Some((without, after))) => Some(BankChanges {
+                income: difference(after.income, before.income)?,
+                expense: difference(after.expense, before.expense)?,
+                missing_rates: missing_rates(before, after),
+                without_transfers: *without,
+            }),
+            _ => None,
+        };
         Ok(Changes {
             accounts,
             base_currency: next.sums.base_currency.clone(),
             income: difference(next.sums.income, self.sums.income)?,
             expense: difference(next.sums.expense, self.sums.expense)?,
-            missing_rates,
+            missing_rates: missing_rates(&self.sums, &next.sums),
+            bank,
         })
     }
 }
@@ -130,10 +170,11 @@ impl Simulation {
         review: BankReview<'_>,
         review_line: Option<usize>,
     ) -> Result<Impact> {
-        let before = Snapshot::read(self.0.conn())?;
+        let statement = review.expected_plan.is_some() && mapping.is_none();
+        let before = Snapshot::read(self.0.conn(), statement)?;
         let mut decisions = review.decisions.clone();
         if let Some(line) = review_line {
-            decisions.insert(line, BankImportDecision::Skip);
+            decisions.entry(line).or_insert(BankImportDecision::Skip);
         }
         let mut simulate = |choices: &BankImportDecisions| -> Result<Snapshot> {
             let tx = self.0.conn_mut().transaction()?;
@@ -166,20 +207,31 @@ impl Simulation {
                 let choices = super::repeat_choice::resolve(&tx, &parsed.0, choices)?;
                 super::apply_parsed(&tx, path, true, parsed, account_id, self_id, &choices)?;
             }
-            let after = Snapshot::read(&tx)?;
+            let after = Snapshot::read(&tx, statement)?;
             tx.rollback()?;
             Ok(after)
         };
         let current = simulate(&decisions)?;
-        let if_added = if let Some(line) = review_line {
-            decisions.insert(line, BankImportDecision::Add);
-            Some(current.changes(&simulate(&decisions)?)?)
+        let row = if let Some(line) = review_line {
+            Some(match review.decisions.get(&line) {
+                None => {
+                    decisions.insert(line, BankImportDecision::Add);
+                    current.changes(&simulate(&decisions)?)?
+                }
+                Some(BankImportDecision::Skip | BankImportDecision::RememberSkip) => {
+                    current.changes(&current)?
+                }
+                Some(BankImportDecision::Add | BankImportDecision::Link { .. }) => {
+                    decisions.insert(line, BankImportDecision::Skip);
+                    simulate(&decisions)?.changes(&current)?
+                }
+            })
         } else {
             None
         };
         Ok(Impact {
             totals: before.changes(&current)?,
-            if_added,
+            row,
         })
     }
 }
@@ -265,6 +317,7 @@ mod tests {
         let impact = estimate(&db, &file, None, &BTreeMap::new(), None)
             .unwrap()
             .totals;
+        assert!(impact.bank.is_none());
         assert_eq!((impact.expense, impact.income), (7_500, 5_000));
         assert_eq!(impact.accounts.len(), 2);
         let row = impact.accounts.iter().find(|a| a.id == card).unwrap();
@@ -302,11 +355,22 @@ mod tests {
         let impact = estimate(&db, &file, digest, &BTreeMap::new(), Some(line)).unwrap();
         assert!(impact.totals.accounts.is_empty());
         assert_eq!(impact.totals.expense, 0);
-        let added = impact.if_added.unwrap();
+        let added = impact.row.unwrap();
         assert_eq!(added.expense, 7_360);
         assert_eq!(added.accounts.len(), 2);
         assert!(added.accounts.iter().any(|a| a.delta == -10_000));
         assert!(added.accounts.iter().any(|a| a.delta == 2_640));
+        let remembered = [(line, BankImportDecision::RememberSkip)].into();
+        let skipped = estimate(&db, &file, digest, &remembered, Some(line)).unwrap();
+        assert!(skipped.totals.accounts.is_empty());
+        assert_eq!(skipped.row.unwrap().expense, 0);
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM statement_skip", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         let decision = [(line, BankImportDecision::Add)].into();
         let total = estimate(&db, &file, digest, &decision, None)
             .unwrap()
@@ -329,6 +393,226 @@ mod tests {
     }
 
     #[test]
+    fn manual_purchase_choice_changes_only_the_selected_row_against_skip() {
+        let mut db = setup();
+        let card = accounts::create(db.conn(), &input("Карта", "debit", "RUB", 100_000)).unwrap();
+        let manual = transactions::TxnInput {
+            account_id: card.clone(),
+            kind: "expense".into(),
+            date: "2026-10-04".into(),
+            amount: 7_360,
+            category_id: Some(
+                db.conn()
+                    .query_row(
+                        "SELECT id FROM categories WHERE name='Питание' LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap(),
+            ),
+            payee: Some("Кофе".into()),
+            note: None,
+            to_account_id: None,
+            to_amount: None,
+        };
+        let id = transactions::create(db.conn(), &manual).unwrap();
+        transactions::create(db.conn(), &manual).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("связать.csv");
+        fs::write(&file, "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Категория;Описание;Статус;Учёт в аналитике;Округление;Сумма операции с округлением\n\
+            Карта;04.10.2026 10:00:00;-73,60;RUB;Кафе;Кофейня;Ок;Да;26,40;-100,00\n\
+            Карта;05.10.2026 10:00:00;25,20;RUB;Доход;Премия;Ок;Да;;\n").unwrap();
+        let plan = csv_import::preview(db.conn(), &file, None).unwrap();
+        let digest = plan.bank_plan_digest.as_deref();
+        let line = plan.rows[0].line;
+        assert_eq!((plan.doubtful, plan.rows[0].maybe), (1, 2));
+        let choice = |action| estimate(&db, &file, digest, &[(line, action)].into(), Some(line));
+        let skip = choice(BankImportDecision::Skip).unwrap();
+        assert_eq!((skip.totals.income, skip.totals.expense), (2_520, 0));
+        let row = skip.row.unwrap();
+        assert!(row.accounts.is_empty());
+        assert_eq!(
+            (row.income, row.expense, row.bank.unwrap().expense),
+            (0, 0, 0)
+        );
+
+        let add = choice(BankImportDecision::Add).unwrap();
+        let row = add.row.unwrap();
+        assert_eq!(
+            (row.income, row.expense, row.bank.unwrap().expense),
+            (0, 7_360, 7_360)
+        );
+        assert!(row
+            .accounts
+            .iter()
+            .any(|a| a.id == card && a.delta == -10_000));
+        assert!(row.accounts.iter().any(|a| a.delta == 2_640));
+        assert_eq!((add.totals.income, add.totals.expense), (2_520, 7_360));
+
+        let link = BankImportDecision::Link { transaction_id: id };
+        let linked = choice(link.clone()).unwrap();
+        let row = linked.row.unwrap();
+        assert_eq!(
+            (row.income, row.expense, row.bank.unwrap().expense),
+            (0, 0, 7_360)
+        );
+        assert_eq!(row.accounts.len(), 2);
+        assert!(row
+            .accounts
+            .iter()
+            .any(|a| a.id == card && a.delta == -2_640));
+        assert!(row.accounts.iter().any(|a| a.delta == 2_640));
+        assert_eq!((linked.totals.income, linked.totals.expense), (2_520, 0));
+        assert!(linked
+            .totals
+            .accounts
+            .iter()
+            .any(|a| a.id == card && a.delta == -120));
+
+        let invalid = BankImportDecision::Link {
+            transaction_id: "missing".into(),
+        };
+        assert!(choice(invalid.clone()).is_err());
+        assert!(csv_import::import_with_decisions(
+            db.conn_mut(),
+            &file,
+            false,
+            None,
+            None,
+            digest,
+            &[(line, invalid)].into()
+        )
+        .is_err());
+        assert_eq!(accounts::list(db.conn(), true).unwrap().len(), 1);
+        assert_eq!(accounts::balance(db.conn(), &card, None).unwrap(), 85_280);
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM import_batches", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+
+        let saved = csv_import::import_with_decisions(
+            db.conn_mut(),
+            &file,
+            false,
+            None,
+            None,
+            digest,
+            &[(line, link)].into(),
+        )
+        .unwrap();
+        assert_eq!((saved.linked, saved.added), (1, 2));
+        for a in linked.totals.accounts {
+            assert_eq!(accounts::balance(db.conn(), &a.id, None).unwrap(), a.after);
+        }
+        let journal = transactions::sum_filter(db.conn(), &Default::default()).unwrap();
+        assert_eq!((journal.income, journal.expense), (2_520, 14_720));
+        let bank = bank_analytics::sums(db.conn(), &Default::default(), true)
+            .unwrap()
+            .sums;
+        assert_eq!((bank.income, bank.expense), (2_520, 7_360));
+    }
+
+    #[test]
+    fn updating_statement_flags_changes_bank_only_and_respects_personal_exclusions() {
+        let mut db = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("отметки.csv");
+        let original = "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Категория;Описание;Статус;Учёт в аналитике\n\
+            Карта;04.10.2026 10:00:00;-73,60;RUB;Кафе;Кофейня;Ок;Да\n\
+            Карта;05.10.2026 11:00:00;125;RUB;Доход;Премия;Ок;Нет\n\
+            Карта;06.10.2026 12:00:00;-30;RUB;Кафе;Пекарня;Ок;Нет\n";
+        fs::write(&file, original).unwrap();
+        csv_import::import(db.conn_mut(), &file, false, None).unwrap();
+        let excluded: String = db
+            .conn()
+            .query_row("SELECT id FROM transactions WHERE amount=3000", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        crate::bank_inclusion::set(db.conn_mut(), &excluded, None, Some(false)).unwrap();
+        settings::set(db.conn(), "home_bank_without_transfers", "1").unwrap();
+        fs::write(
+            &file,
+            original
+                .replace(";Нет", ";Да")
+                .replace("Кофейня;Ок;Да", "Кофейня;Ок;Нет"),
+        )
+        .unwrap();
+        let plan = csv_import::preview(db.conn(), &file, None).unwrap();
+        assert_eq!((plan.duplicates, plan.analytics_rows), (3, 3));
+        let digest = plan.bank_plan_digest.as_deref();
+        let delta = estimate(&db, &file, digest, &BTreeMap::new(), None)
+            .unwrap()
+            .totals;
+        assert!(delta.accounts.is_empty());
+        assert_eq!((delta.expense, delta.income), (0, 0));
+        let bank = delta.bank.unwrap();
+        assert!(bank.without_transfers);
+        assert_eq!((bank.expense, bank.income), (-7_360, 12_500));
+        let read = |db: &Storage| {
+            let ordinary = transactions::sum_filter(db.conn(), &Default::default()).unwrap();
+            let bank = bank_analytics::sums(db.conn(), &Default::default(), false)
+                .unwrap()
+                .sums;
+            (ordinary.expense, ordinary.income, bank.expense, bank.income)
+        };
+        assert_eq!(read(&db), (7_360, 12_500, 7_360, 0));
+        let saved = csv_import::import_with_review(db.conn_mut(), &file, false, None, None, digest)
+            .unwrap();
+        assert_eq!((saved.added, saved.analytics_rows), (0, 3));
+        assert_eq!(read(&db), (7_360, 12_500, 0, 12_500));
+        let repeated = csv_import::preview(db.conn(), &file, None).unwrap();
+        let delta = estimate(
+            &db,
+            &file,
+            repeated.bank_plan_digest.as_deref(),
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap()
+        .totals;
+        let bank = delta.bank.unwrap();
+        assert_eq!((bank.expense, bank.income), (0, 0));
+    }
+
+    #[test]
+    fn bank_changes_use_original_currency_scale_and_rate_on_the_statement_date() {
+        let db = setup();
+        accounts::create(db.conn(), &input("Иены", "debit", "JPY", 0)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("иены.csv");
+        fs::write(&file, "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Категория;Описание;Статус;Учёт в аналитике\n\
+            Иены;04.10.2026 10:00:00;-123;JPY;Кафе;Обед;Ок;Да\n").unwrap();
+        let plan = csv_import::preview(db.conn(), &file, None).unwrap();
+        let delta = || {
+            estimate(
+                &db,
+                &file,
+                plan.bank_plan_digest.as_deref(),
+                &BTreeMap::new(),
+                None,
+            )
+            .unwrap()
+            .totals
+        };
+        let missing = delta();
+        assert_eq!(missing.bank.unwrap().missing_rates, ["JPY"]);
+        assert_eq!(
+            (missing.accounts[0].minor_units, missing.accounts[0].delta),
+            (0, -123)
+        );
+        currencies::set_rate(db.conn(), "2026-10-04", "JPY", "RUB", "0.60").unwrap();
+        currencies::set_rate(db.conn(), "2026-10-05", "JPY", "RUB", "0.70").unwrap();
+        let known = delta();
+        let bank = known.bank.unwrap();
+        assert!(bank.missing_rates.is_empty());
+        assert_eq!((known.expense, bank.expense), (7_380, 7_380));
+    }
+
+    #[test]
     fn both_legs_move_account_balances_once_without_spending() {
         let db = setup();
         let dir = tempfile::tempdir().unwrap();
@@ -347,6 +631,20 @@ mod tests {
         .unwrap()
         .totals;
         assert_eq!((impact.expense, impact.income), (0, 0));
+        settings::set(db.conn(), "home_bank_without_transfers", "1").unwrap();
+        let without = estimate(
+            &db,
+            &file,
+            plan.bank_plan_digest.as_deref(),
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap()
+        .totals
+        .bank
+        .unwrap();
+        assert!(without.without_transfers);
+        assert_eq!((without.expense, without.income), (0, 0));
         assert_eq!(impact.accounts.len(), 2);
         assert!(impact
             .accounts
@@ -407,7 +705,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(impact.totals.expense, 50_000);
-        assert_eq!(impact.if_added.unwrap().expense, 10_000);
+        assert_eq!(impact.row.unwrap().expense, 10_000);
         assert_eq!(accounts::balance(db.conn(), &card, None).unwrap(), -60_000);
     }
 

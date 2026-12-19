@@ -96,6 +96,7 @@ impl Action {
 const UNDOABLE_SETTINGS: &[&str] = &[
     "budget_excluded_accounts",
     "forecast_excluded_accounts",
+    "salary_categories",
     "subscriptions_hidden",
 ];
 

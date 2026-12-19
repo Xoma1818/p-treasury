@@ -121,6 +121,18 @@ export function spendCategories(sums: Sums | BankSums, regular?: CategoryReport,
 
 export type SpendPoint = { date: string; to?: string; value: number; missing: boolean };
 
+/** Обе крайние колонки входят в выборку, в том числе неполные месяцы выписки. */
+export function spendSelection(points: SpendPoint[], anchor: number, cursor: number): SpendRange | null {
+  const first = points[Math.min(anchor, cursor)];
+  const last = points[Math.max(anchor, cursor)];
+  return first && last ? { from: first.date, to: last.to ?? last.date } : null;
+}
+
+export function spendColumn(x: number, left: number, width: number, count: number) {
+  if (width <= 0 || count <= 0) return -1;
+  return Math.max(0, Math.min(count - 1, Math.floor((x - left) * count / width)));
+}
+
 export function spendDates({ from, to }: SpendRange, sums: Sums) {
   const points: SpendPoint[] = [];
   if (!from || !to) {

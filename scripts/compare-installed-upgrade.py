@@ -11,8 +11,10 @@ def quoted(name):
 
 
 def verify(db, source, target, app_backup=False):
-    if (source, target) not in ((31, 32), (43, 44), (44, 44), (44, 45), (45, 45)):
+    if (source, target) not in ((31, 32), (43, 44), (44, 44), (44, 45), (44, 46), (45, 45), (45, 46), (46, 46)):
         raise ValueError("Нет проверенного перехода между указанными схемами")
+    add_review = source < 45 <= target
+    add_salary = source < 46 <= target
     versions = {"original": source, "candidate": target}
     if source != target:
         versions["saved"] = source
@@ -39,7 +41,7 @@ def verify(db, source, target, app_backup=False):
     if not {"accounts", "settings", "transactions", "invest_month_plans"} <= names:
         raise ValueError("Отсутствуют таблицы учебного бюджета")
     tables_45 = {"habit_goal_pause", "habit_goal_history", "subscription_status", "statement_skip"}
-    if source == 45 and not tables_45 <= names:
+    if source >= 45 and not tables_45 <= names:
         raise ValueError("В исходной базе отсутствуют таблицы схемы 45")
     if not db.execute("SELECT 1 FROM original.transactions LIMIT 1").fetchone():
         raise ValueError("В исходной базе нет учебной операции")
@@ -56,7 +58,7 @@ def verify(db, source, target, app_backup=False):
                 extra_columns = {"invest_month_plans": ["currency_code"]}
             elif source == 43:
                 added = {"habit_goal"}
-            elif (source, target) == (44, 45):
+            elif add_review:
                 added = tables_45
                 extra_columns = {
                     "habit_goal": ["cycle_id", "repeat_accounts", "scope_kind", "tag_id"],
@@ -75,19 +77,31 @@ def verify(db, source, target, app_backup=False):
             # GROUP BY со счётчиком обнаруживает и потерю дублирующейся строки.
             fields = ", ".join(f"{quoted(c)} COLLATE BINARY" for c in old_columns)
             def grouped(side):
-                return f"SELECT {fields}, count(*) FROM {side}.{quoted(table)} GROUP BY {fields}"
+                where = ""
+                if add_salary and side == "candidate" and table == "settings":
+                    where = " WHERE key <> 'salary_categories'"
+                return f"SELECT {fields}, count(*) FROM {side}.{quoted(table)}{where} GROUP BY {fields}"
             for left, right in (("original", schema), (schema, "original")):
                 if db.execute(f"{grouped(left)} EXCEPT {grouped(right)} LIMIT 1").fetchone():
                     raise ValueError(f"{schema}.{table}: различаются исходные строки")
-    if (source, target) == (44, 45):
+    if add_review:
         if db.execute("SELECT 1 FROM candidate.habit_goal WHERE cycle_id IS NOT NULL OR "
                       "repeat_accounts IS NOT NULL OR scope_kind IS NOT 'category' OR tag_id IS NOT NULL LIMIT 1").fetchone():
             raise ValueError("Миграция изменила область цели")
         if db.execute("SELECT 1 FROM candidate.month_reviews WHERE closing_snapshot IS NOT NULL LIMIT 1").fetchone():
             raise ValueError("Миграция приписала старому месяцу новый снимок")
+    if add_salary and db.execute(
+        "SELECT value FROM candidate.settings WHERE key='salary_categories'"
+    ).fetchall() != [("[]",)]:
+        raise ValueError("Нарушена настройка зарплатных категорий при миграции")
     if target == 32 and db.execute("SELECT 1 FROM candidate.invest_month_plans WHERE currency_code IS NOT NULL LIMIT 1").fetchone():
         raise ValueError("Миграция назначила валюту месячному плану до подтверждения")
-    print(f"Совпали данные {len(names)} таблиц. Схема до обновления {source}, после {target}.")
+    before = db.execute("SELECT COUNT(*) FROM original.settings").fetchone()[0]
+    after = db.execute("SELECT COUNT(*) FROM candidate.settings").fetchone()[0]
+    if after != before + int(add_salary):
+        raise ValueError("После обновления неожиданно изменилось число настроек")
+    print(f"Совпали данные {len(names)} таблиц. Схема до обновления {source}, после {target}. "
+          f"Настроек до обновления {before}, после {after}.")
 
 
 def main():

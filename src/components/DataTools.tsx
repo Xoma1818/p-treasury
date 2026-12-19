@@ -157,7 +157,10 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const [restoreArchived, setRestoreArchived] = useState(false);
   const [mapperOpen, setMapperOpen] = useState(false);
   const [decisions, setDecisions] = useState<Record<number, BankImportDecision>>({});
-  const [reviewLine, setReviewLine] = useState<number | null>(null);
+  // Черновик нужен только для расчёта. «Назад» оставляет подтверждённые решения без изменений.
+  const [review, setReview] = useState<{ line: number; choice?: BankImportDecision } | null>(null);
+  const reviewLine = review?.line ?? null;
+  const setReviewLine = (line: number | null) => setReview(line === null ? null : { line, choice: decisions[line] });
   const summaryFocus = useRef<HTMLHeadingElement>(null);
   const resultFocus = useRef<HTMLDivElement>(null);
   const bankFields = useRef<HTMLFieldSetElement>(null);
@@ -460,11 +463,14 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
   const impactRequest = useMemo(() => {
     if (!path || !preview || pending || mapperOpen || !showAmounts || allInvalid ||
         !preview.rows.length || next === "history" || next === "matches") return null;
-    // Временный пропуск спорной строки действует только в предварительном
-    // расчёте. Само сохранение по-прежнему требует явного ответа.
+    // Остальные нерешённые строки пропускаем. У открытой строки отсутствие
+    // ответа означает пример добавления, явный пропуск даёт нулевой эффект.
     const bankDecisions: Record<number, BankImportDecision> = { ...decisions };
     if (preview.bank || activeMapping) {
-      for (const row of rowsByFilter.review) bankDecisions[row.line] ??= { action: "skip" };
+      for (const row of rowsByFilter.review) {
+        if (row.line !== review?.line) bankDecisions[row.line] ??= { action: "skip" };
+      }
+      if (review?.choice) bankDecisions[review.line] = review.choice;
     }
     return {
       path, fileDigest: preview.fileDigest, accountId: preview.bank || activeMapping ? accountId : null,
@@ -472,9 +478,11 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       bankDecisions, reviewLine: reviewRow?.line ?? null,
     };
   }, [path, preview, pending, mapperOpen, showAmounts, allInvalid, next, decisions, rowsByFilter,
-    activeMapping, accountId, transferOverrides, restoreArchived, reviewRow, accountQuery.dataUpdatedAt]);
+    activeMapping, accountId, transferOverrides, restoreArchived, review, reviewRow, accountQuery.dataUpdatedAt,
+    settings?.home_bank_without_transfers, settings?.bank_transfer_settings]);
   const impact = useImportImpact(impactRequest);
-  const impactPanel = <ImportImpactPanel result={impact} unresolved={unresolved} />;
+  const pendingChoices = review?.choice && !decisions[review.line] ? unresolved - 1 : unresolved;
+  const impactPanel = <ImportImpactPanel result={impact} unresolved={pendingChoices} />;
   if (reviewRow && preview) {
     const nextRow = remaining.find((row) => row.line !== reviewLine);
     const used = new Set<string>();
@@ -487,7 +495,8 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
     }
     return <StatementRowReview key={reviewRow.line} row={reviewRow} matches={preview.matches?.[reviewRow.line] ?? []} impact={impactPanel}
       bank={!!preview.bank} currencySymbol={choices.find((a) => a.id === reviewRow.accountId)?.currencySymbol}
-      showAmounts={showAmounts} used={used} initial={decisions[reviewRow.line]} hasNext={!!nextRow} onBack={finishReview}
+      showAmounts={showAmounts} used={used} choice={review?.choice} hasNext={!!nextRow} onBack={finishReview}
+      onChoose={choice => setReview({ line: reviewRow.line, choice })}
       onAccept={(choice) => {
         setDecisions((previous) => ({ ...previous, [reviewRow.line]: choice }));
         if (nextRow) setReviewLine(nextRow.line);

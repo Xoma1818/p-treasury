@@ -539,6 +539,37 @@ pub fn complete_statement(
 }
 
 #[tauri::command(async)]
+pub fn compare_bank_screen(
+    state: State<AppState>,
+    input: bank_analytics::control::Input,
+) -> CmdResult<bank_analytics::control::ResultView> {
+    with_db(&state, |db| {
+        bank_analytics::control::compare(db.conn(), input)
+    })
+}
+
+#[tauri::command(async)]
+pub fn daily_outlook(state: State<AppState>) -> CmdResult<budget_core::guidance::Outlook> {
+    with_db(&state, |db| {
+        budget_core::guidance::outlook(db.conn(), &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
+pub fn weekly_digest(state: State<AppState>) -> CmdResult<budget_core::guidance::Digest> {
+    with_db(&state, |db| {
+        budget_core::guidance::digest(db.conn(), &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
+pub fn account_coverage(state: State<AppState>) -> CmdResult<Vec<budget_core::guidance::Coverage>> {
+    with_db(&state, |db| {
+        budget_core::guidance::coverage(db.conn(), &time::today_local())
+    })
+}
+
+#[tauri::command(async)]
 pub fn compare_totals(
     state: State<AppState>,
     input: bank_analytics::ComparisonInput,

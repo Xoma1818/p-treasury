@@ -137,7 +137,7 @@ test("Р2, Р1, Р14: период Главной, «На Главную» из 
   await waitText(browser, '[data-testid="month-expense"]', /Расходы, неделя/);
   await browser.$('[data-testid="home-period-range"]').waitForExist({ timeout: 5000 });
   await click(browser, "От зарплаты", '//*[@data-testid="home-period"]');
-  await waitText(browser, '[data-testid="home-period-range"]', /Крупного дохода за 45 дней нет/);
+  await waitText(browser, '[data-testid="home-period-range"]', /За 45 дней зарплату не нашли/);
   await click(browser, "Месяц", '//*[@data-testid="home-period"]');
   await browser.waitUntil(async () => !(await browser.$('[data-testid="home-period-range"]').isExisting()), { timeout: 5000 });
 

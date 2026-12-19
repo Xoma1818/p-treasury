@@ -16,9 +16,9 @@ export type Accent = "palette" | "lime" | "mint" | "blue" | "violet" | "amber" |
 export type Look = { palette: UiPalette; density: Density; accent: Accent; reducedMotion?: true };
 
 export const DENSITIES: { value: Density; label: string }[] = [
-  { value: "compact", label: "Компактно" },
-  { value: "normal", label: "Обычно" },
-  { value: "roomy", label: "Просторно" },
+  { value: "compact", label: "Компактный" },
+  { value: "normal", label: "Комфортный" },
+  { value: "roomy", label: "Просторный" },
 ];
 
 /** Персональные акценты, включая значения из прежних версий Kazna. */

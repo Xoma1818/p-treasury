@@ -55,6 +55,9 @@ test("Сдвиг времени покупки на секунду требуе�
   await waitText(browser, byTest("import-balance-delta"), /−125\s*RUB/);
   await capture(browser, "import-impact-row");
   await press(browser, 'input[name="statement-choice"][value="skip"]');
+  await waitText(browser, byTest("import-impact-row"), /Если пропустить строку/);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*0\s*₽/);
+  await waitText(browser, byTest("import-bank-expense-delta"), /Траты\s*0\s*₽/);
   await click(browser, "К итогу", dialog);
   await waitText(browser, byTest("import-expense-delta"), /Траты\s*0\s*₽/);
   await waitText(browser, byTest("import-impact"), /Остатки на счетах не изменятся/);
@@ -106,4 +109,74 @@ test("Сдвиг времени покупки на секунду требуе�
   assert.equal(await browser.$(byTest("statement-start-review")).isExisting(), false);
   await click(browser, "Закрыть", dialog);
   assert.deepEqual(await ledger(), saved);
+});
+
+test("Ручная покупка с округлением и повторная загрузка новых отметок банка", async t => {
+  const { home, today, ids, record, invoke, ledger } = await moneyBudget(t, { Карта: 100_000 });
+  const categories = await invoke("list_categories", { includeArchived: false });
+  const purchase = {
+    type: "expense", accountId: ids.Карта, amount: 7_360,
+    categoryId: categories.find(c => c.name === "Питание").id,
+  };
+  const first = await record({ ...purchase, payee: "Кофе" });
+  await record({ ...purchase, payee: "Булочная" });
+  const before = await ledger();
+  const browser = await home();
+  const dir = await mkdtemp(join(tmpdir(), "kazna-impact-"));
+  const dialog = '//*[@role="dialog"]';
+  const open = async (label, expense, income) => {
+    const path = join(dir, label + ".csv");
+    await writeFile(path, [
+      "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Категория;Описание;Статус;Учёт в аналитике;Округление;Сумма операции с округлением",
+      `Карта;${localDate(today)} 10:00:00;-73,60;RUB;Кафе;Кофейня;Ок;${expense};26,40;-100,00`,
+      `Карта;${localDate(today)} 11:00:00;25,20;RUB;Доход;Премия;Ок;${income};;`,
+    ].join("\n"));
+    await click(browser, "Импорт выписки или CSV");
+    await browser.execute(p => { window.__ptPick = [p]; }, path);
+    await click(browser, "Выбрать файл", dialog);
+    await waitText(browser, byTest("import-summary"), /строк 2, без ошибок 2/);
+  };
+  const commit = async expected => {
+    await press(browser, byTest("statement-save"));
+    await waitText(browser, byTest("import-done"), expected);
+    await click(browser, "Закрыть", dialog);
+  };
+  await openSettings(browser, "data");
+  await open("Загрузка", "Да", "Нет");
+  await press(browser, byTest("statement-start-review"));
+  await press(browser, 'input[name="statement-choice"][value="add"]');
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*\+73,60\s*₽/);
+  await waitText(browser, byTest("import-impact-row"), /−100\s*RUB/);
+  await press(browser, 'input[name="statement-choice"][value="skip"]');
+  await waitText(browser, byTest("import-impact-row"), /Остатки на счетах не изменятся/);
+  await press(browser, `input[name="statement-choice"][value="link:${first}"]`);
+  await waitText(browser, byTest("import-impact-row"), /Если связать с выбранной записью/);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*0\s*₽/);
+  await waitText(browser, byTest("import-income-delta"), /Доходы\s*0\s*₽/);
+  await waitText(browser, byTest("import-bank-expense-delta"), /Траты\s*\+73,60\s*₽/);
+  await waitText(browser, byTest("import-impact-row"), /−26,40\s*RUB/);
+  await waitText(browser, byTest("import-impact-row"), /\+26,40\s*RUB/);
+  await press(browser, byTest("import-impact-file") + " > summary");
+  await waitText(browser, byTest("import-file-income-delta"), /Доходы\s*\+25,20\s*₽/);
+  await click(browser, "К итогу", dialog);
+  await waitText(browser, byTest("import-income-delta"), /Доходы\s*\+25,20\s*₽/);
+  assert.deepEqual(await ledger(), before);
+  await commit(/Загружено операций: 2, связано с вашими записями: 1/);
+  const saved = await ledger();
+  assert.equal(saved.balances.Карта, 85_160);
+  assert.equal(saved.items.length, 4);
+
+  await open("Обновление", "Нет", "Да");
+  await waitText(browser, byTest("statement-save"), /Обновить банковскую аналитику/);
+  await waitText(browser, byTest("import-expense-delta"), /Траты\s*0\s*₽/);
+  await waitText(browser, byTest("import-income-delta"), /Доходы\s*0\s*₽/);
+  await waitText(browser, byTest("import-bank-expense-delta"), /Траты\s*−73,60\s*₽/);
+  await waitText(browser, byTest("import-bank-income-delta"), /Доходы\s*\+25,20\s*₽/);
+  await waitText(browser, byTest("import-impact"), /Остатки на счетах не изменятся/);
+  await commit(/Загружено операций: 0/);
+  const after = await ledger();
+  assert.deepEqual(after.balances, saved.balances);
+  assert.deepEqual(after.items.map(t => t.id).sort(), saved.items.map(t => t.id).sort());
+  const bank = await invoke("bank_sums", { filter: {}, includeTransfers: false, daily: false });
+  assert.deepEqual([bank.income, bank.expense], [2_520, 0]);
 });

@@ -11,11 +11,12 @@ import { api, type BankSums, type CategoryReport, type Period, type ReportFilter
 import { CATEGORY_COLORS, colorVar, lookOf } from "../lib/categoryLook";
 import { shareUnavailable } from "../lib/categoryShares";
 import { addDays, formatDate, monthTitle } from "../lib/dates";
-import { categoryJump, reportExpenseFilter, reportSpendRanges, sameExpense, spendCategories, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges,
+import { categoryJump, reportExpenseFilter, reportSpendRanges, sameExpense, spendCategories, spendColumn, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges, spendSelection,
   type SpendMode, type SpendPeriod, type SpendPoint, type SpendRange } from "../lib/pulseSpend";
 import { useAccounts, useMonthOf, useSettings } from "../lib/queries";
 import { AGGREGATE_STALE_MS } from "../lib/queryPolicy";
 import { useUi } from "../lib/store";
+import { useHorizontalDrag } from "../lib/useHorizontalDrag";
 import "./pulseSpendChart.css";
 
 const graphs = [
@@ -126,7 +127,7 @@ function SpendBody({ date, month, prev, mode, hidden, bankDates, onBankDates, on
 export function ReportDailySpend({ period, ranges, fullMonth, filter, report, view, setView, open }: {
   ranges: ReturnType<typeof spendRanges>;
   period: Period; fullMonth: boolean; filter: ReportFilter; report: CategoryReport;
-  view: "curve" | "bars"; setView: (view: "curve" | "bars") => void; open: (day: string) => void;
+  view: "curve" | "bars"; setView: (view: "curve" | "bars") => void; open: (day: string, last?: string) => void;
 }) {
   const settings = useSettings().data;
   const hidden = !settings || settings.hide_amounts === "1";
@@ -194,6 +195,9 @@ function DailyPlot({ current, previous, currency, bars, open, reportSource }: {
   const id = useId();
   const [picked, setPicked] = useState<number | null>(null);
   const [focusDay, setFocusDay] = useState(0);
+  const [selection, setSelection] = useState<{ anchor: number; cursor: number } | null>(null);
+  const drag = useHorizontalDrag();
+  const selected = selection && spendSelection(current, selection.anchor, selection.cursor);
   const { line, x, y, step, zero } = spendPlot(current, previous);
   const series = [previous, current];
   const last = current.length - 1;
@@ -204,7 +208,8 @@ function DailyPlot({ current, previous, currency, bars, open, reportSource }: {
   </div>;
   if (!current.length || !series.some(s => s.some(d => d.value || d.missing)))
     return <p className="ps-empty">{previous.length ? "За оба периода трат нет." : "За этот период трат нет."}</p>;
-  return <div className="ps-chart">
+  return <>
+  <div className="ps-chart">
     <svg viewBox="0 0 320 125" preserveAspectRatio="none" aria-hidden="true">
       {[8, 44, 80, 117].map(n => <path key={n} d={"M0 " + n + "H320"} stroke="var(--p-grid, var(--border))" strokeDasharray="3 4" />)}
       {zero < 117 && <path d={"M0 " + zero + "H320"} stroke="var(--muted)" />}
@@ -233,30 +238,60 @@ function DailyPlot({ current, previous, currency, bars, open, reportSource }: {
         </g>;
       })}
     </svg>
-    <div className="ps-days" role="group" aria-label="Стрелки влево и вправо выбирают период, Enter открывает операции">
+    <div className="ps-days" role="group" aria-label="Стрелки влево и вправо выбирают период, Enter открывает операции"
+      aria-describedby={last > 0 ? id + "-hint" : undefined}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setSelection(null); }}>
       {current.map((d, i) => <button type="button" key={d.date} aria-label={"Операции за " + label(d)}
         data-date={d.date} data-report-source={reportSource ? "daily-" + d.date : undefined}
-        aria-describedby={picked === i ? id : undefined} tabIndex={i === focusDay ? 0 : -1}
+        data-selected={selected && d.date >= selected.from && d.date <= selected.to ? true : undefined}
+        aria-describedby={!selected && picked === i ? id : undefined} tabIndex={i === Math.min(last, focusDay) ? 0 : -1}
         onFocus={() => { setPicked(i); setFocusDay(i); }} onBlur={() => setPicked(null)}
         onMouseEnter={() => setPicked(i)} onMouseLeave={() => setPicked(null)}
-        onClick={() => open(d.date, d.to)} onKeyDown={e => {
-          if (e.key === "Escape") setPicked(null);
+        onPointerDown={e => {
+          setSelection(null);
+          const bounds = e.currentTarget.parentElement!.getBoundingClientRect();
+          drag(e, x => spendColumn(x, bounds.left, bounds.width, current.length),
+            cursor => setSelection(cursor === null ? null : { anchor: i, cursor }),
+            cursor => {
+              const range = spendSelection(current, i, cursor);
+              if (range) open(range.from, range.to);
+            });
+        }}
+        onClick={e => {
+          if (selected && !e.detail) open(selected.from, selected.to);
+          else open(d.date, d.to);
+        }} onKeyDown={e => {
+          if (e.key === "Escape") {
+            if (picked !== null || selected) { e.preventDefault(); e.stopPropagation(); }
+            setPicked(null);
+            setSelection(null);
+            return;
+          }
+          if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
           const target = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1
             : e.key === "Home" ? 0 : e.key === "End" ? last : null;
           if (target === null || e.ctrlKey || e.metaKey || e.altKey) return;
           e.preventDefault();
-          e.currentTarget.parentElement?.querySelectorAll("button")[target]?.focus();
+          const cursor = Math.max(0, Math.min(last, target));
+          setSelection(e.shiftKey ? { anchor: selection?.anchor ?? i, cursor } : null);
+          e.currentTarget.parentElement?.querySelectorAll("button")[cursor]?.focus();
         }}>
         {i === last || (i % stride === 0 && last - i >= stride)
           ? d.to ? d.date.slice(5, 7) + "." + d.date.slice(2, 4) : Number(d.date.slice(8)) : ""}
       </button>)}
     </div>
-    {picked !== null && current[picked] && <div role="tooltip" id={id} className="ps-tooltip"
+    {!selected && picked !== null && current[picked] && <div role="tooltip" id={id} className="ps-tooltip"
       style={{ left: "clamp(0%, " + 100 * x(picked) / 320 + "% - 6.6rem, 100% - 13.2rem)" }}>
       {point(current[picked])}
       {previous[picked] && point(previous[picked])}
     </div>}
-  </div>;
+  </div>
+  {last > 0 && <small className="ps-range-hint" id={id + "-hint"} role="status" aria-atomic="true">
+    {selected
+      ? `${formatDate(selected.from)} – ${formatDate(selected.to)} · Esc — отменить`
+      : "Для выбора периода проведите мышью по графику или нажмите Shift + ←/→, затем Enter."}
+  </small>}
+  </>;
 }
 
 function SpendCategories({ range, mode, sums, hidden }: {

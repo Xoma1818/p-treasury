@@ -215,12 +215,21 @@ export function toggleBlock(l: HomeLayout, block: HomeBlock): HomeLayout {
 
 /** Половина ширины ↔ вся строка. */
 export function toggleHalf(l: HomeLayout, block: HomeBlock): HomeLayout {
+  return setCardWidth(l, block, !l.half?.includes(block));
+}
+
+/** У макета «Пульс» явный выбор ширины имеет смысл даже при том же флаге half.
+ * Например, график из тройки можно сразу развернуть на всю строку. */
+export function setCardWidth(l: HomeLayout, block: HomeBlock, useHalf: boolean): HomeLayout {
+  if (!l.order.includes(block)) return l;
   const cur = l.half ?? [];
-  const half = cur.includes(block) ? cur.filter((b) => b !== block) : [...cur, block];
-  const { half: _, ...rest } = block === "accounts" || block === "recent" ? independentMain(l) : l;
+  const same = cur.includes(block) === useHalf;
+  const half = same ? cur : useHalf ? [...cur, block] : cur.filter(b => b !== block);
+  const base = block === "accounts" || block === "recent" ? independentMain(l) : l;
+  const { half: _, ...rest } = base;
   if (l.composition === "pulse" && inPulseRow(block) && !l.manualWidths?.includes(block)) {
     rest.manualWidths = [...(l.manualWidths ?? []), block];
-  }
+  } else if (same) return base;
   return half.length ? { ...rest, half } : rest;
 }
 

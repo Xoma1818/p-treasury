@@ -575,6 +575,9 @@ fn delete_in(tx: &Connection, id: &str, move_to: Option<&str>) -> Result<()> {
         return invalid("в категории есть операции: выберите, куда их перенести");
     }
 
+    if current.kind == "income" {
+        crate::free_money::salary::remap_categories(tx, &doomed, move_to)?;
+    }
     // Подкатегории первыми из-за внешнего ключа parent_id.
     tx.execute("DELETE FROM categories WHERE parent_id = ?1", [id])?;
     tx.execute("DELETE FROM categories WHERE id = ?1", [id])?;
@@ -593,6 +596,40 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn salary_selection_tracks_merged_subcategories_and_removes_deleted_ids() {
+        let mut db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        seed_defaults(c).unwrap();
+        let source = by_name(c, "Дополнительный доход", "income");
+        let target = by_name(c, "Прочие доходы", "income");
+        let child = |parent: &str| {
+            create(
+                c,
+                &CategoryInput {
+                    name: "Оклад".into(),
+                    kind: "income".into(),
+                    parent_id: Some(parent.into()),
+                },
+            )
+            .unwrap()
+        };
+        let first = child(&source);
+        let twin = child(&target);
+        let selection = |c: &Connection| {
+            let raw = crate::settings::get(c, "salary_categories")
+                .unwrap()
+                .unwrap();
+            serde_json::from_str::<Vec<String>>(&raw).unwrap()
+        };
+        let raw = serde_json::to_string(&[&first, &twin]).unwrap();
+        crate::settings::set(c, "salary_categories", &raw).unwrap();
+        merge(db.conn_mut(), &source, &target).unwrap();
+        assert_eq!(selection(db.conn()), [twin]);
+        delete(db.conn_mut(), &target, None).unwrap();
+        assert!(selection(db.conn()).is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LAYOUT, LEGACY_LAYOUT, overviewLayout, pulseLayout, pulseRows, restorePulseWidth, DEFAULT_SHOWN,
-  moveBlock, parseLayout, placeBefore, resetLayout, toggleBlock, toggleHalf, toSetting, withOverspendSlot,
+  moveBlock, parseLayout, placeBefore, resetLayout, setCardWidth, toggleBlock, toggleHalf, toSetting, withOverspendSlot,
 } from "./homeLayout";
 
 describe("Главная по макету", () => {
@@ -60,6 +60,31 @@ describe("Главная по макету", () => {
     expect(first.manualWidths).toEqual(["recent"]);
     expect(restorePulseWidth(first, "recent")).toEqual(DEFAULT_LAYOUT);
     expect(resetLayout(changed)).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("прямой выбор ширины не переключает её повторно и оставляет исходный макет для отмены", () => {
+    const original = toSetting(DEFAULT_LAYOUT);
+    const full = setCardWidth(DEFAULT_LAYOUT, "days", false);
+    expect(full.manualWidths).toEqual(["days"]);
+    expect(pulseRows(full, full.order).trio).toBe(false);
+    expect(setCardWidth(full, "days", false)).toBe(full);
+    const half = setCardWidth(full, "days", true);
+    expect(half.half).toEqual(["free", "accounts", "days"]);
+    expect(setCardWidth(half, "days", true)).toBe(half);
+    expect(parseLayout(toSetting(half))).toEqual(half);
+    expect(restorePulseWidth(half, "days")).toEqual(DEFAULT_LAYOUT);
+    expect(toSetting(DEFAULT_LAYOUT)).toBe(original);
+  });
+
+  it("выделяет половину первой паре, а старую общую карточку разделяет по явному выбору", () => {
+    const half = setCardWidth(DEFAULT_LAYOUT, "accounts", true);
+    expect(pulseRows(half, half.order).pair).toBe(false);
+    expect(pulseRows(half, half.order).trio).toBe(true);
+    expect(restorePulseWidth(half, "accounts")).toEqual(DEFAULT_LAYOUT);
+    const legacy = setCardWidth(LEGACY_LAYOUT, "recent", false);
+    expect(legacy.groupedMain).toBeUndefined();
+    expect(parseLayout(toSetting(legacy))).toEqual(legacy);
+    expect(LEGACY_LAYOUT.groupedMain).toBe(true);
   });
 
   it("сравнение v2 не меняет свой вариант, выбранный макет сохраняет прочие карточки", () => {

@@ -41,6 +41,86 @@ fn gift(c: &Connection, account: &str, date: &str, amount: i64) {
 }
 
 #[test]
+fn daily_plan_checks_quiet_days_and_restores_actual_spending_only_once() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 100_000);
+    let cash = acc(c, "Наличные", "cash", 0);
+    let purchase = cleared(c, "expense", DAY, &card, 3_500);
+    let spread = cleared(c, "expense", DAY, &card, 2_001);
+    transactions::set_spread(c, &spread, Some(3)).unwrap();
+    crate::refunds::create(
+        c,
+        &crate::refunds::RefundInput {
+            of: purchase,
+            date: DAY.into(),
+            amount: 500,
+            account_id: None,
+            in_purchase_month: true,
+            note: None,
+        },
+    )
+    .unwrap();
+    transactions::create(
+        c,
+        &TxnInput {
+            kind: "transfer".into(),
+            date: DAY.into(),
+            account_id: card.clone(),
+            amount: 1_000,
+            category_id: None,
+            to_account_id: Some(cash),
+            to_amount: None,
+            payee: None,
+            note: None,
+        },
+    )
+    .unwrap();
+    planned(c, "expense", "2026-11-02", &card, 40_000);
+    gift(c, &card, "2026-11-04", 90_000);
+    planned(c, "income", "2026-11-05", &card, 200_000);
+    let changes = c.total_changes();
+    let p = preview_purchase(c, DAY, None, None).unwrap();
+    assert_eq!((p.before.liquid, p.before.per_day), (94_999, 36_249));
+    assert_eq!(p.today_available, Some(54_999));
+    let daily = p.daily_plan.unwrap();
+    assert_eq!(daily.free_by_day, [94_999, 54_999, 54_999, 144_999]);
+    // До подарка три дня на 60 000, включая уже потраченные 5 001.
+    assert_eq!(daily.limiting_date, "2026-11-03");
+    assert_eq!(
+        (daily.amount, daily.spent, daily.remaining),
+        (20_000, 5_001, 14_999)
+    );
+    let check = pay(c, &card, 50_000, None, vec![]).unwrap();
+    assert_eq!(check.daily_plan, Some(daily));
+    assert_eq!(c.total_changes(), changes);
+}
+
+#[test]
+fn pending_income_today_cannot_fund_spending_before_a_payment() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 5_000);
+    gift(c, &card, DAY, 10_000);
+    planned(c, "expense", DAY, &card, 4_000);
+    planned(c, "income", "2026-11-02", &card, 200_000);
+    let p = preview_purchase(c, DAY, None, None).unwrap();
+    assert_eq!((p.before.per_day, p.today_available), (11_000, Some(5_000)));
+    let daily = p.daily_plan.unwrap();
+    assert_eq!(daily.free_by_day, [11_000]);
+    assert_eq!((daily.amount, daily.remaining), (1_000, 1_000));
+    cleared(c, "expense", DAY, &card, 1_001);
+    let p = preview_purchase(c, DAY, None, None).unwrap();
+    let daily = p.daily_plan.unwrap();
+    assert_eq!(
+        (daily.amount, daily.spent, daily.remaining),
+        (1_000, 1_001, 0)
+    );
+}
+
+#[test]
 fn first_day_agrees_with_trying_each_date_even_for_payments_due_today() {
     let dates = [DAY, "2026-11-02", "2026-11-03"];
     let changes = [-100, 0, 100];
@@ -329,7 +409,9 @@ fn early_gap_precedes_minimum_and_is_not_removed_by_later_topup() {
 fn reserve_starting_tomorrow_counts_even_when_released_before_payday() {
     let db = Storage::open_in_memory().unwrap();
     let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
     let a = acc(c, "Карта", "debit", 100_000);
+    planned(c, "income", "2026-11-05", &a, 300_000);
     let goal = goals::create(
         c,
         &GoalInput {
@@ -346,6 +428,9 @@ fn reserve_starting_tomorrow_counts_even_when_released_before_payday() {
     goals::deposit(c, &goal, "2026-11-03", -80_000).unwrap();
     let p = pay(c, &a, 90_000, None, vec![]).unwrap();
     assert_eq!((p.after_free, p.shortfall), (10_000, 70_000));
+    let daily = p.daily_plan.unwrap();
+    assert_eq!(daily.free_by_day, [100_000, 20_000, 100_000, 100_000]);
+    assert_eq!(daily.amount, 10_000);
     assert_eq!(p.today_available, Some(20_000));
     let s = p.choice.unwrap().planned;
     assert_eq!(s.earliest_date.as_deref(), Some("2026-11-03"));
@@ -367,6 +452,7 @@ fn unknowns_prevent_suggestions_and_rejected_options_leave_every_balance_intact(
     let missing = pay(c, &a, 150_000, None, vec![]).unwrap();
     assert_eq!(missing.before.missing_rates, ["EUR"]);
     assert_eq!(missing.today_available, None);
+    assert!(missing.daily_plan.is_none());
     assert!(missing.choice.as_ref().unwrap().planned.date_incomplete);
     assert!(missing.choice.unwrap().planned.sources.is_empty());
     currencies::set_rate(c, DAY, "EUR", "RUB", "100").unwrap();

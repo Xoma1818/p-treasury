@@ -1,0 +1,41 @@
+/* Значение normal оставляет привычные интервалы. Масштаб текста задаётся отдельно. */
+:root[data-density="compact"] {
+  --page-gutter: clamp(10px, 1.15vw, 18px);
+  --pulse-nav-height: clamp(66px, 8vh, 76px);
+}
+:root[data-density="compact"] .layout .screen-head,
+:root[data-density="compact"] .screen > .screen-title,
+:root[data-density="compact"] .settings-toolbar { margin-block-end: 10px; }
+:root[data-density="compact"] .screen > .card:not(:last-child) { margin-block-end: 10px; }
+:root[data-density="compact"] :is(.tiles, .columns, .row, .filters-row, .form, .reports-visuals) {
+  row-gap: 8px;
+}
+:root[data-density="compact"] .layout :is(.reports-tiles, .budget-overview) { gap: 10px; }
+:root[data-density="compact"] .settings-list > .field { padding-block: 8px; }
+:root[data-density="compact"] .layout .tree li { min-height: 36px; }
+:root[data-density="compact"] .layout .calendar-period .cal-cell { min-height: 78px; padding: 4px; }
+:root[data-density="compact"] .layout .btn:not(.small) { min-height: 31px; padding: 5px 12px; }
+:root[data-density="compact"] .modal[role="dialog"]:not(.side) { padding: 14px 16px 0; }
+:root[data-density="compact"] .modal[role="dialog"]::after { height: 12px; }
+:root[data-density="compact"] .modal .modal-head { margin-block-end: 10px; }
+:root[data-density="compact"] .table th { padding-block: 4px; }
+:root[data-density="compact"] .table tr.group-row td { padding-block: 8px 3px; }
+
+:root[data-density="compact"] .pulse-home {
+  --pulse-gap: clamp(8px, .75vw, 14px);
+  --pulse-pad: clamp(12px, 1.05vw, 18px);
+}
+:root[data-density="compact"] .pulse-home .pulse-hero {
+  min-height: 216px;
+  padding: 16px clamp(16px, 2vw, 34px);
+}
+:root[data-density="compact"] .pulse-home .pulse-shortcuts { gap: 10px; }
+:root[data-density="compact"] .pulse-home .pulse-account-rows { --account-height: 41px; }
+:root[data-density="compact"] .pulse-home :is(.pulse-account-rows button, .pulse-bill) { padding-block: 4px; }
+:root[data-density="compact"] .pulse-home .pulse-bill { min-height: 41px; }
+:root[data-density="compact"] .pulse-home .home-composed-recent tr[data-txn-id] {
+  padding-block: 4px;
+  min-height: 46px;
+}
+:root[data-density="compact"] .pulse-spend { gap: 8px; min-height: 266px; }
+:root[data-density="compact"] .home-screen .home-composed-balance { gap: 8px; }

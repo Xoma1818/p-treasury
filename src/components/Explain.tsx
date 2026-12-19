@@ -205,6 +205,8 @@ function Saldo({ from, to, onClose }: { from: string; to: string; onClose: () =>
 
 function FreeParts({ on }: { on: string }) {
   const plan = useQuery(freeBalanceQuery(on));
+  const settings = useSettings().data;
+  const visible = settings && settings.hide_amounts !== "1";
   const data = plan.data?.before;
   const currencies = useCurrencies();
   const currency = currencies.data?.find((c) => c.code === data?.baseCurrency);
@@ -214,14 +216,14 @@ function FreeParts({ on }: { on: string }) {
   if (!currency) return <p className="error" role="alert">Не удалось определить основную валюту.</p>;
   const money = { symbol: currency.symbol, currencyCode: data.baseCurrency, minorUnits: currency.minorUnits };
   const end = addDays(data.until, -1);
-  const { inflows, salaryTitle } = plan.data;
+  const { inflows, salaryTitle, dailyPlan } = plan.data;
   const hasDetails = inflows.length + data.payments.length + data.reserves.length > 0;
   return (
     <div className="explain-free">
       <p data-testid="explain-period">
         <strong>С {formatDate(data.today)} по {formatDate(end)} · {data.days} дн.</strong>{" "}
         {salaryTitle !== null
-          ? `Зарплата «${salaryTitle}» ожидается ${formatDate(data.until)}. В расчёт она не входит.`
+          ? `Выплата${visible ? ` «${salaryTitle}»` : ""} ожидается ${formatDate(data.until)}. День выплаты в расчёт не входит.`
           : "В ближайшие 62 дня зарплата не запланирована. Считаем до конца бюджетного месяца."}
       </p>
       {data.missingRates.length > 0 && <p className="hint warn">Неполный расчёт. Нет курса для {data.missingRates.join(", ")}. Суммы в этих валютах не вошли в итог.</p>}
@@ -245,14 +247,28 @@ function FreeParts({ on }: { on: string }) {
           <dt>В среднем в день</dt><dd data-testid="explain-per-day"><Money amount={data.perDay} {...money} /></dd>
         </div>
         <div>
-          <dt>Можно потратить сегодня</dt>
+          <dt>Разовый максимум сегодня</dt>
           <dd data-testid="explain-today">{plan.data.todayAvailable == null ? "Неполный прогноз"
             : <Money amount={plan.data.todayAvailable} {...money} wholeUnits={false} />}</dd>
         </div>
       </dl>
+      {dailyPlan && <>
+        <dl className="explain-free-summary" data-testid="explain-daily-plan">
+          <div><dt>Дневной ориентир</dt><dd><Money amount={dailyPlan.amount} {...money} wholeUnits={false} /></dd></div>
+          <div><dt>Потрачено сегодня</dt><dd><Money amount={dailyPlan.spent} {...money} wholeUnits={false} /></dd></div>
+          <div><dt>Осталось на сегодня</dt><dd><Money amount={dailyPlan.remaining} {...money} wholeUnits={false} /></dd></div>
+        </dl>
+        <p className="hint">Для каждого дня делим доступную к нему сумму на число дней с сегодняшнего включительно.
+          Берём наименьшее значение.{visible && ` В этом прогнозе оно приходится на ${formatDate(dailyPlan.limitingDate)}.`}
+          На сегодняшние платежи оставляем деньги сразу. Ожидаемые поступления можно использовать с даты зачисления,
+          а сегодняшние — после получения.</p>
+        <p className="hint">При расчёте полного дневного плана учитываем уже потраченное за сегодня.
+          В остатке на счетах эти траты уже списаны. Берём расходы на счетах прогноза по дате списания,
+          без переводов и с учётом возвратов. Распределённые покупки учитываем целиком.</p>
+      </>}
       <p className="hint">{plan.data.todayAvailable == null
-        ? "Чтобы уточнить сумму на сегодня, проверьте курсы, сверку, открытие счетов и платежи без привязки к счёту."
-        : "Сумма на сегодня ограничена наименьшим свободным остатком за весь срок с учётом дат платежей и резервов. Это общий ориентир. Перед оплатой проверьте выбранную карту."}</p>
+        ? "Чтобы уточнить дневной ориентир и разовый максимум, проверьте курсы, сверку, открытие счетов и платежи без привязки к счёту."
+        : "Разовый максимум равен наименьшему свободному остатку за весь срок с учётом дат платежей и резервов. Перед оплатой проверьте выбранную карту."}</p>
       <p className="muted">
         К остаткам наличных, дебетовых и накопительных счетов, включённых в прогноз, прибавляем ожидаемые поступления. Вычитаем платежи и резервы. Валютные суммы пересчитываем по курсу на сегодня.
       </p>
@@ -295,7 +311,8 @@ function FreeParts({ on }: { on: string }) {
           ))}
         </tbody>}
       </table>}
-      <p className="hint">Зарплату определяем по категории или названию дохода в напоминании или операции с будущей датой.</p>
+      <p className="hint">Если вы выбрали категории зарплаты, учитываем только их и подкатегории.
+        При автовыборе ищем зарплату и аванс по названию дохода или категории в операциях и напоминаниях.</p>
     </div>
   );
 }

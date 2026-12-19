@@ -75,9 +75,10 @@ fn validate(key: &str, value: &str) -> Result<()> {
         "quick_hotkey" => QUICK_HOTKEYS.contains(&value),
         "date_format" => matches!(value, "DD.MM.YYYY" | "YYYY-MM-DD"),
         "home_period" => matches!(value, "month" | "week" | "payday"),
-        "subscriptions_hidden" | "forecast_excluded_accounts" | "ui_modules" => {
-            serde_json::from_str::<Vec<String>>(value).is_ok()
-        }
+        "subscriptions_hidden"
+        | "forecast_excluded_accounts"
+        | "ui_modules"
+        | "salary_categories" => serde_json::from_str::<Vec<String>>(value).is_ok(),
         "subs_notified" | "subs_notified_by_currency" => {
             serde_json::from_str::<BTreeMap<String, String>>(value).is_ok()
         }

@@ -1,0 +1,31 @@
+.home-grid .home-resize {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  gap: 7px;
+  width: min(100%, 11rem);
+  min-height: 29px;
+  padding: 3px 8px;
+  margin: 8px auto 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 2rem;
+  color: var(--text);
+  background-color: var(--card);
+  cursor: ew-resize;
+  font: 550 .84rem/1.2 var(--font-text);
+}
+.home-grid .home-resize svg { flex: none; }
+.home-grid .home-resize:not(:disabled):hover,
+.home-grid .home-resize[data-sizing] { color: var(--accent); background-color: var(--accent-soft); }
+.home-grid .home-card-editing:has(> .home-resize[data-sizing]),
+.home-grid .home-card-editing[data-drag-over] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.home-grid .home-card-editing[data-drag-active] { border-style: dashed; }
+.home-grid .home-card-editing:has(> .home-resize[data-sizing]) { cursor: ew-resize; }
+@media (forced-colors: active) {
+  .home-grid .home-card-editing:has(> .home-resize[data-sizing]),
+  .home-grid .home-card-editing[data-drag-over] { outline-color: Highlight; }
+}

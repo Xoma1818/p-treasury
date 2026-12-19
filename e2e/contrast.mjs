@@ -16,19 +16,23 @@ export async function assertReadableInThemes(browser, label, textSelector, surfa
   for (const mode of ["light", "dark"]) {
     await selectTheme(browser, mode);
     await browser.waitUntil(() => browser.execute((mode) => document.documentElement.dataset.theme === mode, mode));
-    const text = await browser.$(textSelector);
-    await text.waitForDisplayed();
-    const colors = await browser.executeAsync((text, surface, done) => {
-      const read = () => [getComputedStyle(text).color, getComputedStyle(surface).backgroundColor];
-      const initial = read();
-      const transitions = document.getAnimations().filter((animation) =>
-        (animation.transitionProperty === "color" && animation.effect?.target?.contains?.(text)) ||
-        (animation.transitionProperty === "background-color" && animation.effect?.target === surface));
-      if (!transitions.length) return done(initial);
-      Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => done(read()));
-    }, text, await browser.$(surfaceSelector));
-    const [lighter, darker] = colors.map(luminance).sort((a, b) => b - a);
-    const contrast = (lighter + 0.05) / (darker + 0.05);
-    assert.ok(contrast >= 4.5, `${mode}, ${label}: контраст ${contrast.toFixed(2)}:1 (${colors.join(" / ")})`);
+    await assertReadable(browser, mode + ", " + label, textSelector, surfaceSelector);
   }
+}
+
+export async function assertReadable(browser, label, textSelector, surfaceSelector = textSelector) {
+  const text = await browser.$(textSelector);
+  await text.waitForDisplayed();
+  const colors = await browser.executeAsync((text, surface, done) => {
+    const read = () => [getComputedStyle(text).color, getComputedStyle(surface).backgroundColor];
+    const initial = read();
+    const transitions = document.getAnimations().filter((animation) =>
+      (animation.transitionProperty === "color" && animation.effect?.target?.contains?.(text)) ||
+      (animation.transitionProperty === "background-color" && animation.effect?.target === surface));
+    if (!transitions.length) return done(initial);
+    Promise.allSettled(transitions.map((animation) => animation.finished)).then(() => done(read()));
+  }, text, await browser.$(surfaceSelector));
+  const [lighter, darker] = colors.map(luminance).sort((a, b) => b - a);
+  const contrast = (lighter + 0.05) / (darker + 0.05);
+  assert.ok(contrast >= 4.5, `${label}: контраст ${contrast.toFixed(2)}:1 (${colors.join(" / ")})`);
 }

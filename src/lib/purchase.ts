@@ -59,6 +59,13 @@ export interface PurchaseChoice {
 
 export interface PurchasePreview {
   todayAvailable: number | null;
+  dailyPlan: {
+    amount: number;
+    spent: number;
+    remaining: number;
+    limitingDate: string;
+    freeByDay: number[];
+  } | null;
   before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };
   accountForecast?: import("./accountForecast").AccountForecast;
   choice?: PurchaseChoice | null;
@@ -78,6 +85,7 @@ export interface PurchasePreview {
 export function samePurchasePlan(a: PurchasePreview, b: PurchasePreview) {
   return a.salaryTitle === b.salaryTitle
     && a.todayAvailable === b.todayAvailable
+    && JSON.stringify(a.dailyPlan) === JSON.stringify(b.dailyPlan)
     && a.beforeShortfall === b.beforeShortfall
     && a.beforeShortfallDate === b.beforeShortfallDate
     && JSON.stringify(a.accountForecast) === JSON.stringify(b.accountForecast)

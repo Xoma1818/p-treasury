@@ -35,7 +35,7 @@ pub struct HabitsReport {
     pub price_rises: Vec<subscriptions::PriceRise>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HabitCategory {
     pub category_id: String,
@@ -50,7 +50,7 @@ pub struct HabitCategory {
     pub annual_saving: Option<i64>,
 }
 
-#[derive(Debug, Default, Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spending {
     pub total: i64,
@@ -373,29 +373,11 @@ fn payday(conn: &Connection, from: &str, to: &str, data: &PeriodData) -> Result<
     // Учитываем также два дня до начала периода. Окна соседних выплат
     // объединяются, поэтому каждый чек попадает в выборку ровно один раз.
     let since = (time::parse_date(from)? - Duration::days(2)).to_string();
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT t.date, c.name, p.name FROM counted_transactions t
-           JOIN categories c ON c.id = t.category_id
-           LEFT JOIN categories p ON p.id = c.parent_id
-          WHERE t.status = 'cleared' AND t.type = 'income' AND t.refund = 0
-            AND t.debt_id IS NULL AND t.date BETWEEN ?1 AND ?2",
-    )?;
-    let mut rows = stmt.query(params![since, to])?;
-    let mut dates = BTreeSet::new();
+    let dates = crate::free_money::salary::dates(conn, &since, to)?;
     let mut days = BTreeSet::new();
-    while let Some(row) = rows.next()? {
-        let names = [row.get::<_, Option<String>>(1)?, row.get(2)?];
-        if names.iter().flatten().any(|name| {
-            matches!(
-                name.trim().to_lowercase().as_str(),
-                "зарплата" | "заработная плата"
-            )
-        }) {
-            let date: String = row.get(0)?;
-            let start = time::parse_date(&date)?;
-            dates.insert(date);
-            days.extend((0..3).map(|d| (start + Duration::days(d)).to_string()));
-        }
+    for date in &dates {
+        let start = time::parse_date(date)?;
+        days.extend((0..3).map(|d| (start + Duration::days(d)).to_string()));
     }
     if dates.is_empty() {
         return Ok(None);

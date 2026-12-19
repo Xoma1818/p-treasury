@@ -68,9 +68,9 @@ export function TransferTotals({ filter, includeOwnTransfers = false, bankWithou
   return (
     <div className="transfer-totals">
       <dl className="flow-summary" data-testid={screen + "-flow-summary"} aria-label={bank ? "Итоги банковской аналитики" : includeOwnTransfers ? "Итоги со своими переводами" : "Итоги без своих переводов"}>
-        <div><dt>{turnover ? "Доходы + входящие переводы" : "Доходы"}</dt><dd data-testid={screen + "-flow-income"}><BaseMoney amount={income} currencyCode={baseCurrency} /></dd></div>
-        <div><dt>{turnover ? "Расходы + исходящие переводы" : "Расходы"}</dt><dd data-testid={screen + "-flow-expense"}><BaseMoney amount={expense} currencyCode={baseCurrency} /></dd></div>
-        {(screen === "txn" || bank) && <div><dt>Разница</dt><dd data-testid={screen + "-flow-net"}><BaseMoney amount={total} currencyCode={baseCurrency} signed /></dd></div>}
+        <div><dt>{turnover ? "Доходы + входящие переводы" : "Доходы"}</dt><dd data-testid={screen + "-flow-income"}><BaseMoney amount={income} currencyCode={baseCurrency} animate /></dd></div>
+        <div><dt>{turnover ? "Расходы + исходящие переводы" : "Расходы"}</dt><dd data-testid={screen + "-flow-expense"}><BaseMoney amount={expense} currencyCode={baseCurrency} animate /></dd></div>
+        {(screen === "txn" || bank) && <div><dt>Разница</dt><dd data-testid={screen + "-flow-net"}><BaseMoney amount={total} currencyCode={baseCurrency} signed animate /></dd></div>}
       </dl>
       {bank && <p className="hint bank-coverage" data-testid={screen + "-bank-coverage"}>
         {bank.sourceRows > 0 && `Строк выписки в выборке — ${bank.sourceRows}, из них учтено отдельной суммой — ${bank.countedRows}. `}

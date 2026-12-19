@@ -8,7 +8,7 @@ let cancelCurrent: (() => void) | undefined;
 
 // The click generated after pointerup can land on a button or open the source
 // row. A fresh press (including one on the same control) is always independent.
-function consumeDragClick() {
+export function consumeDragClick() {
   const guard = new AbortController();
   window.addEventListener("pointerdown", () => guard.abort(), { capture: true, signal: guard.signal });
   window.addEventListener("click", (event) => {

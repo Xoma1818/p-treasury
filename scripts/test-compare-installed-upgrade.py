@@ -42,6 +42,42 @@ class CompareUpgrade(unittest.TestCase):
         verify(self.db, 44, 45)
         verify(self.db, 44, 45, app_backup=True)
 
+    def apply_salary_migration(self):
+        with closing(sqlite3.connect(":memory:")) as candidate:
+            candidate.deserialize(self.db.serialize(name="candidate"))
+            sql, = (here.parent / "crates/core/migrations").glob("0046_*.sql")
+            candidate.executescript(sql.read_text(encoding="utf-8") + "\nPRAGMA user_version=46;")
+            self.db.deserialize(candidate.serialize(), name="candidate")
+
+    def test_salary_categories(self):
+        for name in ("original", "saved", "preinstall"):
+            self.db.deserialize(self.db.serialize(name="candidate"), name=name)
+        self.apply_salary_migration()
+        verify(self.db, 45, 46)
+        verify(self.db, 45, 46, app_backup=True)
+        self.db.execute("UPDATE candidate.settings SET value='wrong' WHERE key='salary_categories'")
+        with self.assertRaises(ValueError):
+            verify(self.db, 45, 46)
+
+    def test_direct_upgrade_from_44(self):
+        self.apply_salary_migration()
+        verify(self.db, 44, 46)
+        verify(self.db, 44, 46, app_backup=True)
+        for sql in [
+            "DELETE FROM candidate.settings WHERE key='salary_categories'",
+            "UPDATE candidate.settings SET value='0' WHERE key='month_start_day'",
+            "UPDATE candidate.habit_goal SET scope_kind='tag'",
+            "UPDATE candidate.month_reviews SET closing_snapshot='{}'",
+            "INSERT INTO candidate.statement_skip VALUES ('extra')",
+            "DELETE FROM saved.habit_goal",
+            "UPDATE preinstall.transactions SET amount=701",
+        ]:
+            with self.subTest(sql=sql):
+                self.db.execute(sql)
+                with self.assertRaises(ValueError):
+                    verify(self.db, 44, 46, app_backup=True)
+                self.db.rollback()
+
     def test_same_schema_45(self):
         self.db.executescript("""
             UPDATE candidate.habit_goal SET scope_kind='payee';

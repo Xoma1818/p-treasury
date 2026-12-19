@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BankSums, Sums } from "./api";
 import { journalTransactionFilter, readJournalFilter, saveJournalFilter } from "./journalFilters";
-import { categoryJump, heatDayLabel, reportExpenseFilter, reportSpendRanges, sameExpense, spendCategories, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges, transferSlice } from "./pulseSpend";
+import { categoryJump, heatDayLabel, reportExpenseFilter, reportSpendRanges, sameExpense, spendCategories, spendColumn, spendDates, spendFilter, spendJump, spendLabel, spendPlot, spendRanges, spendSelection, transferSlice } from "./pulseSpend";
 
 const march = { month: "2026-03", start: "2026-03-01", end: "2026-03-31" };
 const february = { month: "2026-02", start: "2026-02-01", end: "2026-02-28" };
@@ -14,6 +14,37 @@ describe("Пульс · единая выборка трат", () => {
   const statement: BankSums = {
     ...sums, sourceRows: 3, manualRows: 0, countedRows: 2, expenseByCategory: { "Моя еда": 300, "": 100 },
   };
+  it("выбирает обе границы в любом направлении и сохраняет способ подсчёта", () => {
+    const points = spendDates(range, sums);
+    const selection = spendSelection(points, 5, 1)!;
+    expect(selection).toEqual({ from: "2026-03-09", to: "2026-03-13" });
+    expect(spendSelection(points, 1, 5)).toEqual(selection);
+    expect(spendSelection(points, 3, 3)).toEqual({ from: "2026-03-11", to: "2026-03-11" });
+    expect(spendSelection(points, -1, 3)).toBeNull();
+    expect(spendSelection(points, 1, points.length)).toBeNull();
+    expect(spendSelection([], 0, 0)).toBeNull();
+    const dates = { dateFrom: selection.from, dateTo: selection.to };
+    expect(spendJump(selection.from, bank, selection.to)).toEqual({
+      ...dates, accountId: "card", bankMode: true, bankWithoutTransfers: true,
+    });
+    expect(spendJump(selection.from, { ...mode, accountId: "cash", includeOwnTransfers: true }, selection.to))
+      .toEqual({ ...dates, accountId: "cash", counted: true, includeOwnTransfers: true });
+    expect(reportExpenseFilter(selection, { accountId: "cash", tagId: "trip" }))
+      .toEqual({ ...dates, accountId: "cash", tagId: "trip", counted: true, types: ["expense"] });
+  });
+  it("в длинной выписке включает весь крайний месяц до фактической границы", () => {
+    const long = { from: "2025-12-25", to: "2026-02-13" };
+    const points = spendDates(long, sums);
+    expect(spendSelection(points, 2, 0)).toEqual(long);
+    expect(spendSelection(points, 1, 1)).toEqual({ from: "2026-01-01", to: "2026-01-31" });
+    expect(spendSelection(points, 2, 1)).toEqual({ from: "2026-01-01", to: long.to });
+  });
+  it("попадает в ту же колонку при дробном масштабе окна и ограничивает выбор графиком", () => {
+    const column = (x: number) => spendColumn(x, 21.25, 350, 7);
+    expect([0, 21.25, 71, 71.25, 371.25, 400].map(column)).toEqual([0, 0, 0, 1, 6, 6]);
+    expect(spendColumn(50, 0, 0, 7)).toBe(-1);
+    expect(spendColumn(50, 0, 70, 0)).toBe(-1);
+  });
   it("оставляет пустую категорию отдельным ключом и передаёт в журнал категорию выписки", () => {
     const report = spendCategories(statement)!;
     expect(report.items.map(i => [i.categoryId, i.name, i.amount, i.percent])).toEqual([

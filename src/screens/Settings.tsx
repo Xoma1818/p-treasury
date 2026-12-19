@@ -31,6 +31,7 @@ import { formatRate, rateSource } from "../lib/rates";
 import { useAction } from "../lib/useAction";
 import "./secondaryScreens.css";
 import "./settings-navigation.css";
+import "./interfaceDensity.css";
 
 export function Settings() {
   const settings = useSettings().data;
@@ -279,7 +280,7 @@ export function Settings() {
                 </select>
               )}
             </Field>
-            <Field label="Плотность">
+            <Field label="Плотность интерфейса" hint="В компактном режиме между строками и карточками меньше места. Размер текста сохраняется во всех разделах.">
               {(id) => (
                 <select id={id} name="uiDensity" value={look.density} onChange={(e) => applyLook({ ...look, density: e.target.value as Density })}>
                   {DENSITIES.map((d) => (

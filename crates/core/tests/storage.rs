@@ -88,7 +88,9 @@ fn habit_goal_upgrade_preserves_043_data_and_can_restore_old_copy() {
     let verify = |storage: &Storage| {
         let c = storage.conn();
         assert_eq!(accounts::balance(c, &card, None).unwrap(), 1_230_000);
-        assert_eq!(settings::all(c).unwrap(), old_settings);
+        let mut current = settings::all(c).unwrap();
+        assert_eq!(current.remove("salary_categories").as_deref(), Some("[]"));
+        assert_eq!(current, old_settings);
         assert_eq!(
             c.query_row("SELECT own FROM transfer_rules WHERE id='rule'", [], |r| {
                 r.get::<_, i64>(0)
@@ -451,6 +453,7 @@ fn home_transfer_view_upgrades_from_33_and_persists_per_budget() {
         assert!(groups.values().all(|v| v == true));
         transfers["toPeople"] = false.into();
         settings::set(c, key, &transfers.to_string()).unwrap();
+        assert_eq!(upgraded.remove("salary_categories").as_deref(), Some("[]"));
         assert_eq!(upgraded, previous_settings);
         assert_eq!(accounts::balance(c, &card, None).unwrap(), balance);
         settings::set(c, "home_without_transfers", "1").unwrap();
@@ -1319,5 +1322,6 @@ fn migration_files_match_their_numbers() {
     assert_eq!(at(43), "transfer_rules");
     assert_eq!(at(44), "habit_goal");
     assert_eq!(at(45), "money_review");
-    assert_eq!(LATEST_VERSION, 45);
+    assert_eq!(at(46), "salary_categories");
+    assert_eq!(LATEST_VERSION, 46);
 }

@@ -131,8 +131,8 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
             {r.payday ? <>
               <p>Покупки в день выплаты и два следующих дня в пределах выбранного периода</p>
               <SampleLink sample={r.payday.purchases} source="habit-payday" openOperations={openOperations} />
-              <p className="hint">Даты выплат по категории зарплаты — {r.payday.dates.map(formatDate).join(", ")}. Пересекающиеся дни учтены один раз.</p>
-            </> : <p className="muted">Нет выплат в категории «Заработная плата» или «Зарплата» рядом с выбранными датами.</p>}
+              <p className="hint">Даты зарплаты и аванса — {r.payday.dates.map(formatDate).join(", ")}. Пересекающиеся дни учтены один раз.</p>
+            </> : <p className="muted">На счетах прогноза не нашли зарплату или аванс рядом с выбранными датами. Категории выплат можно настроить на Главной.</p>}
           </div>
         </div>
         <div className="habit-columns">

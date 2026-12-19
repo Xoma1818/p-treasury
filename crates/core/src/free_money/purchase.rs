@@ -1,19 +1,15 @@
 //! На Главной горизонт задаёт только зарплата. Сценарий покупки ничего не
 //! сохраняет и использует один набор остатков и будущих платежей для сравнения.
 
-use std::collections::HashSet;
-use std::sync::LazyLock;
-
-use regex::Regex;
 use rusqlite::Connection;
 use serde::Serialize;
 
 use super::{
-    after_month, by_account, choice, summarize, AccountForecast, FreeMoney, Horizon, Plan,
-    PurchaseOptions, TransferTrial,
+    after_month, by_account, choice, salary, summarize, AccountForecast, DailyPlan, FreeMoney,
+    Horizon, Plan, PurchaseOptions, TransferTrial,
 };
 use crate::error::invalid;
-use crate::forecast::{self, Item, ScheduleScope};
+use crate::forecast::Item;
 use crate::Result;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -23,6 +19,8 @@ pub struct PurchasePreview {
     /// Общий минимум до конца срока с вычетом резервов, до пробной покупки.
     /// На конкретной карте может быть доступно меньше этой суммы.
     pub today_available: Option<i64>,
+    /// Равномерные ежедневные траты в исходном плане до примерки покупки.
+    pub daily_plan: Option<DailyPlan>,
     pub account_forecast: AccountForecast,
     pub choice: Option<choice::PurchaseChoice>,
     /// Название сохраняется даже без курса зарплаты. Сама зарплата не входит в итог.
@@ -36,27 +34,6 @@ pub struct PurchasePreview {
     pub shortfall_date: Option<String>,
     pub before_shortfall: i64,
     pub before_shortfall_date: Option<String>,
-}
-
-static SALARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(зарплата|заработная\s+плата|з\s*/\s*п|зп|salary|payroll)\b").unwrap()
-});
-
-fn salary_categories(conn: &Connection) -> Result<HashSet<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.name, p.name FROM categories c
-         LEFT JOIN categories p ON p.id = c.parent_id WHERE c.kind = 'income'",
-    )?;
-    let mut ids = HashSet::new();
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(1)?;
-        let parent: Option<String> = row.get(2)?;
-        if SALARY.is_match(&name) || parent.is_some_and(|s| SALARY.is_match(&s)) {
-            ids.insert(row.get(0)?);
-        }
-    }
-    Ok(ids)
 }
 
 // Суммы уходят через JSON в Number. Проверяем также разность двух допустимых сумм.
@@ -126,33 +103,9 @@ fn evaluate(
     }
     let price = i128::from(amount.unwrap_or_default());
     exact(price)?;
-    let categories = salary_categories(conn)?;
-    let available = plan.accounts.iter().map(|a| a.id.as_str()).collect();
-    let mut schedule =
-        forecast::scheduled_items(conn, today, &plan.last, ScheduleScope::Purchase(&available))?;
-    // В historical_balance уже есть начальные суммы открытых счетов.
-    // Остальные появятся в обоих прогнозах только в день открытия.
-    for account in &plan.accounts {
-        if account.opening_date.as_str() > today
-            && account.opening_date <= plan.last
-            && account.opening_balance != 0
-        {
-            schedule.push(forecast::ScheduledItem::opening(account));
-        }
-    }
-    schedule.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
-    let salary = schedule.iter().position(|i| {
-        i.ordinary_income
-            && i.date.as_str() > today
-            && i.date <= plan.last
-            && (SALARY.is_match(&i.title)
-                || i.category_id
-                    .as_ref()
-                    .is_some_and(|id| categories.contains(id)))
-    });
+    let (mut schedule, salary) = salary::schedule(conn, &plan)?;
     let (until, salary_title, income) = match salary {
-        Some(index) => {
-            let item = schedule.remove(index);
+        Some(item) => {
             let date = item.date.clone();
             let title = item.title.clone();
             let converted = item.convert(conn, &plan.base, today, &mut plan.missing)?;
@@ -206,6 +159,7 @@ fn evaluate(
     )?;
     let mut book = by_account::calculate(conn, &before, summary.snapshots, &schedule, trial)?;
     let today_available = (!book.forecast.incomplete()).then_some(baseline.available);
+    let daily_plan = total.daily_plan(conn, &before, reserved, &book.forecast)?;
     let choice = options
         .map(|opts| {
             choice::compare(
@@ -230,6 +184,7 @@ fn evaluate(
         amount,
         salary_title,
         today_available,
+        daily_plan,
         account_forecast: book.forecast,
         choice,
         after_free,
