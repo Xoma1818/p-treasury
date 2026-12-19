@@ -1,0 +1,96 @@
+name: Исследование холодного запуска Kazna на Server 2025
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Номер сборки с артефактом kazna-windows-portable
+        required: true
+        type: string
+      exe_sha256:
+        description: SHA-256 проверяемого Kazna.exe
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  cold-start:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: kazna-windows-portable
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: portable
+      - name: Четыре запуска с новыми профилями
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ inputs.exe_sha256 }}
+        run: |
+          $bin = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'kazna-verified-bin')
+          $exe = Join-Path $bin.FullName 'Kazna.exe'
+          Copy-Item -LiteralPath 'portable/Kazna.exe' -Destination $exe
+          $null = New-Item -ItemType File (Join-Path $bin.FullName 'portable')
+          $digest = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          Write-Host "Executable SHA-256: $digest"
+          if ($digest -ne $env:EXPECTED_SHA256) {
+            throw "Unexpected executable hash: $digest"
+          }
+
+          $evidence = New-Item -ItemType Directory "$env:RUNNER_TEMP/kazna-cold-start"
+          Add-Type -AssemblyName System.Drawing
+          $failed = 0
+          foreach ($attempt in 1..4) {
+            $folder = New-Item -ItemType Directory (Join-Path $evidence.FullName "attempt-$attempt")
+            $log = Join-Path $folder.FullName 'output.txt'
+            # Each child starts a fresh PowerShell process, application, database and WebView2 profile.
+            pwsh -NoProfile -NonInteractive -File ./scripts/windows-webview-layout.ps1 -AppPath $exe -CaptureDirectory $folder.FullName -ProbeStartup 2>&1 | Tee-Object -FilePath $log
+            $status = $LASTEXITCODE
+            if ($status -eq 0) { continue }
+            $failed++
+            $failureImage = Join-Path $folder.FullName 'failure.png'
+            $frame = 'failure capture unavailable'
+            if (Test-Path -LiteralPath $failureImage) {
+              $bitmap = [Drawing.Bitmap]::new($failureImage)
+              try {
+                $firstColor = $bitmap.GetPixel(0, 0).ToArgb()
+                $uniform = $true
+                for ($y = 0; $y -lt $bitmap.Height -and $uniform; $y++) {
+                  for ($x = 0; $x -lt $bitmap.Width; $x++) {
+                    if ($bitmap.GetPixel($x, $y).ToArgb() -ne $firstColor) {
+                      $uniform = $false
+                      break
+                    }
+                  }
+                }
+                $frame = if ($uniform) { 'uniform #{0:X8}' -f $firstColor } else { 'multiple pixel colors' }
+              } finally { $bitmap.Dispose() }
+            }
+            "Attempt $attempt exited $status; $frame. See output.txt for exception and stage." |
+              Tee-Object -FilePath (Join-Path $folder.FullName 'failure-summary.txt')
+          }
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE', 'HKCU:\SOFTWARE') {
+            $version = Get-ItemPropertyValue -LiteralPath "$key\$client" -Name pv -ErrorAction SilentlyContinue
+            if ($version) { Write-Host "Registered WebView2: $version" }
+          }
+          if ($failed) { throw "$failed of 4 attempts failed." }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: cold-start-server-${{ matrix.machine }}-run-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kazna-cold-start/
+          if-no-files-found: warn
+          retention-days: 14
