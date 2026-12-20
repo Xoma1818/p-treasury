@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use super::by_account::{Book, Projection, Schedule};
-use super::{purchase::exact, series, TransferTrial};
+use super::{
+    purchase::{exact, DailyImpact},
+    series, FreeMoney, TransferTrial,
+};
 use crate::{error::invalid, forecast::ScheduledItem, Result};
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,6 +43,7 @@ pub struct Scenario {
     pub before: Projection,
     pub after: Projection,
     pub after_per_day: i64,
+    pub daily_impact: Option<DailyImpact>,
     /// Ближайшая дата с сегодняшнего дня во всём исходном горизонте.
     pub earliest_date: Option<String>,
     pub date_incomplete: bool,
@@ -57,14 +61,16 @@ pub struct Line {
     pub after: Projection,
 }
 
-pub(super) struct Totals {
+pub(super) struct Totals<'a> {
     pub purchase_date: String,
     pub total: Schedule,
     pub reserved: i128,
     pub baseline: Projection,
     pub after: Projection,
     pub price: i128,
-    pub days: i64,
+    pub free: &'a FreeMoney,
+    pub spent: Option<i64>,
+    pub daily_impact: Option<DailyImpact>,
 }
 
 fn validate(book: &Book, opts: &PurchaseOptions) -> Result<()> {
@@ -93,7 +99,7 @@ fn validate(book: &Book, opts: &PurchaseOptions) -> Result<()> {
     Ok(())
 }
 
-fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scenario> {
+fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals<'_>) -> Result<Scenario> {
     let plan = &book.forecast;
     let date_incomplete = plan.incomplete();
     let mut earliest_date = if date_incomplete {
@@ -140,7 +146,7 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
             )?
         } else {
             let other = days.project(&plan.today, transferred, reserve)?;
-            if other.needed > 0 {
+            if other.transfer_needed > 0 {
                 earliest_date = None;
             }
             other
@@ -155,18 +161,18 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
         .iter()
         .find(|line| Some(&line.id) == opts.account_id.as_ref());
     if let Some(target) = target.filter(|_| {
-        totals.after.needed == 0
+        totals.after.transfer_needed == 0
             && !date_incomplete
-            && accounts
-                .iter()
-                .all(|line| Some(&line.id) == opts.account_id.as_ref() || line.before.needed == 0)
+            && accounts.iter().all(|line| {
+                Some(&line.id) == opts.account_id.as_ref() || line.before.transfer_needed == 0
+            })
     }) {
         for (a, line) in plan.accounts.iter().zip(&accounts) {
             if a.id == target.id || a.currency_code != plan.base_currency {
                 continue;
             }
             if a.can_pay
-                && target.before.needed == 0
+                && target.before.transfer_needed == 0
                 && book.schedules[&a.id]
                     .earliest(
                         &plan.today,
@@ -180,8 +186,8 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
                 alternatives.push(a.id.clone());
             }
             if opts.transfer.is_none()
-                && target.after.needed > 0
-                && line.before.available >= target.after.needed
+                && target.after.transfer_needed > 0
+                && line.before.available >= target.after.transfer_needed
             {
                 sources.push(a.id.clone());
             }
@@ -192,7 +198,8 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals) -> Result<Scena
         date_incomplete,
         before: totals.baseline.clone(),
         after: totals.after.clone(),
-        after_per_day: totals.after.free_closing.max(0) / totals.days,
+        after_per_day: totals.after.free_closing.max(0) / totals.free.days,
+        daily_impact: totals.daily_impact.clone(),
         accounts,
         alternatives,
         sources,
@@ -204,7 +211,7 @@ pub(super) fn compare(
     opts: &PurchaseOptions,
     book: &mut Book,
     schedule: &[ScheduledItem],
-    mut totals: Totals,
+    mut totals: Totals<'_>,
 ) -> Result<PurchaseChoice> {
     validate(book, opts)?;
     let possible = series::find(conn, &book.forecast, schedule)?;
@@ -242,6 +249,17 @@ pub(super) fn compare(
             &totals.purchase_date,
             totals.price,
         )?;
+        if let Some(spent) = totals.spent {
+            let daily = totals
+                .total
+                .daily_budget(totals.free, totals.reserved, spent)?;
+            totals.daily_impact = Some(daily.impact(
+                today,
+                &totals.purchase_date,
+                totals.price,
+                totals.after.pending_gap,
+            )?);
+        }
         Some(project(book, opts, &totals)?)
     };
     Ok(PurchaseChoice {

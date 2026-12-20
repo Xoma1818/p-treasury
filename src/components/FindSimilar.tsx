@@ -5,13 +5,15 @@ import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { ErrorText, Modal } from "./Modal";
 import { Money } from "./Money";
-import { TxnTable } from "./TxnTable";
+import type { ReactNode } from "react";
 
 type By = "payee" | "amount";
 
 /** Р5 «Найти похожие» из меню операции: тот же получатель или та же сумма.
  *  Отсюда — весь список в «Операциях», правило категории для получателя или шаблон. */
-export function FindSimilar({ txn, onClose }: { txn: Txn; onClose: () => void }) {
+export function FindSimilar({ txn, onClose, renderRows }: {
+  txn: Txn; onClose: () => void; renderRows: (items: Txn[]) => ReactNode;
+}) {
   const showTransactions = useUi((s) => s.showTransactions);
   const [by, setBy] = useState<By>(txn.payee ? "payee" : "amount");
   const filter: TxnFilter =
@@ -61,7 +63,7 @@ export function FindSimilar({ txn, onClose }: { txn: Txn; onClose: () => void })
             Найдено: {total}
             {total > q.data.items.length ? `, показаны последние ${q.data.items.length}` : ""}
           </p>
-          <TxnTable items={q.data.items} compact />
+          {renderRows(q.data.items)}
         </>
       )}
       <div className="actions">

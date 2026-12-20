@@ -1,7 +1,7 @@
 // Обновление 0.11: раздел «Инвестиции» (инвест-копилка). Сценарии из docs/product/mvp-features.md («Версия 0.11»).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
-import { start, stop, resizeAppWindow, openSection, fill, choose, click, save, waitText, money } from "./app.mjs";
+import { start, stop, clickControl, resizeAppWindow, openSection, fill, choose, click, save, waitText, money } from "./app.mjs";
 
 const card = '[data-testid="home-invest"]';
 let browser;
@@ -21,6 +21,39 @@ test("Главная: план месяца, вложено и стоимост�
   assert.match(text, /10 % доходов/);
   assert.match(text, /ИИС и ПДС: внесено в \d{4} году/);
   assert.match(text, money("Дивиденды и купоны за год: 1 240 ₽"));
+});
+
+test("Баланс на Главной и в отчёте объясняет переоценку ИИС без изменения журнала", async () => {
+  const bridge = '[data-testid="balance-bridge"]';
+  const total = '[data-testid="valuation-total"]';
+  const delta = '[data-testid="valuation-delta"]';
+  await clickControl(browser, await browser.$('[data-testid="explain-balance"]'), "Общий баланс");
+  const home = await waitText(browser, total, /₽/);
+  // 174 200 ₽ по оценке минус 150 000 ₽ при открытии и два взноса по 8 500 ₽.
+  await waitText(browser, delta, /\+7\s200(?:,00)?\s₽/);
+  await clickControl(browser, await browser.$(bridge + " summary"), "Как учтены инвестиции");
+  await waitText(browser, bridge + " .valuation-account", /ИИС[\s\S]*Оценка от/);
+  await clickControl(browser, await browser.$(".balance-available summary"), "Свободно до зарплаты");
+  await waitText(browser, ".balance-available .explain-free", /дн\./);
+  await browser.keys("Escape");
+  await openSection(browser, "Отчёты");
+  await click(browser, "Остатки на дату", '//*[@role="tablist"]');
+  assert.equal(await waitText(browser, total, /₽/), home);
+  assert.notEqual(await waitText(browser, '[data-testid="balances-total"]', /₽/), home);
+  const privacy = await browser.$('[data-testid="hide-amounts"]');
+  await privacy.click();
+  await waitText(browser, total, /•••/);
+  assert.doesNotMatch(await browser.$(bridge).getText(), /₽/);
+  await privacy.click();
+  assert.equal(await waitText(browser, total, /₽/), home);
+  const source = '[data-testid="balance-row"][data-account="ИИС"] button';
+  const date = await browser.$('[name="balancesDate"]').getValue();
+  await clickControl(browser, await browser.$(source), "Операции ИИС");
+  await waitText(browser, "main h1", /Операции/);
+  await clickControl(browser, await browser.$('[data-testid="back-to-report"]'), "Вернуться к отчёту");
+  await browser.waitUntil(() => browser.execute(s => document.activeElement?.matches(s), source), { timeout: 5000 });
+  assert.equal(await browser.$('[name="balancesDate"]').getValue(), date);
+  await openSection(browser, "Главная");
 });
 
 test("план суммой: «из 20 000 ₽» на Главной и в Бюджете", async () => {

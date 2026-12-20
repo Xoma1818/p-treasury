@@ -6,6 +6,13 @@ use crate::{
 use chrono::Duration;
 use rusqlite::{params, Connection};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod receipts;
+pub use receipts::{Candidate, Comparison};
+
+#[cfg(test)]
+mod comparison_tests;
 
 fn exact(value: i128) -> Result<i64> {
     if !(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&value) {
@@ -82,9 +89,22 @@ pub struct Outlook {
     pub currency: String,
     pub pace: Option<Pace>,
     pub reason: Option<&'static str>,
+    /// Заполняется только при открытии списка чеков.
+    pub candidates: Vec<Candidate>,
+    pub comparison: Option<Comparison>,
 }
 
 pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
+    projection(conn, today, None)
+}
+
+/// Временная примерка на одном снимке. Даже пустой выбор запрашивает список
+/// чеков. Изменяем только темп за 28 завершённых дней, а не реальные остатки.
+pub fn outlook_excluding(conn: &Connection, today: &str, excluded: &[String]) -> Result<Outlook> {
+    projection(conn, today, Some(excluded))
+}
+
+fn projection(conn: &Connection, today: &str, choices: Option<&[String]>) -> Result<Outlook> {
     let tx = conn.unchecked_transaction()?;
     let plan = free_money::preview_purchase(&tx, today, None, None)?;
     let from = (time::parse_date(today)? - Duration::days(28)).to_string();
@@ -94,6 +114,8 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
         currency: plan.before.base_currency,
         pace: None,
         reason: None,
+        candidates: vec![],
+        comparison: None,
     };
     let Some(days) = plan.daily_plan else {
         out.reason = Some("Для оценки нужен полный прогноз по счетам.");
@@ -115,9 +137,19 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
         [&scope],
         |r| r.get(0),
     )?;
+    let details = if choices.is_some() {
+        ", CASE WHEN coalesce(p.split_id,t.split_id) IS NOT NULL
+                THEN 'split:'||coalesce(p.split_id,t.split_id)
+                ELSE coalesce(t.refund_of,t.id) END,
+          a.name, t.refund, coalesce(nullif(trim(t.payee),''), CASE WHEN t.split_id IS NOT NULL
+                THEN 'Чек по категориям' ELSE (SELECT name FROM categories WHERE id=t.category_id) END,
+                'Покупка')"
+    } else {
+        ""
+    };
     let mut stmt = tx.prepare(&format!(
         "{}
-         SELECT t.date, CASE WHEN t.refund=1 THEN -t.amount ELSE t.amount END, a.currency_code
+         SELECT t.date, CASE WHEN t.refund=1 THEN -t.amount ELSE t.amount END, a.currency_code{details}
          FROM counted_transactions t JOIN accounts a ON a.id=t.account_id
          LEFT JOIN transactions p ON p.id=t.refund_of
          WHERE t.status='cleared' AND t.date>=?1 AND t.date<=?2
@@ -128,19 +160,22 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
            AND t.id NOT IN (SELECT id FROM scheduled)",
         forecast::SCHEDULED
     ))?;
-    let rows = stmt.query_map(params![out.from, today, excluded, scope], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })?;
+    let mut rows = stmt.query(params![out.from, today, excluded, scope])?;
     let mut sum = 0i128;
     let mut spent = 0i128;
-    let mut activity = std::collections::BTreeSet::new();
-    for row in rows {
-        let (d, amount, currency) = row?;
-        let Some(v) = currencies::convert(&tx, amount, &currency, &out.currency, &d)? else {
+    let selected: BTreeSet<_> = choices
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut purchases: BTreeMap<String, receipts::Receipt> = BTreeMap::new();
+    let mut activity = BTreeSet::new();
+    let mut kept = BTreeSet::new();
+    let mut rates = currencies::PeriodRates::new(&out.currency);
+    while let Some(row) = rows.next()? {
+        let d: String = row.get(0)?;
+        let currency: String = row.get(2)?;
+        let Some(v) = rates.convert(&tx, row.get(1)?, &currency, &d)? else {
             out.reason = Some("Нет курса для части покупок за четыре недели.");
             return Ok(out);
         };
@@ -149,6 +184,21 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
             continue;
         }
         sum += i128::from(v);
+        if choices.is_some() {
+            let key: String = row.get(3)?;
+            if v > 0 && !selected.contains(key.as_str()) {
+                kept.insert(d.clone());
+            }
+            let receipt = purchases.entry(key).or_default();
+            if row.get::<_, bool>(5)? {
+                receipt.returned -= i128::from(v);
+            } else {
+                receipt.paid += i128::from(v);
+                receipt.date.clone_from(&d);
+                receipt.account = row.get(4)?;
+                receipt.title = row.get(6)?;
+            }
+        }
         if v > 0 {
             activity.insert(d);
         }
@@ -162,13 +212,28 @@ pub fn outlook(conn: &Connection, today: &str) -> Result<Outlook> {
     if !history || activity.len() < 4 || sum <= 0 {
         out.reason = Some("Нужно 28 дней истории и покупки хотя бы в четыре разных дня.");
     } else {
-        out.pace = Some(simulate(
-            today,
-            exact((sum + 14) / 28)?,
-            exact(spent.max(0))?,
-            days.before_inflows,
-            &days.free_by_day,
-        )?);
+        let project = |expenses: i128| {
+            simulate(
+                today,
+                exact((expenses + 14) / 28)?,
+                exact(spent.max(0))?,
+                days.before_inflows,
+                &days.free_by_day,
+            )
+        };
+        out.pace = Some(project(sum)?);
+        if choices.is_some() {
+            out.candidates = receipts::candidates(purchases)?;
+            if !selected.is_empty() {
+                out.comparison = Some(receipts::compare(
+                    &out.candidates,
+                    &selected,
+                    kept.len(),
+                    sum,
+                    project,
+                )?);
+            }
+        }
     }
     Ok(out)
 }
@@ -236,25 +301,41 @@ pub struct Alert {
 }
 
 pub(crate) fn expand_receipts(c: &Connection, ids: &[String]) -> Result<Vec<String>> {
-    let raw = serde_json::to_string(ids).map_err(|e| Error::Validation(e.to_string()))?;
+    Ok(expand_groups(c, &[ids])?.pop().unwrap_or_default())
+}
+
+/// Один индексный поиск по id или split_id на ключ. Номер группы сохраняет
+/// принадлежность чека к каждому из предупреждений и порядок предупреждений.
+fn expand_groups(c: &Connection, groups: &[&[String]]) -> Result<Vec<Vec<String>>> {
+    let mut result = vec![vec![]; groups.len()];
+    if groups.is_empty() {
+        return Ok(result);
+    }
+    let raw = serde_json::to_string(groups).map_err(|e| Error::Validation(e.to_string()))?;
     let mut q = c.prepare_cached(
-        "WITH ids AS (SELECT value AS id FROM json_each(?1)),
-        pieces AS (SELECT split_id FROM transactions WHERE id IN ids AND split_id IS NOT NULL
-            UNION SELECT substr(id,7) FROM ids WHERE substr(id,1,6)='split:')
-        SELECT id FROM transactions WHERE id IN ids OR split_id IN pieces ORDER BY id",
+        "WITH ids(grp,id) AS MATERIALIZED (
+            SELECT g.key, item.value FROM json_each(?1) g CROSS JOIN json_each(g.value) item
+        ), pieces(grp,split_id) AS (
+            SELECT i.grp,t.split_id FROM ids i CROSS JOIN transactions t ON t.id=i.id
+              WHERE t.split_id IS NOT NULL
+            UNION SELECT grp,substr(id,7) FROM ids WHERE substr(id,1,6)='split:')
+        SELECT i.grp,t.id FROM ids i CROSS JOIN transactions t ON t.id=i.id
+        UNION SELECT p.grp,t.id FROM pieces p CROSS JOIN transactions t ON t.split_id=p.split_id
+        ORDER BY 1,2",
     )?;
-    let items = q
-        .query_map([raw], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(items)
+    let mut rows = q.query([raw])?;
+    while let Some(row) = rows.next()? {
+        result[row.get::<_, u32>(0)? as usize].push(row.get(1)?);
+    }
+    Ok(result)
 }
 
 pub fn digest(conn: &Connection, today: &str) -> Result<Digest> {
     let tx = conn.unchecked_transaction()?;
-    let week = habits::last_week(&tx, today)?;
-    let mut report = habits::report(&tx, "custom", &week.from, &week.to, today, 1, None)?;
+    let (week, mut missing) = habits::last_week_with_missing(&tx, today)?;
+    let mut report = habits::weekly_categories(&tx, &week.from, &week.to, today)?;
     let next_end = (time::parse_date(today)? + Duration::days(6)).to_string();
-    let mut missing = report.missing_rates;
+    missing.extend(report.missing_rates);
     let excluded = forecast::excluded_accounts(&tx)?;
     let liquid = forecast::liquid_accounts(&tx)?;
     let available = liquid
@@ -276,17 +357,21 @@ pub fn digest(conn: &Connection, today: &str) -> Result<Digest> {
         }
     }
     payments.sort_by(|a, b| a.date.cmp(&b.date));
-    let mut unusual = vec![];
     let (alerts, truncated) = checks::week(&tx, &week.to)?;
-    for check in alerts {
-        let ids = std::iter::once(check.transaction_id.clone())
-            .chain(check.second_id.clone())
-            .collect::<Vec<_>>();
-        unusual.push(Alert {
-            payment_ids: expand_receipts(&tx, &ids)?,
-            check,
-        });
-    }
+    let groups: Vec<Vec<_>> = alerts
+        .iter()
+        .map(|check| {
+            std::iter::once(check.transaction_id.clone())
+                .chain(check.second_id.clone())
+                .collect()
+        })
+        .collect();
+    let parts = expand_groups(&tx, &groups.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+    let unusual = alerts
+        .into_iter()
+        .zip(parts)
+        .map(|(check, payment_ids)| Alert { check, payment_ids })
+        .collect();
     let mut total = 0i128;
     let mut q=tx.prepare("SELECT d.amount, g.currency_code, d.date FROM goal_deposits d JOIN goals g ON g.id=d.goal_id WHERE d.date BETWEEN ?1 AND ?2")?;
     for row in q.query_map(params![week.from, week.to], |r| {
@@ -301,12 +386,6 @@ pub fn digest(conn: &Connection, today: &str) -> Result<Digest> {
             Some(v) => total += i128::from(v),
             None => missing.push(cur),
         }
-    }
-    for (start, end) in [(&week.from, &week.to), (&report.prev_from, &report.prev_to)] {
-        missing.extend(
-            crate::calendar::range(&tx, time::parse_date(start)?, time::parse_date(end)?, today)?
-                .missing_rates,
-        );
     }
     missing.sort();
     missing.dedup();

@@ -13,6 +13,7 @@ mod coverage;
 mod progress;
 mod store;
 
+pub(super) use coverage::statement_gaps;
 pub use store::{create, finish, history, pause, preview, start, view};
 
 const DAYS: i64 = 28;

@@ -12,10 +12,52 @@
 }
 .daily-average { margin-top: 8px; font-size: .9rem; overflow-wrap: anywhere; }
 .daily-average .money { white-space: normal; }
-.daily-plan > div { min-width: 0; }
+.daily-plan > div { min-width: 0; position: relative; }
 .daily-plan dd { margin: 0; font: 610 1.18rem/1.35 var(--font-display); }
 .daily-plan .money { white-space: normal; }
 .daily-plan dt { display: flex; align-items: center; gap: 5px; }
+.daily-plan .hint-q { position: relative; z-index: 1; }
+.daily-open {
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  text-align: start;
+  max-width: 100%;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.daily-open:enabled { cursor: pointer; }
+.daily-open:enabled::after { content: ""; position: absolute; inset: -2px; border-radius: 6px; }
+.daily-plan > div:has(.daily-open:enabled) dt { text-decoration: underline dotted; text-underline-offset: .21em; }
+.daily-plan > div:has(.daily-open:hover) dt { text-decoration-style: solid; }
+.daily-open:focus-visible { outline: none; }
+.daily-open:focus-visible::after { outline: 2px solid currentColor; }
+.daily-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.daily-details :is(dl, dd, p, ul) { margin: 0; }
+.daily-details summary { font-weight: 600; cursor: pointer; padding-block: 4px; }
+.daily-details details > * + * { margin-top: 8px; }
+.daily-details .money { white-space: normal; }
+.daily-pair,
+.daily-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding-block: 8px;
+}
+.daily-pair + .daily-pair, .daily-rows li { border-top: 1px solid var(--border); }
+.daily-pair dt, .daily-rows li > div:first-child { flex: 1 1 14rem; min-width: 0; }
+.daily-rows { list-style: none; padding: 0; }
+.daily-value { display: grid; justify-items: end; gap: 4px; margin-inline-start: auto; }
 .pulse-home .daily-panel {
   max-width: 82%;
   width: fit-content;

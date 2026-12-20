@@ -48,17 +48,21 @@ try {
         foreach ($child in $all) { $byParent[[int]$child.ParentProcessId] += @($child) }
         $queue=[Collections.Generic.Queue[object]]::new()
         $queue.Enqueue(($all | Where-Object ProcessId -eq $app.Id))
-        $count=0; [long]$working=0; [long]$privateBytes=0
+        $count=0; [long]$working=0; [long]$privateBytes=0; [long]$appPrivateBytes=0
         while ($queue.Count) {
             $current=$queue.Dequeue()
             if ($current.ProcessId -eq $app.Id -or $current.Name -ieq 'msedgewebview2.exe') {
                 $count++; $working += [long]$current.WorkingSetSize; $privateBytes += [long]$current.PrivatePageCount
+                if ($current.ProcessId -eq $app.Id) { $appPrivateBytes = [long]$current.PrivatePageCount }
             }
             foreach ($child in $byParent[[int]$current.ProcessId]) {
                 if ($child.CreationDate -ge $current.CreationDate -and $child.ProcessId -ne $current.ProcessId) { $queue.Enqueue($child) }
             }
         }
-        @{processes=$count; workingSetBytes=$working; privateBytes=$privateBytes} | ConvertTo-Json -Compress
+        @{
+            processes=$count; workingSetBytes=$working; privateBytes=$privateBytes
+            appPrivateBytes=$appPrivateBytes; webviewPrivateBytes=($privateBytes - $appPrivateBytes)
+        } | ConvertTo-Json -Compress
         return
     }
     if ($WindowState) {

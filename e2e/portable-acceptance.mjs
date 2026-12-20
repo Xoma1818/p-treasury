@@ -53,7 +53,7 @@ try {
   assert.equal(info.portable, true);
   assert.equal(info.besideApp, true);
   assert.equal(info.version, seed ? sourceVersion : candidateVersion);
-  assert.equal(info.schemaVersion, seed ? sourceSchema : candidateVersion === "0.62.0" ? 46 : 45);
+  assert.equal(info.schemaVersion, seed ? sourceSchema : ["0.62.0", "0.62.1", "0.63.0"].includes(candidateVersion) ? 46 : 45);
   assert.equal(info.supportedSchemaVersion, info.schemaVersion);
   assert.equal(info.onboardingDone, !seed);
   assert.equal(canonical(info.dbPath), canonical(db));

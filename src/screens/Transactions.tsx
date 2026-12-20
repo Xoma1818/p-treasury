@@ -44,7 +44,7 @@ function journalPeriod(from?: string, to?: string) {
 }
 
 export function Transactions() {
-  const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport, balanceOrigin, returnToBalance } = useUi();
+  const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport, dailyOrigin, returnToDay, balanceOrigin, returnToBalance } = useUi();
   const reviewOpen = useUi((s) => s.operationReview);
   const [from, to] = monthBounds(today());
   const [f, setF] = useState<JournalFilter>(() => readJournalFilter(txnFilter ?? { dateFrom: from, dateTo: to }));
@@ -249,7 +249,7 @@ export function Transactions() {
   };
   // Включённые фильтры — плашками с крестиком, видны и при свёрнутой панели.
   const chips: { id: string; label: string; clear: () => void }[] = [];
-  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: f.countedDates ? "Выборка из отчёта без дней паузы" : "Выборка из отчёта", clear: () => set({ paymentIds: undefined, countedDates: undefined }) });
+  if (f.paymentIds && !f.subscription) chips.push({ id: "chip-report-rows", label: dailyOrigin ? "Из расчёта дня" : f.countedDates ? "Выборка из отчёта без дней паузы" : "Выборка из отчёта", clear: () => set({ paymentIds: undefined, countedDates: undefined }) });
   if (f.subscription) chips.push({ id: "chip-subscription", label: `Подписка · ${series?.payee ?? f.subscription.key} · ${f.subscription.currencyCode}`, clear: () => set({ subscription: undefined }) });
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
@@ -345,6 +345,7 @@ export function Transactions() {
 
   return (
     <section className="screen wide txn-screen">
+      {dailyOrigin && <button type="button" className="link" autoFocus data-testid="back-to-day" onClick={returnToDay}>Вернуться к расчёту дня</button>}
       {reportOrigin && <button type="button" className="link" autoFocus data-testid="back-to-report" onClick={returnToReport}>Вернуться к отчёту</button>}
       {balanceOrigin && <button type="button" className="link" autoFocus data-testid="back-to-balance" onClick={returnToBalance}>
         Вернуться к изменению остатка

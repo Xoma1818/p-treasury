@@ -429,6 +429,15 @@ export interface BalancesReport {
   baseCurrency: string;
   rows: BalanceRow[];
   total: number;
+  valuation: {
+    archivedAdjustment: number;
+    change: number;
+    total: number;
+    investments: {
+      accountId: string; name: string; date: string | null;
+      book: number; market: number; change: number;
+    }[];
+  };
   missingRates: string[];
 }
 
@@ -2293,7 +2302,7 @@ export const api = {
   completeStatement: (input: StatementInput) => invoke<void>("complete_statement", { input }),
   compareBankScreen: (input: import("./guidance").BankScreen) =>
     invoke<import("./guidance").BankMatch>("compare_bank_screen", { input }),
-  dailyOutlook: () => invoke<import("./guidance").Outlook>("daily_outlook"),
+  dailyOutlook: (excluded?: string[]) => invoke<import("./guidance").Outlook>("daily_outlook", { excluded: excluded ?? null }),
   weeklyDigest: () => invoke<import("./guidance").Digest>("weekly_digest"),
   accountCoverage: () => invoke<import("./guidance").Coverage[]>("account_coverage"),
   compareTotals: (input: ComparisonInput) => invoke<TotalsComparison>("compare_totals", { input }),

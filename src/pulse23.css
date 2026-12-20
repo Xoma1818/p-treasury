@@ -1,0 +1,70 @@
+/* У расшифровок общий отклик. Контур остаётся видимым у края карточки. */
+:is(.balance-bridge, .balance-available, .daily-details) summary {
+  color: var(--text);
+  text-underline-offset: .24em;
+}
+.balance-bridge summary::marker, .balance-available summary::marker,
+.daily-details summary::marker { color: var(--accent); }
+:is(.balance-bridge, .balance-available, .daily-details) summary:hover {
+  text-decoration: underline;
+}
+:is(.balance-bridge, .balance-available, .daily-details) summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  border-radius: 9px;
+}
+.balance-available[open] > summary { border-bottom: 1px solid var(--border); }
+.balance-bridge .valuation-total dd { font-family: var(--font-display); font-size: 1.12em; }
+.daily-plan > div:has(.daily-open:enabled:hover) .daily-open::after {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+.daily-plan > div:has(.daily-open:enabled:active) .daily-open::after {
+  background-color: color-mix(in srgb, currentColor 14%, transparent);
+}
+.pulse-home .pulse-free-number:focus-visible, .pulse-home .pulse-total:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.pulse-home :is(.pulse-free-number, .pulse-total):hover .money {
+  text-decoration: underline;
+  text-decoration-thickness: .045em;
+  text-underline-offset: .1em;
+}
+.pace-receipt:has(:checked) {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.pace-receipt > span, .habit-lower .chip-btn, .habit-columns .link,
+.balance-available .explain-free, .daily-impact .money {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.daily-impact .money, .daily-details .money, .balance-available .money {
+  font-variant-numeric: tabular-nums;
+}
+.pace-receipts { container-type: inline-size; }
+@container (max-width: 370px) {
+  .pace-receipts > .pace-receipt {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 9px;
+  }
+  .pace-receipt > .money { grid-column: 2; text-align: start; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .pace-receipt {
+    transition: background-color .14s ease-out, box-shadow .14s ease-out;
+  }
+  :root:not([data-motion="reduce"]) .daily-open::after {
+    transition: background-color .14s ease-out;
+  }
+  :root:not([data-motion="reduce"]) :is(.balance-bridge, .balance-available, .daily-details) details[open] > :not(summary),
+  :root:not([data-motion="reduce"]) .balance-available[open] > .explain-free,
+  :root:not([data-motion="reduce"]) .daily-impact {
+    animation: pulse-disclose .17s ease-out;
+  }
+}
+@keyframes pulse-disclose {
+  from { opacity: .65; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}

@@ -1,11 +1,28 @@
 import type { Check, WeekSummary } from "./api";
 
+export interface SpendingPace {
+  average: number;
+  projected: number;
+  firstGap: string | null;
+  firstGapAmount: number;
+  reduceBy: number;
+}
+export interface PaceReceipt {
+  id: string;
+  date: string;
+  title: string;
+  account: string;
+  amount: number;
+  returned: number;
+}
 export interface Outlook {
   currency: string;
   from: string;
   until: string;
   reason: string | null;
-  pace: { average: number; projected: number; firstGap: string | null; firstGapAmount: number; reduceBy: number } | null;
+  pace: SpendingPace | null;
+  candidates: PaceReceipt[];
+  comparison: { pace: SpendingPace | null; reason: string | null; removed: number } | null;
 }
 export interface Coverage {
   accountId: string; name: string; checked: string | null; lastDate: string | null; stale: boolean; recent: boolean;

@@ -413,9 +413,39 @@ pub struct BalancesReport {
     pub date: String,
     pub base_currency: String,
     pub rows: Vec<BalanceRow>,
-    /// Сумма счетов «в общем балансе» в основной валюте.
+    /// Остатки по операциям, включая закрытые счета на историческую дату.
     pub total: i64,
+    /// Сверка с составом общего баланса на ту же дату.
+    pub valuation: ValuationBreakdown,
     pub missing_rates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValuationBreakdown {
+    pub archived_adjustment: i64,
+    pub change: i64,
+    pub total: i64,
+    pub investments: Vec<InvestmentValue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvestmentValue {
+    pub account_id: String,
+    pub name: String,
+    pub date: Option<String>,
+    /// Сначала переводим каждую сумму в основную валюту, затем вычитаем.
+    pub book: i64,
+    pub market: i64,
+    pub change: i64,
+}
+
+fn exact_balance(amount: i128) -> Result<i64> {
+    if amount.unsigned_abs() >= 1 << 53 {
+        return invalid("Сумма слишком велика для точного отображения баланса");
+    }
+    Ok(amount as i64)
 }
 
 /// Остатки счетов на дату. Начальный остаток считается с даты открытия счёта.
@@ -425,17 +455,50 @@ pub fn balances_on(conn: &Connection, date: &str) -> Result<BalancesReport> {
     crate::time::check_date(date)?;
     let base = currencies::base_currency(conn)?;
     let mut rows = Vec::new();
-    let mut total = 0;
+    let mut total = 0i128;
+    let mut archived_adjustment = 0i128;
+    let mut change = 0i128;
+    let mut investments = Vec::new();
     let mut missing_rates = Vec::new();
     for a in accounts::list(conn, true)? {
         let not_yet_open = a.opening_date.as_str() > date;
         let balance = accounts::historical_balance(conn, &a.id, date)?;
-        if (a.archived || not_yet_open) && balance == 0 {
+        let valuation = if a.kind == "investment" && a.include_in_total && !a.archived {
+            Some(crate::invest::value_on(conn, &a.id, date)?)
+        } else {
+            None
+        };
+        if (a.archived || not_yet_open)
+            && balance == 0
+            && valuation.as_ref().is_none_or(|v| v.0 == 0)
+        {
             continue;
         }
         let base_value = currencies::convert(conn, balance, &a.currency_code, &base, date)?;
         match base_value {
-            Some(v) if a.include_in_total => total += v,
+            Some(v) if a.include_in_total => {
+                total += i128::from(v);
+                if a.archived {
+                    archived_adjustment -= i128::from(v);
+                }
+                if let Some((value, as_of)) = valuation {
+                    let Some(market) =
+                        currencies::convert(conn, value, &a.currency_code, &base, date)?
+                    else {
+                        return invalid("Не удалось пересчитать стоимость инвестиций");
+                    };
+                    let delta = i128::from(market) - i128::from(v);
+                    change += delta;
+                    investments.push(InvestmentValue {
+                        account_id: a.id.clone(),
+                        name: a.name.clone(),
+                        date: as_of,
+                        book: exact_balance(v.into())?,
+                        market: exact_balance(market.into())?,
+                        change: exact_balance(delta)?,
+                    });
+                }
+            }
             None if !missing_rates.contains(&a.currency_code) => {
                 missing_rates.push(a.currency_code.clone())
             }
@@ -458,7 +521,13 @@ pub fn balances_on(conn: &Connection, date: &str) -> Result<BalancesReport> {
         date: date.to_string(),
         base_currency: base,
         rows,
-        total,
+        total: exact_balance(total)?,
+        valuation: ValuationBreakdown {
+            archived_adjustment: exact_balance(archived_adjustment)?,
+            change: exact_balance(change)?,
+            total: exact_balance(total + archived_adjustment + change)?,
+            investments,
+        },
         missing_rates,
     })
 }
@@ -724,6 +793,83 @@ mod tests {
             ("2028-02-01", "2028-02-29")
         );
         assert!(period_of(f.db.conn(), "week", "2026-02").is_err());
+    }
+
+    #[test]
+    fn valuations_explain_the_difference_from_the_ledger() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let card = accounts::create(c, &input("Карта", "debit", "RUB", 30_000)).unwrap();
+        let fund = accounts::create(c, &input("ИИС", "investment", "RUB", 100_000)).unwrap();
+        crate::invest::set_value(c, &fund, "2026-10-10", 120_000).unwrap();
+        crate::invest::set_value(c, &fund, "2026-11-10", 95_000).unwrap();
+        transactions::create(
+            c,
+            &TxnInput {
+                kind: "transfer".into(),
+                date: "2026-10-11".into(),
+                account_id: card.clone(),
+                amount: 10_000,
+                to_account_id: Some(fund.clone()),
+                to_amount: None,
+                category_id: None,
+                payee: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        for (day, change) in [
+            ("2026-10-05", 0),
+            ("2026-10-11", 20_000),
+            ("2026-11-10", -15_000),
+        ] {
+            let report = balances_on(c, day).unwrap();
+            assert_eq!(report.total, 130_000);
+            assert_eq!(report.valuation.change, change);
+            assert_eq!(report.valuation.total, 130_000 + change);
+            assert_eq!(
+                report.valuation.total,
+                accounts::totals(c, day).unwrap().total
+            );
+        }
+        let row = &balances_on(c, "2026-10-11").unwrap().valuation.investments[0];
+        assert_eq!(row.date.as_deref(), Some("2026-10-10"));
+        assert_eq!((row.book, row.market), (110_000, 130_000));
+        accounts::set_archived(c, &card, true).unwrap();
+        let report = balances_on(c, "2026-10-11").unwrap();
+        assert_eq!(report.valuation.archived_adjustment, -20_000);
+        assert_eq!(report.valuation.total, 130_000);
+    }
+
+    #[test]
+    fn conversion_rounds_each_valuation_once_and_excludes_unavailable_rates() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        let usd = accounts::create(c, &input("Брокер", "investment", "USD", 1)).unwrap();
+        let mut excluded = input("Вне баланса", "investment", "RUB", 10_000);
+        excluded.include_in_total = false;
+        let other = accounts::create(c, &excluded).unwrap();
+        let date = "2026-11-30";
+        crate::invest::set_value(c, &usd, date, 2).unwrap();
+        crate::invest::set_value(c, &other, date, 20_000).unwrap();
+        let no_rate = balances_on(c, date).unwrap();
+        assert_eq!(no_rate.missing_rates, ["USD"]);
+        assert!(no_rate.valuation.investments.is_empty());
+        currencies::set_rate(c, date, "USD", "RUB", "90.4").unwrap();
+        let report = balances_on(c, date).unwrap();
+        assert_eq!(report.valuation.investments.len(), 1);
+        assert_eq!(
+            (
+                report.total,
+                report.valuation.change,
+                report.valuation.total
+            ),
+            (90, 91, 181)
+        );
+        assert_eq!(
+            report.valuation.total,
+            accounts::totals(c, date).unwrap().total
+        );
     }
 
     #[test]

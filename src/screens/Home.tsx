@@ -602,7 +602,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   ) : (
     <div className="home-actions">
       {!pulse && settings && <button type="button" className="link" data-testid="home-try-pulse" onClick={() => startEditing(true)}>
-        Примерить «Пульс 2.0»
+        Примерить «Пульс»
       </button>}
       <button type="button" className="btn" ref={openButton} disabled={!settings} onClick={() => startEditing()} data-testid="home-customize">
         Настроить Главную

@@ -34,7 +34,7 @@
   gap: 8px;
 }
 
-.habit-header { justify-content: space-between; }
+.habit-header { justify-content: space-between; margin-block-start: 16px; }
 .habit-header label { max-width: 100%; }
 .habit-header select { max-width: min(100%, 24em); }
 .habit-report label { color: var(--text); font-size: 13px; }
@@ -102,3 +102,58 @@
 
 .habit-report li + li { border-top: 1px solid var(--border); }
 .habit-report li small { flex: 1 1 100%; font-size: 13px; }
+
+.habit-highlights {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+  margin-block-start: 14px;
+}
+
+.habit-highlight {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  min-width: 0;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+button.habit-highlight { cursor: pointer; }
+.habit-highlight:is(:hover, :focus-visible) { border-color: var(--border-strong); }
+.habit-highlight[aria-pressed="true"] { background: var(--accent-soft); }
+.habit-highlight strong {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.habit-periods,
+.habit-calendar,
+.habit-pace {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.habit-breakdown { margin-block-start: 12px; }
+.habit-breakdown li { padding-block: 6px; font-size: 13px; }
+.habit-breakdown .money { font-variant-numeric: tabular-nums; }
+.habit-calendar { flex-basis: 100%; margin-block-start: 4px; font-size: 13px; }
+.habit-calendar span { flex: 1 1 14rem; }
+.habit-pace > div { flex: 1 1 26rem; }
+.habit-pace .hint { margin-block-start: 4px; }

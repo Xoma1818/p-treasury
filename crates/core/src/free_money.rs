@@ -15,7 +15,7 @@ mod by_account;
 mod choice;
 mod purchase;
 pub(crate) mod salary;
-mod series;
+pub(crate) mod series;
 pub use by_account::{AccountForecast, DailyPlan, TransferTrial};
 pub use choice::PurchaseOptions;
 pub use purchase::{account_forecast, preview_card_purchase, preview_purchase, PurchasePreview};

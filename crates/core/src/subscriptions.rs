@@ -292,6 +292,29 @@ pub fn price_rises(
     since: &str,
     min_percent: i64,
 ) -> Result<Vec<PriceRise>> {
+    find_price_rises(conn, today, since, min_percent, None)
+}
+
+/// Для сверки в «Привычках» продолжаем распознанную до подорожания серию
+/// по новой цене. Общий список подписок сохраняет прежний допуск к разбросу.
+pub(crate) fn habit_price_rises(
+    conn: &Connection,
+    today: &str,
+    since: &str,
+    min_percent: i64,
+) -> Result<(Vec<PriceRise>, Vec<Subscription>)> {
+    let mut series = Vec::new();
+    let rises = find_price_rises(conn, today, since, min_percent, Some(&mut series))?;
+    Ok((rises, series))
+}
+
+fn find_price_rises(
+    conn: &Connection,
+    today: &str,
+    since: &str,
+    min_percent: i64,
+    mut series: Option<&mut Vec<Subscription>>,
+) -> Result<Vec<PriceRise>> {
     let base = currencies::base_currency(conn)?;
     let visibility = Visibility::load(conn)?;
     let mut out = Vec::new();
@@ -331,6 +354,17 @@ pub fn price_rises(
             continue;
         }
         let yearly_diff = (last.amount - prev.amount) * per_year(p.name);
+        if let Some(items) = series.as_mut() {
+            items.push(subscription(
+                conn,
+                &group.0,
+                &pays,
+                p,
+                last.amount,
+                &base,
+                false,
+            )?);
+        }
         out.push(PriceRise {
             key: group.0,
             payee: last.payee.clone(),
@@ -394,6 +428,19 @@ fn detect(
     if (today - last.date).num_days() > period.days + period.days / 2 {
         return Ok(None);
     }
+    subscription(conn, key, pays, period, amount, base, hidden).map(Some)
+}
+
+fn subscription(
+    conn: &Connection,
+    key: &str,
+    pays: &[Payment],
+    period: &Period,
+    amount: i64,
+    base: &str,
+    hidden: bool,
+) -> Result<Subscription> {
+    let last = pays.last().expect("не пусто");
     let mut next = last.date + Duration::days(period.days);
     if period.name == "month" {
         next = last
@@ -408,7 +455,7 @@ fn detect(
     }
     let base_amount =
         currencies::convert(conn, amount, &last.currency, base, &last.date.to_string())?;
-    Ok(Some(Subscription {
+    Ok(Subscription {
         key: key.to_string(),
         currency_code: last.currency.clone(),
         payment_ids: pays.iter().map(|p| p.id.clone()).collect(),
@@ -425,7 +472,7 @@ fn detect(
         next_date: next.to_string(),
         hidden,
         state: "active".into(),
-    }))
+    })
 }
 
 /// Выбор для одной валюты. Таблица участвует в общей отмене действий.

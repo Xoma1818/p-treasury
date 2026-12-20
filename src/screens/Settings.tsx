@@ -257,7 +257,7 @@ export function Settings() {
             {(look.palette !== "pulse" || look.accent !== "palette") && (
               <button type="button" className="btn small" data-testid="pulse-colors"
                 onClick={() => applyLook({ ...look, palette: "pulse", accent: "palette" })}>
-                Вернуть цвета «Пульса 2.0»
+                Вернуть стандартные цвета «Пульса»
               </button>
             )}
             <Field label="Масштаб интерфейса" hint="«Авто» подбирает размер текста и кнопок по ширине окна.">

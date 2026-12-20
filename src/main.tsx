@@ -26,6 +26,7 @@ import "./pulse-details.css";
 import "./pulse2.css";
 import "./components/pulseNav.css";
 import "./screens/pulseHome.css";
+import "./pulse23.css";
 
 showLook(savedLook());
 

@@ -14,26 +14,15 @@ import { useAction } from "../lib/useAction";
 import { AmountInput, Field } from "./Fields";
 import { AccountForecastControl } from "./AccountForecast";
 import { CardComparison } from "./CardComparison";
+import { DailyImpact } from "./DailyImpact";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
-import { Hint } from "./Hint";
+import { DailyPlan } from "./DailyPlan";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney } from "./Money";
 import { PendingStatus } from "./PendingStatus";
 import "./PurchasePreview.css";
-import "./DailyPlan.css";
 
-export function DailyPlan({ plan }: { plan: PurchasePreview }) {
-  const daily = plan.dailyPlan;
-  const amount = (value: number) => <BaseMoney amount={value} currencyCode={plan.before.baseCurrency} wholeUnits={false} animate />;
-  if (!daily) return <p className="daily-plan incomplete" data-testid="home-daily-plan">
-    Дневной ориентир пока недоступен. Проверьте курсы, счета и привязку платежей.
-  </p>;
-  return <dl className="daily-plan" data-testid="home-daily-plan">
-    <div><dt>Дневной ориентир <Hint of="home.daily" /></dt><dd>{amount(daily.amount)}</dd></div>
-    <div><dt>Потрачено сегодня</dt><dd>{amount(daily.spent)}</dd></div>
-    <div><dt>Осталось на сегодня</dt><dd>{amount(daily.remaining)}</dd></div>
-  </dl>;
-}
+export { DailyPlan };
 
 function salaryCategories(raw: string | undefined): string[] {
   try {
@@ -177,7 +166,8 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
   const [purchaseDate, setPurchaseDate] = useState(plan.before.today);
   const lastDay = addDays(plan.before.until, -1);
   const validDate = purchaseDate >= plan.before.today && purchaseDate <= lastDay;
-  const accountId = cards.find(a => a.id === selected)?.id ?? cards[0]?.id ?? null;
+  // Первая карта выбрана изначально. Пустая строка — явный выбор общего прогноза.
+  const accountId = selected === "" ? null : cards.find(a => a.id === selected)?.id ?? cards[0]?.id ?? null;
   // Запрос только по кнопке. После правки поля старый результат уже не подходит.
   const check = useMutation({
     mutationFn: ({ price, options }: { price: number; options: PurchaseOptions }) =>
@@ -212,13 +202,13 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
     const date = options.purchaseDate ?? purchaseDate;
     if (date < plan.before.today || date > lastDay) return;
     setPurchaseDate(date);
-    setSelected(options.accountId);
+    setSelected(options.accountId ?? "");
     setChanged(false);
     check.mutate({ price, options: { ...options, purchaseDate: date } });
   };
   const selectCard = (id: string) => {
     setSelected(id);
-    if (result) compare({ accountId: id, transfer: null, includeSeries: result.choice?.included ?? [] });
+    if (result) compare({ accountId: id || null, transfer: null, includeSeries: result.choice?.included ?? [] });
   };
   return (
     <div className="form purchase-form" data-testid="purchase-form">
@@ -237,10 +227,11 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
               if (parseAmount(value, currency.minorUnits) !== check.variables?.price) check.reset();
             }} />}
         </Field>
-        {accountId ? <Field label="С какой карты">
-          {id => <select id={id} name="purchaseCard" data-testid="purchase-card" value={accountId}
+        {cards.length > 0 ? <Field label="С какой карты">
+          {id => <select id={id} name="purchaseCard" data-testid="purchase-card" value={accountId ?? ""}
             disabled={check.isPending || refreshing} onChange={e => selectCard(e.target.value)}>
             {cards.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+            <option value="">Только общая сумма</option>
           </select>}
         </Field> : <p className="hint">В прогнозе нет открытых дебетовых карт в {currency.code}. Проверим только общую сумму.</p>}
         <Field label="Дата покупки">
@@ -287,18 +278,22 @@ export function PurchaseResult({ preview, currency, compare }: {
   }
   const uncertain = accounts && incompleteForecast(accounts);
   const risk = accounts && firstRisk(accounts.accounts);
+  const impact = uncertain ? null : preview.dailyImpact;
+  const pending = impact?.pendingGap ?? 0;
   return (
     <div className="purchase-result" data-testid="purchase-result">
-      <strong className={shortfallDate ? "warn" : "plus"} data-testid="purchase-verdict">
+      <strong className={shortfallDate || uncertain || risk || pending > 0 ? "warn" : "plus"} data-testid="purchase-verdict">
         {shortfallDate
           ? `${formatDate(shortfallDate)} не хватит ${money(shortfall)}`
           : uncertain || risk
             ? "Общей суммы достаточно. Проверьте счета перед покупкой."
+            : pending > 0 ? `До зачисления ожидаемых сегодня денег на платежи может не хватить ${money(pending)}`
             : "На покупку и запланированные платежи хватит"}
       </strong>
       {uncertain && <p className="hint warn">Прогноз по отдельным счетам неполный.</p>}
       {risk && <p className="hint warn">Даже без покупки есть риск по счёту «{risk.account.name}». Откройте «По счетам» на Главной.</p>}
       <p className="hint">Расчёт {freePeriod(preview)} с учётом резервов и ожидаемых поступлений.</p>
+      {impact && <DailyImpact impact={impact} money={money} />}
       <table>
         <thead><tr><th scope="col">Показатель</th><th scope="col">До покупки</th><th scope="col">После покупки</th></tr></thead>
         <tbody>

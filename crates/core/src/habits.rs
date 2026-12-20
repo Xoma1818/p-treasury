@@ -72,6 +72,15 @@ fn monday(d: NaiveDate) -> NaiveDate {
 
 /// Итог прошлой полной недели (понедельник — воскресенье) относительно `today`.
 pub fn last_week(conn: &Connection, today: &str) -> Result<WeekSummary> {
+    Ok(last_week_with_missing(conn, today)?.0)
+}
+
+/// Сводка и курсы, которых не хватило для одной из двух недель сравнения.
+/// Для уведомлений достаточно самой сводки. Экрану «Итоги недели» нужны обе части.
+pub(crate) fn last_week_with_missing(
+    conn: &Connection,
+    today: &str,
+) -> Result<(WeekSummary, Vec<String>)> {
     let this_monday = monday(date(today)?);
     let (from, to) = (
         this_monday - Duration::days(7),
@@ -93,22 +102,21 @@ pub fn last_week(conn: &Connection, today: &str) -> Result<WeekSummary> {
          LEFT JOIN categories p ON p.id = c.parent_id
          WHERE t.status = 'cleared' AND (t.type = 'expense' OR t.refund = 1) AND t.date BETWEEN ?1 AND ?2",
     )?;
-    let rows: Vec<(String, i64, String, String)> = stmt
-        .query_map(params![from.to_string(), to.to_string()], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = stmt.query(params![from.to_string(), to.to_string()])?;
+    let mut rates = currencies::PeriodRates::new(&base);
     let mut by_cat: BTreeMap<String, i64> = BTreeMap::new();
-    for (cat, amount, currency, d) in rows {
-        if let Some(v) = currencies::convert(conn, amount, &currency, &base, &d)? {
-            *by_cat.entry(cat).or_default() += v;
+    while let Some(row) = rows.next()? {
+        let currency: String = row.get(2)?;
+        let day: String = row.get(3)?;
+        if let Some(v) = rates.convert(conn, row.get(1)?, &currency, &day)? {
+            *by_cat.entry(row.get(0)?).or_default() += v;
         }
     }
     let top = by_cat
         .into_iter()
         .filter(|(_, amount)| *amount > 0)
         .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)));
-    Ok(WeekSummary {
+    let summary = WeekSummary {
         from: from.to_string(),
         to: to.to_string(),
         expense: week.expense,
@@ -120,7 +128,10 @@ pub fn last_week(conn: &Connection, today: &str) -> Result<WeekSummary> {
         streak: streak(conn, today)?,
         currency_symbol: week.currency_symbol,
         minor_units: week.minor_units,
-    })
+    };
+    let mut missing = week.missing_rates;
+    missing.extend(prev.missing_rates);
+    Ok((summary, missing))
 }
 
 /// Пора ли прислать итог недели: понедельник или позже, с 9:00, включено,

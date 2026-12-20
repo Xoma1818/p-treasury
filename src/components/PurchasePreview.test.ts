@@ -3,12 +3,21 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { freeBalanceQuery, samePurchasePlan, type PurchasePreview } from "../lib/purchase";
+import { DailyDetails } from "./DailyPlan";
 import { FreeBalance, PurchaseResult } from "./PurchasePreview";
 
 const currency = { code: "JPY", name: "Иена", symbol: "¥", minorUnits: 0 };
 const preview: PurchasePreview = {
   todayAvailable: 650,
-  dailyPlan: { amount: 243, spent: 79, remaining: 164, limitingDate: "2026-10-12", freeByDay: [890, 731, 650, 1345, 1345] },
+  dailyPlan: {
+    amount: 243, spent: 79, remaining: 164, limitingDate: "2026-10-12", freeByDay: [890, 731, 650, 1345, 1345],
+    beforeInflows: 890, rows: [
+      { id: "p", title: "Завтрак", account: "Карта", split: true, refund: false, currency: "JPY", amount: 99, counted: 99, reason: null },
+      { id: "r", title: "Магазин", account: "Карта", split: false, refund: true, currency: "JPY", amount: 20, counted: -20, reason: null },
+      { id: "t", title: "", account: "Карта", split: false, refund: false, currency: "JPY", amount: 104, counted: null, reason: "transfer" },
+    ],
+  },
+  dailyImpact: null,
   before: {
     baseCurrency: "JPY", today: "2026-10-10", until: "2026-10-15", income: null, days: 5,
     liquid: 12_345, paymentsTotal: 7_000, reservedTotal: 4_000, inflowTotal: 0,
@@ -42,6 +51,8 @@ it("показывает остаток и раскладку по послед�
   expect(html).toContain("79 ¥");
   expect(html).toContain("164 ¥");
   expect(html).toContain("Хватит на покупку?");
+  expect(html.match(/data-testid="daily-(amount|spent|remaining)"/g)).toHaveLength(3);
+  expect(html).not.toContain("Завтрак");
 });
 
 it("скрывает суммы Главной и при неизвестной пока настройке", () => {
@@ -49,7 +60,25 @@ it("скрывает суммы Главной и при неизвестной 
     const html = card(hidden);
     expect(html.match(/•••/g)).toHaveLength(9);
     expect(html).not.toMatch(/345|269|243|164|¥/);
+    expect(html).not.toContain("Завтрак");
+    expect(html.match(/data-testid="daily-\w+" disabled/g)).toHaveLength(3);
   }
+});
+
+it("показывает в расшифровке учтённые части чека, возвраты и исключения", () => {
+  const client = new QueryClient();
+  client.setQueryData(["currencies"], [currency]);
+  client.setQueryData(["settings"], { settings: { hide_amounts: "0" } });
+  const details = (view: "spent" | "amount" | "remaining") => renderToStaticMarkup(createElement(QueryClientProvider, { client },
+    createElement(DailyDetails, { plan: preview, view, open: () => {} })));
+  const spent = details("spent");
+  expect(spent).toContain("Часть чека");
+  expect(spent).toContain("−20 ¥");
+  expect(spent).toContain("Перевод между своими счетами");
+  expect(spent.match(/В журнал</g)).toHaveLength(3);
+  expect(details("amount")).toContain("12.10.2026");
+  expect(details("amount")).toContain("650 ¥");
+  expect(details("remaining")).toContain("164 ¥");
 });
 
 it("не советует тратить при неполном прогнозе", () => {
@@ -66,6 +95,19 @@ it("сравнивает целые иены до и после покупки",
   expect(html).toContain(">1 345 ¥<");
   expect(html).toContain(">345 ¥<");
   expect(html).toContain(">69 ¥<");
+});
+
+it("отделяет превышение ориентира от дефицита и не обещает деньги до поступления", () => {
+  const dailyImpact = { remainingBefore: 164, remainingAfter: 0, excessBefore: 0, excessAfter: 36, pendingGap: 0 };
+  const html = result({ ...preview, amount: 200, dailyImpact });
+  expect(html).toContain("платежи хватит");
+  expect(html).toContain("Сверх ориентира сегодня");
+  expect(html).toContain("36 ¥");
+  expect(html).not.toContain("с завтрашнего дня");
+  expect(html).not.toContain("Максимальный дефицит");
+  const lastDay = result({ ...preview, dailyImpact: { ...dailyImpact, pendingGap: 10 } });
+  expect(lastDay).toContain("может не хватить 10 ¥");
+  expect(lastDay).not.toMatch(/платежи хватит|с завтрашнего дня/);
 });
 
 it("предупреждает о временной нехватке даже при положительном итоге периода", () => {
