@@ -408,7 +408,8 @@ export function TxnTable({
       <ErrorText error={remove.error} />
       {!cols.includes("what") && <ErrorText error={setOwnTransfer.error} />}
       {spendingRule && <SpendingRuleDialog target={{ txn: spendingRule }} categories={catMap} onClose={() => setSpendingRule(null)} />}
-      {similar && <FindSimilar txn={similar} onClose={() => setSimilar(null)} />}
+      {similar && <FindSimilar txn={similar} onClose={() => setSimilar(null)}
+        renderRows={rows => <TxnTable items={rows} compact />} />}
       {repeatSource && <RepeatPlanDialog source={repeatSource} onClose={() => {
         setRepeatSource(null);
         repeatRow.current?.focus();

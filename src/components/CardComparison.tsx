@@ -8,6 +8,7 @@ import { useFine } from "../lib/fine";
 import { formatMoney } from "../lib/money";
 import type { CardProjection, PossiblePayment, PurchaseChoice, PurchaseOptions } from "../lib/purchase";
 import { AccountHistory } from "./AccountForecast";
+import { DailyImpact } from "./DailyImpact";
 import { ErrorText, Modal } from "./Modal";
 import { ReminderForm } from "./Reminders";
 import { useRepeatPlan } from "./TxnRepeatPlan";
@@ -23,7 +24,10 @@ type Props = {
 
 /** Форму повтора открываем только по отдельной кнопке. Учитываем ссылку на
  * уже созданное расписание, в том числе если оно изменилось после проверки. */
-function RepeatPayment({ payment, onClose }: { payment: PossiblePayment; onClose: () => void }) {
+export function RepeatPayment({ payment, onClose }: {
+  payment: Pick<PossiblePayment, "repeatSource" | "payee" | "period" | "date">;
+  onClose: () => void;
+}) {
   const sourceId = payment.repeatSource!;
   const source = useQuery({ queryKey: ["purchaseSource", sourceId], queryFn: () => api.getTransaction(sourceId),
     refetchOnMount: "always", retry: false });
@@ -120,23 +124,26 @@ export function CardComparison({ accounts, choice, money, compare, beforePerDay 
   const gap = scenario.after.firstGap;
   const firstCardGap = first?.after.firstGap;
   const uncertain = incompleteForecast(accounts) || scenario.dateIncomplete;
+  const impact = uncertain ? null : scenario.dailyImpact;
+  const pending = impact?.pendingGap ?? 0;
   const day = scenario.earliestDate;
   const history = accounts.accounts.some(a => a.reconciledOn !== accounts.today || a.reconciliationStale);
   const verdict = gap ? `${formatDate(gap.date)} не хватит ${money(gap.gap)} в общей сумме`
     : firstCardGap ? `${formatDate(firstCardGap.date)} на счёте «${account(first.id).name}» не хватит ${sum(account(first.id))(firstCardGap.gap)}`
     : uncertain ? "Расчёт неполный. Проверьте счета перед покупкой."
+    : pending > 0 ? `До зачисления ожидаемых сегодня денег на платежи может не хватить ${money(pending)}`
     : !accountId ? "Общей суммы достаточно. Счёт покупки не выбран."
     : "На покупку и запланированные платежи хватит по известным данным";
   const totals = [planned.before, planned.after, ...(withSeries ? [withSeries.after] : [])];
   return <div className="purchase-result card-comparison" data-testid="purchase-result">
-    <strong className={gap || firstCardGap || uncertain ? "warn" : "plus"} data-testid="purchase-verdict">{verdict}</strong>
+    <strong className={gap || firstCardGap || uncertain || pending > 0 ? "warn" : "plus"} data-testid="purchase-verdict">{verdict}</strong>
     <div className="purchase-window" data-testid="purchase-window">
       <div>
         <span>Покупка {formatDate(choice.purchaseDate)}{transfer && " · перевод сегодня"}</span>
         <b>{uncertain ? "Недостаточно данных для выбора дня"
           : day ? `Ближайший день по прогнозу — ${day === accounts.today ? "сегодня" : formatDate(day)}`
           : "До конца расчётного периода подходящего дня нет"}</b>
-        {!uncertain && day && day !== accounts.today &&
+        {!uncertain && day && (day !== accounts.today || pending > 0) &&
           <span>В этот день сначала дождитесь поступлений.</span>}
       </div>
       {!uncertain && day && day !== choice.purchaseDate && compare &&
@@ -145,6 +152,8 @@ export function CardComparison({ accounts, choice, money, compare, beforePerDay 
           {day === accounts.today ? "Проверить сегодня" : `Проверить ${formatDate(day)}`}
         </button>}
     </div>
+    {impact && <DailyImpact impact={impact} money={money} future={choice.purchaseDate !== accounts.today}
+      withSeries={!!withSeries} />}
     {history && <p className="hint warn">Не все счета сверены на сегодня. Последняя запись не подтверждает полноту выписки.</p>}
     {accounts.unassigned.length > 0 && <p className="hint warn">Есть платежи без счёта. Учли их только в общей сумме · {accounts.unassigned.map(p => p.title).join(", ")}.</p>}
     {accounts.missingRates.length > 0 && <p className="hint warn">Не хватает курсов для {accounts.missingRates.join(", ")}.</p>}

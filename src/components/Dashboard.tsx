@@ -5,7 +5,7 @@ import { useRef } from "react";
 import { api, type MonthsReport, type Period } from "../lib/api";
 import { addDays, monthTitle, shiftMonth, today } from "../lib/dates";
 import { useMonthOf, useSettings } from "../lib/queries";
-import { MonthsChart } from "../screens/Reports";
+import { MonthsChart } from "./MonthsChart";
 import { BaseMoney as M } from "./Money";
 import { Hint } from "./Hint";
 import { ChartStatus, MissingChartRates } from "./ChartStatus";

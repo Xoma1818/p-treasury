@@ -11,6 +11,8 @@ use crate::error::invalid;
 use crate::{budgets, checks, currencies, reports, subscriptions, time, Result};
 
 pub mod goal;
+mod insights;
+pub use insights::{CalendarReview, ChangeEffect, EffectKind, RepeatStatus};
 
 #[cfg(test)]
 mod tests;
@@ -25,13 +27,17 @@ pub struct HabitsReport {
     pub prev_from: String,
     pub prev_to: String,
     pub has_history: bool,
+    pub statement_gaps: usize,
     pub missing_rates: Vec<String>,
+    /// Общая разница только когда оба периода содержат расходы и известны курсы.
+    pub change: Option<i64>,
     pub categories: Vec<HabitCategory>,
     pub merchants: Vec<MerchantRise>,
     pub small_limit: i64,
     pub small: PurchaseSample,
     pub payday: Option<Payday>,
     pub subscriptions: Vec<subscriptions::Subscription>,
+    pub calendar: Vec<CalendarReview>,
     pub price_rises: Vec<subscriptions::PriceRise>,
 }
 
@@ -46,6 +52,7 @@ pub struct HabitCategory {
     pub frequency_effect: Option<i64>,
     pub check_effect: Option<i64>,
     pub other_effect: i64,
+    pub effects: Vec<ChangeEffect>,
     pub saving: Option<i64>,
     pub annual_saving: Option<i64>,
 }
@@ -183,6 +190,13 @@ struct Receipt {
 struct PeriodData {
     categories: BTreeMap<String, Category>,
     receipts: BTreeMap<String, Receipt>,
+    accounts: BTreeSet<String>,
+}
+
+enum SampleMode<'a> {
+    Report,
+    Categories,
+    Goal(goal::Filter<'a>),
 }
 
 fn collect(
@@ -191,15 +205,19 @@ fn collect(
     to: &str,
     base: &str,
     missing: &mut BTreeSet<String>,
-    goal: Option<goal::Filter<'_>>,
+    mode: SampleMode<'_>,
 ) -> Result<PeriodData> {
+    let goal = match &mode {
+        SampleMode::Goal(filter) => Some(filter),
+        _ => None,
+    };
     // У обычной покупки и первой доли part = 0, дата равна дате списания.
     // Исходная сумма из transactions нужна лишь для этого первого появления.
-    let condition = match &goal {
+    let condition = match goal {
         Some(filter) => filter.scope.condition(conn)?,
         None => "?3 IS NULL".to_owned(),
     };
-    let key = goal.as_ref().map(|filter| filter.scope.key());
+    let key = goal.map(|filter| filter.scope.key());
     let mut stmt = conn.prepare(&format!(
         "SELECT t.date, t.amount, a.currency_code, COALESCE(c.parent_id, c.id),
                 COALESCE(p.name, c.name), t.id, t.split_id, t.payee, t.part,
@@ -216,7 +234,10 @@ fn collect(
     let mut rates = currencies::PeriodRates::new(base);
     while let Some(row) = rows.next()? {
         let date: String = row.get(0)?;
-        let group = if let Some(filter) = &goal {
+        if matches!(mode, SampleMode::Report) {
+            data.accounts.insert(row.get(13)?);
+        }
+        let group = if let Some(filter) = goal {
             if filter.dates.binary_search(&date).is_err() {
                 continue;
             }
@@ -274,7 +295,7 @@ fn collect(
             .get::<_, Option<String>>(6)?
             .map_or_else(|| id.clone(), |split| format!("split:{split}"));
         cat.receipts.insert(key.clone());
-        if goal.is_some() {
+        if !matches!(mode, SampleMode::Report) {
             continue;
         }
         let entry = data.receipts.entry(key).or_default();
@@ -338,6 +359,11 @@ fn category_row(
     let annual_saving = (estimate && monthly)
         .then(|| share(current.purchases, fewer * 12, current.count))
         .transpose()?;
+    let effects = if complete_rates {
+        insights::effects(&previous, &current, frequency_effect, check_effect)?
+    } else {
+        Vec::new()
+    };
     Ok(HabitCategory {
         category_id,
         name: if after.name.is_empty() {
@@ -351,6 +377,7 @@ fn category_row(
         frequency_effect,
         check_effect,
         other_effect: money(i128::from(diff - purchase_diff))?,
+        effects,
         saving,
         annual_saving,
     })
@@ -464,37 +491,61 @@ pub fn report(
     }
     money(i128::from(limit))?;
     let mut missing = BTreeSet::new();
-    let mut previous = collect(conn, &prev_from, &prev_to, &base, &mut missing, None)?;
-    let mut current = collect(conn, from, to, &base, &mut missing, None)?;
+    let previous = collect(
+        conn,
+        &prev_from,
+        &prev_to,
+        &base,
+        &mut missing,
+        SampleMode::Report,
+    )?;
+    let current = collect(conn, from, to, &base, &mut missing, SampleMode::Report)?;
     let has_history = !previous.categories.is_empty();
+    let comparable = has_history && !current.categories.is_empty() && missing.is_empty();
+    let accounts = previous
+        .accounts
+        .union(&current.accounts)
+        .cloned()
+        .collect();
+    let statement_gaps =
+        goal::statement_gaps(conn, &accounts, &prev_from, &prev_to, from, to, today)?;
     let small = sample(current.receipts.values().filter(|r| r.amount <= limit))?;
     let payday = payday(conn, from, to, &current)?;
 
-    // Только серии с покупкой в этом периоде. При заметном росте новая
-    // сумма может выйти за допуск подписки, поэтому проверяем и прежний ряд.
+    // В прошлом показываем серии с покупкой в выбранном периоде. На сегодня
+    // дополнительно проверяем ближайшие списания даже в начале месяца, когда
+    // в текущем месяце ещё не было платежа. Подорожание не дублируем в серии.
     let ids: BTreeSet<_> = current
         .receipts
         .values()
         .filter(|r| r.ids.len() == 1)
         .map(|r| r.ids[0].as_str())
         .collect();
-    let mut recurring = Vec::new();
     let mut price_rises = Vec::new();
     if !ids.is_empty() {
         price_rises = subscriptions::price_rises(conn, to, from, checks::PRICE_MIN_PERCENT)?;
         price_rises.retain(|p| ids.contains(p.transaction_id.as_str()));
-        recurring = subscriptions::list(conn, to)?
+    }
+    let recurring: Vec<_> = if !ids.is_empty() || to == today {
+        subscriptions::list(conn, to)?
             .items
             .into_iter()
-            .filter(|s| s.state == "active" && !s.hidden && s.last_date.as_str() >= from)
+            .filter(|s| s.state == "active" && !s.hidden)
             .filter(|s| {
                 s.payment_ids.last().is_some_and(|id| {
-                    ids.contains(id.as_str())
+                    (ids.contains(id.as_str()) || (to == today && s.last_date.as_str() < from))
                         && !price_rises.iter().any(|r| r.transaction_id == *id)
                 })
             })
-            .collect();
-    }
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let calendar = if to == today {
+        insights::calendar(conn, &recurring, today)?
+    } else {
+        Vec::new()
+    };
     let regular: BTreeSet<_> = recurring
         .iter()
         .flat_map(|s| s.payment_ids.iter().map(String::as_str))
@@ -502,26 +553,23 @@ pub fn report(
         .collect();
     let mut merchants = merchant_rises(&previous, &current, &regular)?;
     merchants.retain(|m| !missing.contains(&m.currency_code));
-    let keys: BTreeSet<_> = current
-        .categories
-        .keys()
-        .chain(previous.categories.keys())
-        .cloned()
-        .collect();
-    let mut categories = Vec::new();
-    for key in keys {
-        let before = previous.categories.remove(&key).unwrap_or_default();
-        let after = current.categories.remove(&key).unwrap_or_default();
-        categories.push(category_row(
-            key,
-            before,
-            after,
-            fewer_visits,
-            kind == "month",
-            missing.is_empty(),
-        )?);
-    }
-    categories.sort_by(|a, b| b.diff.cmp(&a.diff).then_with(|| a.name.cmp(&b.name)));
+    let categories = category_diffs(
+        previous,
+        current,
+        fewer_visits,
+        kind == "month",
+        missing.is_empty(),
+    )?;
+    let change = comparable
+        .then(|| {
+            money(
+                categories
+                    .iter()
+                    .map(|category| i128::from(category.diff))
+                    .sum(),
+            )
+        })
+        .transpose()?;
     Ok(HabitsReport {
         base_currency: base,
         minor_units,
@@ -530,13 +578,92 @@ pub fn report(
         prev_from,
         prev_to,
         has_history,
+        statement_gaps,
         missing_rates: missing.into_iter().collect(),
+        change,
         categories,
         merchants,
         small_limit: limit,
         small,
         payday,
         subscriptions: recurring,
+        calendar,
         price_rises,
+    })
+}
+
+fn category_diffs(
+    mut previous: PeriodData,
+    mut current: PeriodData,
+    fewer_visits: i64,
+    monthly: bool,
+    complete_rates: bool,
+) -> Result<Vec<HabitCategory>> {
+    let keys: BTreeSet<_> = current
+        .categories
+        .keys()
+        .chain(previous.categories.keys())
+        .cloned()
+        .collect();
+    let mut categories = Vec::with_capacity(keys.len());
+    for key in keys {
+        let before = previous.categories.remove(&key).unwrap_or_default();
+        let after = current.categories.remove(&key).unwrap_or_default();
+        categories.push(category_row(
+            key,
+            before,
+            after,
+            fewer_visits,
+            monthly,
+            complete_rates,
+        )?);
+    }
+    categories.sort_by(|a, b| b.diff.cmp(&a.diff).then_with(|| a.name.cmp(&b.name)));
+    Ok(categories)
+}
+
+pub(crate) struct WeekCategories {
+    pub base_currency: String,
+    pub prev_from: String,
+    pub has_history: bool,
+    pub missing_rates: Vec<String>,
+    pub categories: Vec<HabitCategory>,
+}
+
+/// Для недельной сводки не строим подборки магазинов, подписок и дат выплат.
+/// Правила группировки, пересчёта и сравнения совпадают с отчётом «Привычки».
+pub(crate) fn weekly_categories(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    today: &str,
+) -> Result<WeekCategories> {
+    let (prev_from, prev_to) = previous_period(conn, "custom", from, to, today)?;
+    let base_currency = currencies::base_currency(conn)?;
+    let mut missing = BTreeSet::new();
+    let previous = collect(
+        conn,
+        &prev_from,
+        &prev_to,
+        &base_currency,
+        &mut missing,
+        SampleMode::Categories,
+    )?;
+    let current = collect(
+        conn,
+        from,
+        to.min(today),
+        &base_currency,
+        &mut missing,
+        SampleMode::Categories,
+    )?;
+    let has_history = !previous.categories.is_empty();
+    let categories = category_diffs(previous, current, 1, false, missing.is_empty())?;
+    Ok(WeekCategories {
+        base_currency,
+        prev_from,
+        has_history,
+        missing_rates: missing.into_iter().collect(),
+        categories,
     })
 }

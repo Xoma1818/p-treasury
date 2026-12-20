@@ -20,7 +20,7 @@ export function HomeCardsCard() {
   return (
     <div className="card" data-testid="home-cards">
       <h2>Карточки Главной <Hint of="homeCards" /></h2>
-      <p className="hint">Настройте порядок и ширину карточек или примерьте «Пульс 2.0» в предпросмотре.</p>
+      <p className="hint">Настройте порядок и ширину карточек или примерьте «Пульс» в предпросмотре.</p>
       <button type="button" className="btn" onClick={openEditor} disabled={!settings}>Настроить Главную</button>
     </div>
   );
@@ -32,7 +32,7 @@ type EditCards = {
 };
 
 export type HomeVariant = "mine" | "pulse" | "overview";
-const variantLabels: Record<HomeVariant, string> = { mine: "Моя раскладка", pulse: "Пульс 2.0", overview: "Обзор" };
+const variantLabels: Record<HomeVariant, string> = { mine: "Моя раскладка", pulse: "Пульс", overview: "Обзор" };
 
 export function HomeLayoutTools({ layout, edit, saveButton, variant, preview, sameLayout, onSelect, onPreview }: {
   layout: HomeLayout;
@@ -81,7 +81,7 @@ export function HomeLayoutTools({ layout, edit, saveButton, variant, preview, sa
         )}
         <button type="button" className="btn" data-testid={preview ? "home-preview-edit" : "home-preview-open"}
           disabled={edit.busy} onClick={() => onPreview(!preview)}>
-          <Columns2 size={16} aria-hidden="true" /> {preview ? "К редактированию" : layout.composition === "pulse" ? "Сравнить раскладки" : "Примерить «Пульс 2.0»"}
+          <Columns2 size={16} aria-hidden="true" /> {preview ? "К редактированию" : layout.composition === "pulse" ? "Сравнить раскладки" : "Примерить «Пульс»"}
         </button>
         {!preview && (
           <>

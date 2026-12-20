@@ -1,19 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { CategoryMark } from "../components/CategoryMark";
 import { ChartStatus, MissingChartRates } from "../components/ChartStatus";
 import { HabitGoalDialog, HabitGoalHistory, HabitGoalPanel } from "../components/HabitGoal";
 import { HabitAmountTable } from "../components/HabitGoalTable";
 import { plural } from "../components/Dashboard";
-import { BaseMoney as M, Money } from "../components/Money";
-import { api, SUB_PERIODS, type Period } from "../lib/api";
+import { BaseMoney as M } from "../components/Money";
+import { api, type Period } from "../lib/api";
 import { formatDate, today } from "../lib/dates";
-import type { HabitCategory, HabitsReport } from "../lib/habits";
+import { habitExpenses, type HabitCategory, type HabitsReport } from "../lib/habits";
 import type { GoalDraft } from "../lib/habitGoal";
 import { amountToInput, parseAmount } from "../lib/money";
+import { useModules } from "../lib/modules";
 import { useSettings } from "../lib/queries";
 import type { ReportContext, TxnJump } from "../lib/store";
 import { currentBudgetGeneration, watchBudgetGeneration } from "../lib/uiPrefs";
+import { HabitBreakdown, HabitHighlights, HabitPace, HabitRecurring } from "./HabitReportInsights";
 import "./habitReport.css";
 
 type Options = NonNullable<ReportContext["habits"]>;
@@ -40,6 +42,10 @@ export function HabitReport(props: Props) {
 function BudgetHabits({ period, kind, options = {}, update, openOperations, showSubscriptions, generation }: Props & { generation: number }) {
   const now = today();
   const future = period.start > now;
+  const settings = useSettings();
+  const visible = !settings.isError && settings.data?.hide_amounts === "0";
+  const forecast = useModules().on("forecast");
+  const categorySelect = useRef<HTMLSelectElement>(null);
   const fewer = options.fewerVisits ?? 2;
   const [draft, setDraft] = useState<GoalDraft | null>(null);
   const goal = useQuery({
@@ -55,10 +61,14 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
   const saved = goal.isError ? undefined : goal.data;
   const category = r?.categories.find(c => c.categoryId === options.categoryId) ?? r?.categories[0];
   const compare = r?.hasHistory === true && !r.missingRates.length;
-  const savings = r && compare && r.categories.some(c => c.current.count > 0)
+  const savings = r && compare && visible && r.change != null && !r.statementGaps && r.categories.some(c => c.current.count > 0)
     ? r.categories.filter(c => c.diff < 0 && c.current.purchases < c.previous.purchases)
     : [];
   const select = (categoryId: string) => update({ ...options, categoryId });
+  const inspect = (categoryId: string) => {
+    select(categoryId);
+    requestAnimationFrame(() => categorySelect.current?.focus());
+  };
   return (
     <section className="habit-report" data-testid="report-habits" aria-label="Привычки">
       {goal.error && <p className="error" role="alert">Не удалось загрузить цель. {String(goal.error)}{" "}
@@ -70,6 +80,10 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
       {future ? <p className="muted reports-status">Этот период ещё не начался. Выберите более ранние даты.</p>
         : <ChartStatus query={query.isError ? { ...query, data: undefined } : query} loading="Считаем чеки и сравниваем периоды…" />}
       {r && <MissingChartRates rates={r.missingRates} />}
+      {r && r.statementGaps > 0 && <p className="warn" role="status">
+        На {r.statementGaps} {plural(r.statementGaps, "счёте", "счетах", "счетах")} выписка может быть неполной.
+        Проверьте границы выписки и наличие операций за оба периода. Сравниваем только записанные операции.
+      </p>}
       {r && !category && <p className="muted reports-status">
         {r.missingRates.length ? "Пока нет расходов с известным курсом." : "В обоих периодах нет расходов."}
         {saved === null && <button type="button" className="btn small habit-goal-start" data-testid="habit-goal-open"
@@ -77,19 +91,22 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
       </p>}
       {r && category && <>
         <div className="card">
+          <h2>Что изменилось в расходах</h2>
+          <p className="muted">{dateRange(r.prevFrom, r.prevTo)} → {dateRange(r.from, r.to)}</p>
+          {!r.hasHistory && <p className="hint">За предыдущий период нет расходов для сравнения. Показываем покупки за выбранные даты.</p>}
+          {compare && r.change == null && <p className="hint">За выбранный период пока нет расходов. Проверьте полноту истории перед сравнением.</p>}
+          {compare && visible && <HabitHighlights data={r} current={category} select={inspect} openOperations={openOperations} />}
           <div className="habit-header">
-            <h2>Что изменилось в расходах</h2>
+            <h3>Разбор по категории</h3>
             <label>
               <CategoryMark id={category.categoryId} size={24} />
-              <select aria-label="Категория расходов" value={category.categoryId} onChange={e => select(e.target.value)}>
+              <select ref={categorySelect} aria-label="Категория расходов" value={category.categoryId} onChange={e => select(e.target.value)}>
                 {r.categories.map(c => <option value={c.categoryId} key={c.categoryId}>{c.name}</option>)}
               </select>
             </label>
           </div>
-          <p className="muted">{dateRange(r.prevFrom, r.prevTo)} → {dateRange(r.from, r.to)}</p>
-          {!r.hasHistory && <p className="hint">За предыдущий период нет расходов для сравнения. Показываем покупки за выбранные даты.</p>}
           <div className="habit-columns">
-            <Change data={r} category={category} compare={compare} openOperations={openOperations} />
+            <Change data={r} category={category} compare={compare} visible={visible} openOperations={openOperations} />
             <div className="habit-scenario">
               <h3>Если покупать реже</h3>
               <label>На сколько покупок меньше
@@ -117,13 +134,16 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
             <div className="habit-lower">
               <h3>Где потратили меньше</h3>
               <div>{savings.map(c => (
-                <button type="button" className="chip-btn" key={c.categoryId} onClick={() => select(c.categoryId)} aria-pressed={c === category}>
+                <button type="button" className="chip-btn" key={c.categoryId} onClick={() => inspect(c.categoryId)} aria-pressed={c === category}>
                   <CategoryMark id={c.categoryId} /> {c.name} <M amount={c.diff} signed />
                 </button>
               ))}</div>
             </div>
           )}
         </div>
+      </>}
+      {visible && forecast && r?.to === now && <HabitPace generation={generation} date={now} />}
+      {r && category && <>
         <div className="habit-columns">
           <SmallExpenses data={r} setLimit={smallLimit => update({ ...options, smallLimit })} openOperations={openOperations} />
           <div className="card">
@@ -152,39 +172,31 @@ function BudgetHabits({ period, kind, options = {}, update, openOperations, show
             </ul> : <p className="muted">Пока нет получателей с таким изменением.</p>}
             <p className="hint">Показываем рост более чем на 5 %, если в каждом периоде было хотя бы два чека в одной валюте. Могли измениться цены или состав покупки.</p>
           </div>
-          {showSubscriptions && <Recurring data={r} openOperations={openOperations} />}
+          {showSubscriptions && visible && <HabitRecurring data={r} current={r.to === now} openOperations={openOperations} />}
         </div>
       </>}
+      {r && !category && showSubscriptions && visible && r.to === now && r.subscriptions.length > 0 &&
+        <HabitRecurring data={r} current openOperations={openOperations} />}
     </section>
   );
 }
 
-function Change({ data, category, compare, openOperations }: {
-  data: HabitsReport; category: HabitCategory; compare: boolean; openOperations: OpenOperations;
+function Change({ data, category, compare, visible, openOperations }: {
+  data: HabitsReport; category: HabitCategory; compare: boolean; visible: boolean; openOperations: OpenOperations;
 }) {
-  const { previous: a, current: b, frequencyEffect, checkEffect, otherEffect, diff } = category;
+  const { previous: a, current: b } = category;
   const total = (before: boolean) => {
     const source = before ? "habit-previous" : "habit-current";
     return <button type="button" className="link" data-report-source={source}
       title={before ? "Показать расходы прошлого периода" : "Показать расходы выбранного периода"}
-      onClick={() => openOperations({
-        dateFrom: before ? data.prevFrom : data.from,
-        dateTo: before ? data.prevTo : data.to,
-        categoryId: category.categoryId, counted: true, types: ["expense"],
-      }, source)}><M amount={before ? a.total : b.total} /></button>;
+      onClick={() => openOperations(habitExpenses(data, before, category.categoryId), source)}>
+      <M amount={before ? a.total : b.total} currencyCode={data.baseCurrency} wholeUnits={false} />
+    </button>;
   };
   return (
     <div>
       <HabitAmountTable previous={compare ? a : undefined} current={b} total={total} currency={data.baseCurrency} />
-      {compare && <p data-testid="habit-change">
-        {diff === 0 ? "Расходы не изменились." : <>Потратили на <strong><M amount={Math.abs(diff)} /></strong> {diff > 0 ? "больше" : "меньше"}.</>}
-        {frequencyEffect != null && checkEffect != null ? <>
-          {frequencyEffect !== 0 && <> За счёт числа покупок <M amount={frequencyEffect} signed />.</>}
-          {checkEffect !== 0 && <> За счёт среднего чека <M amount={checkEffect} signed />.</>}
-          {b.count > 0 && checkEffect === 0 && " Средний чек тот же."}
-        </> : " В прошлом периоде покупок не было."}
-        {otherEffect !== 0 && <> Остальные изменения составили <M amount={otherEffect} signed />.</>}
-      </p>}
+      {compare && visible && data.change != null && <HabitBreakdown category={category} currency={data.baseCurrency} />}
       <p className="hint">Нажмите на расходы, чтобы открыть операции. Средний чек считается по покупкам в категории до возвратов. Разбитый чек и покупка на несколько месяцев учитываются один раз, в день оплаты.</p>
     </div>
   );
@@ -223,36 +235,6 @@ function SmallExpenses({ data, setLimit, openOperations }: {
         <button className="btn" type="submit" disabled={!valid || limit === data.smallLimit}>Пересчитать</button>
         {!valid && <span className="error" role="alert">Укажите сумму больше нуля.</span>}
       </form>}
-    </div>
-  );
-}
-
-function Recurring({ data, openOperations }: { data: HabitsReport; openOperations: OpenOperations }) {
-  return (
-    <div className="card">
-      <h2>Проверить подписки</h2>
-      {data.priceRises.length || data.subscriptions.length ? (
-        <ul>
-          {data.priceRises.map(p => {
-            const source = `habit-rise-${p.transactionId}`;
-            const currency = { symbol: p.currencySymbol, minorUnits: p.minorUnits };
-            return <li key={source}>
-              <button type="button" className="link" data-report-source={source} onClick={() => openOperations({ paymentIds: [p.transactionId] }, source)}>{p.payee}</button>
-              <span><Money amount={p.oldAmount} {...currency} /> → <Money amount={p.newAmount} {...currency} /></span>
-              <small className="muted">Платёж {SUB_PERIODS[p.period]} вырос {formatDate(p.date)}</small>
-            </li>;
-          })}
-          {data.subscriptions.map(s => {
-            const source = `habit-series-${s.currencyCode}-${s.key}`;
-            return <li key={source}>
-              <button type="button" className="link" data-report-source={source} onClick={() => openOperations({ paymentIds: s.paymentIds }, source)}>{s.payee}</button>
-              <span><Money amount={s.amount} currencyCode={s.currencyCode} symbol={s.currencySymbol} minorUnits={s.minorUnits} /> {SUB_PERIODS[s.period]}</span>
-              <small className="muted">{s.count} {plural(s.count, "платёж", "платежа", "платежей")} в найденной серии · последний {formatDate(s.lastDate)}</small>
-            </li>;
-          })}
-        </ul>
-      ) : <p className="muted">Регулярных платежей с покупкой в этом периоде не найдено.</p>}
-      <p className="hint">Похожие списания могут оказаться подписками. Проверьте, какими сервисами вы ещё пользуетесь.</p>
     </div>
   );
 }

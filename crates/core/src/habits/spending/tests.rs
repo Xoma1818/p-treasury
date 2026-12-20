@@ -6,6 +6,7 @@ use crate::storage::Storage;
 use crate::transactions::{self, TxnInput};
 use crate::{categories, debts, settings};
 
+mod explanations;
 mod progress;
 
 fn setup() -> (Storage, String) {
@@ -605,6 +606,31 @@ fn full_receipt_once_parts_refund_and_debt_interest_follow_reports() {
     );
     assert_eq!((food.current.count, food.current.purchases), (1, 12_345));
     assert_eq!((food.current.total, food.current.refunds), (13_333, 2_345));
+    assert!(food.effects.contains(&ChangeEffect {
+        kind: EffectKind::Refunds,
+        amount: -2_345
+    }));
+    assert!(food.effects.contains(&ChangeEffect {
+        kind: EffectKind::Allocation,
+        amount: 9_999
+    }));
+    assert_eq!(
+        food.effects.iter().map(|e| e.amount).sum::<i64>(),
+        food.diff
+    );
+    let rows = transactions::Filter {
+        category_id: Some(food.category_id.clone()),
+        date_from: Some(r.from.clone()),
+        date_to: Some(r.to.clone()),
+        types: vec!["expense".into()],
+        counted: true,
+        ..Default::default()
+    };
+    let journal = transactions::sum_filter(c, &rows).unwrap();
+    assert_eq!((journal.count, journal.expense), (3, food.current.total));
+    let visible = transactions::list_all(c, &rows).unwrap();
+    assert!(visible.iter().any(|t| t.id == id));
+    assert!(visible.iter().any(|t| t.refund && t.date == "2026-12-07"));
     assert_eq!(
         food.diff,
         food.frequency_effect.unwrap() + food.check_effect.unwrap() + food.other_effect
@@ -615,6 +641,13 @@ fn full_receipt_once_parts_refund_and_debt_interest_follow_reports() {
         .find(|r| r.current.interest > 0)
         .unwrap();
     assert_eq!((interest.current.total, interest.current.count), (2_500, 0));
+    assert_eq!(
+        interest.effects,
+        [ChangeEffect {
+            kind: EffectKind::Interest,
+            amount: 2_500
+        }]
+    );
     assert_eq!(r.small.amount, 12_345);
     assert!(r.payday.is_none());
     let expected = reports::period_summary(c, &r.from, &r.to).unwrap().expense;
@@ -689,11 +722,14 @@ fn same_payee_different_currencies_rates_and_missing_rates() {
     let incomplete = november(c);
     assert_eq!(incomplete.missing_rates, ["USD"]);
     assert_eq!(incomplete.categories[0].saving, None);
+    assert_eq!(incomplete.change, None);
+    assert!(incomplete.categories[0].effects.is_empty());
     currencies::set_rate(c, "2026-10-01", "USD", "RUB", "90").unwrap();
     currencies::set_rate(c, "2026-11-01", "USD", "RUB", "100").unwrap();
     let r = november(c);
     assert_eq!(r.categories[0].previous.total, 300_000);
     assert_eq!(r.categories[0].current.total, 340_000);
+    assert_eq!(r.change, Some(40_000));
     assert_eq!(r.merchants.len(), 1);
     assert_eq!(r.merchants[0].currency_code, "RUB");
     assert_eq!(

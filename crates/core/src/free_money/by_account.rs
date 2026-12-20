@@ -57,27 +57,85 @@ impl AccountForecast {
     /// Расходы по дате списания на тех же счетах, что и начальный остаток.
     /// Весь чек входит один раз, независимо от распределения в бюджете.
     /// Возврат уменьшает расход, его излишек уже есть на счёте.
-    fn spent_today(&self, conn: &Connection) -> Result<Option<i64>> {
+    fn spent_today(&self, conn: &Connection) -> Result<Option<(i64, Vec<DailyRow>)>> {
         let included: HashSet<_> = self.accounts.iter().map(|a| a.id.as_str()).collect();
         let mut stmt = conn.prepare_cached(
-            "SELECT t.account_id, a.currency_code, CASE WHEN t.refund THEN -t.amount ELSE t.amount END
-             FROM counted_transactions t JOIN accounts a ON a.id = t.account_id
-             WHERE t.status = 'cleared' AND t.date = ?1 AND (t.type = 'expense' OR t.refund = 1)",
+            "SELECT t.id, t.account_id, a.name, a.currency_code, t.amount, t.refund,
+                    coalesce(nullif(trim(t.payee), ''), c.name, ''), t.split_id IS NOT NULL,
+                    t.type='transfer' OR t.unpaired_own_transfer,
+                    t.id IN (SELECT id FROM analytics_excluded_transactions),
+                    t.debt_id IS NOT NULL, t.refund_of IS NOT NULL,
+                    coalesce(c.spending_excluded,0) OR coalesce(parent.spending_excluded,0)
+             FROM transactions t JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN categories c ON c.id=t.category_id
+             LEFT JOIN categories parent ON parent.id=c.parent_id
+             WHERE t.status='cleared' AND t.date=?1
+               AND (t.type IN ('expense','transfer') OR t.refund OR t.unpaired_own_transfer)
+             ORDER BY t.id DESC",
         )?;
         let mut rows = stmt.query([&self.today])?;
         let mut rates = currencies::PeriodRates::new(&self.base_currency);
         let mut spent = 0i128;
+        let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
-            if included.contains(row.get::<_, String>(0)?.as_str()) {
-                let currency: String = row.get(1)?;
-                let Some(value) = rates.convert(conn, row.get(2)?, &currency, &self.today)? else {
+            let currency: String = row.get(3)?;
+            let amount = exact(i128::from(row.get::<_, i64>(4)?))?;
+            let refund: bool = row.get(5)?;
+            let reason = if row.get(8)? {
+                Some(if row.get(10)? { "debt" } else { "transfer" })
+            } else if !included.contains(row.get::<_, String>(1)?.as_str()) {
+                Some("account")
+            } else if row.get(9)? {
+                Some(if row.get(12)? {
+                    "category"
+                } else if row.get(11)? {
+                    "purchase"
+                } else {
+                    "excluded"
+                })
+            } else {
+                None
+            };
+            let counted = if reason.is_none() {
+                let signed = if refund { -amount } else { amount };
+                let Some(value) = rates.convert(conn, signed, &currency, &self.today)? else {
                     return Ok(None);
                 };
                 spent += i128::from(value);
-            }
+                Some(exact(i128::from(value))?)
+            } else {
+                None
+            };
+            entries.push(DailyRow {
+                id: row.get(0)?,
+                account: row.get(2)?,
+                title: row.get(6)?,
+                split: row.get(7)?,
+                refund,
+                currency,
+                amount,
+                counted,
+                reason,
+            });
         }
-        Ok(Some(exact(spent.max(0))?))
+        Ok(Some((exact(spent.max(0))?, entries)))
     }
+}
+
+/// Строка движения, включая исключённые операции. Сумма учёта со знаком
+/// в основной валюте, исходная — в валюте счёта. Части чека не суммируем
+/// повторно, у каждой может быть собственная категория и отметка учёта.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DailyRow {
+    pub id: String,
+    pub account: String,
+    pub title: String,
+    pub split: bool,
+    pub refund: bool,
+    pub currency: String,
+    pub amount: i64,
+    pub counted: Option<i64>,
+    pub reason: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,11 +145,11 @@ pub struct DailyPlan {
     pub spent: i64,
     pub remaining: i64,
     pub limiting_date: String,
+    pub rows: Vec<DailyRow>,
     /// Свободный остаток на конец каждого дня без условных ежедневных трат.
     /// Фактические списания за сегодня уже учтены в остатках.
     pub free_by_day: Vec<i64>,
     /// После резервов и обязательных платежей сегодня, до ожидаемых поступлений.
-    #[serde(skip)]
     pub(crate) before_inflows: i64,
 }
 
@@ -191,9 +249,22 @@ impl Schedule {
         if forecast.incomplete() {
             return Ok(None);
         }
-        let Some(spent) = forecast.spent_today(conn)? else {
+        let Some((spent, rows)) = forecast.spent_today(conn)? else {
             return Ok(None);
         };
+        let mut plan = self.daily_budget(free, reserve, spent)?;
+        plan.rows = rows;
+        Ok(Some(plan))
+    }
+
+    /// Повторная примерка с дополнительными платежами меняет расписание,
+    /// но использует те же фактические списания за сегодня.
+    pub(super) fn daily_budget(
+        &self,
+        free: &FreeMoney,
+        reserve: i128,
+        spent: i64,
+    ) -> Result<DailyPlan> {
         let today = crate::time::parse_date(&free.today)?;
         let mut balance = i128::from(free.liquid) + i128::from(spent) - reserve;
         // Пока поступления за сегодня только ожидаются, оставляем деньги
@@ -222,14 +293,15 @@ impl Schedule {
             }
         }
         let amount = exact(limit)?;
-        Ok(Some(DailyPlan {
+        Ok(DailyPlan {
             amount,
             spent,
             remaining: (amount - spent).max(0),
             limiting_date,
+            rows: Vec::new(),
             free_by_day,
             before_inflows: exact(i128::from(free.liquid) - reserve - due)?,
-        }))
+        })
     }
 
     pub(super) fn total(

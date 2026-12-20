@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-const NEAR_DAYS: i64 = 3;
+pub(crate) const NEAR_DAYS: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,17 +38,17 @@ pub struct Similar {
     pub amount: i64,
 }
 
-struct Actual {
+pub(crate) struct Actual {
     id: String,
-    date: NaiveDate,
+    pub(crate) date: NaiveDate,
     currency: String,
-    payment: Similar,
+    pub(crate) payment: Similar,
 }
 
 /// В остатке есть и исключённые из аналитики расходы. Получатель и валюта
 /// определяют серию даже при смене карты. Даты раньше срока нужны для
 /// предупреждения о возможном совпадении, а не для повторного вычитания.
-fn paid(conn: &Connection, today: NaiveDate) -> Result<Vec<Actual>> {
+pub(crate) fn paid(conn: &Connection, today: NaiveDate) -> Result<Vec<Actual>> {
     let mut stmt = conn.prepare(
         "SELECT coalesce(t.split_id,t.id), t.date, sum(t.amount), trim(t.payee), t.account_id, a.name, a.currency_code
          FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -81,7 +81,11 @@ fn paid(conn: &Connection, today: NaiveDate) -> Result<Vec<Actual>> {
 }
 
 /// Для 31-го числа сохраняем исходный день при переходе через февраль.
-fn dates(s: &subscriptions::Subscription, today: &str, until: &str) -> Result<Vec<NaiveDate>> {
+pub(crate) fn dates(
+    s: &subscriptions::Subscription,
+    today: &str,
+    until: &str,
+) -> Result<Vec<NaiveDate>> {
     let start = time::parse_date(today)?;
     let end = time::parse_date(until)?;
     let last = time::parse_date(&s.last_date)?;
@@ -104,7 +108,7 @@ fn dates(s: &subscriptions::Subscription, today: &str, until: &str) -> Result<Ve
     Ok(dates)
 }
 
-fn calendar_match(
+pub(crate) fn calendar_match(
     s: &subscriptions::Subscription,
     account: &str,
     date: NaiveDate,
@@ -139,6 +143,28 @@ fn calendar_match(
         }
     }
     Ok((false, similar))
+}
+
+pub(crate) fn actual_match<'a>(
+    s: &subscriptions::Subscription,
+    account: &str,
+    date: NaiveDate,
+    actuals: &'a [Actual],
+) -> Option<&'a Actual> {
+    actuals
+        .iter()
+        .filter(|a| {
+            a.currency == s.currency_code
+                && (date - a.date).num_days().abs() <= NEAR_DAYS
+                && a.payment.title.to_lowercase() == s.key
+        })
+        .min_by_key(|a| {
+            (
+                a.date != date,
+                a.payment.amount != s.amount,
+                a.payment.account_id.as_deref() != Some(account),
+            )
+        })
 }
 
 pub(super) fn find(
@@ -187,20 +213,7 @@ pub(super) fn find(
         let mut pending = Vec::new();
         for date in dates {
             let (scheduled, mut similar) = calendar_match(&s, &account, date, schedule)?;
-            let actual = actuals
-                .iter()
-                .filter(|a| {
-                    a.currency == s.currency_code
-                        && (date - a.date).num_days() <= NEAR_DAYS
-                        && a.payment.title.to_lowercase() == s.key
-                })
-                .min_by_key(|a| {
-                    (
-                        a.date != date,
-                        a.payment.amount != amount,
-                        a.payment.account_id.as_ref() != Some(&account),
-                    )
-                });
+            let actual = actual_match(&s, &account, date, &actuals);
             let paid = actual.filter(|a| a.date == date && a.payment.amount == amount);
             if paid.is_some() {
                 similar = None;

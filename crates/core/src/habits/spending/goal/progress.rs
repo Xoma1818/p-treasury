@@ -1,4 +1,4 @@
-use super::super::{add, collect, money, share, PeriodData, Spending};
+use super::super::{add, collect, money, share, PeriodData, SampleMode, Spending};
 use super::{coverage, Checkpoint, Filter, HabitGoal, Plan, Scope, DAYS};
 use crate::error::invalid;
 use crate::{currencies, time, Result};
@@ -55,7 +55,7 @@ fn load(
         last,
         base,
         &mut BTreeSet::new(),
-        Some(Filter {
+        SampleMode::Goal(Filter {
             scope,
             dates,
             include_ids,

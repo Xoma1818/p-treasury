@@ -92,8 +92,119 @@ fn daily_plan_checks_quiet_days_and_restores_actual_spending_only_once() {
         (daily.amount, daily.spent, daily.remaining),
         (20_000, 5_001, 14_999)
     );
+    assert!(p.daily_impact.is_none());
+    assert_eq!(daily.rows.len(), 4);
+    assert_eq!(
+        daily.rows.iter().filter_map(|row| row.counted).sum::<i64>(),
+        daily.spent
+    );
+    assert!(daily
+        .rows
+        .iter()
+        .any(|r| r.id == spread && r.counted == Some(2_001)));
+    assert!(daily
+        .rows
+        .iter()
+        .any(|r| r.refund && r.counted == Some(-500)));
+    assert!(daily
+        .rows
+        .iter()
+        .any(|r| r.reason == Some("transfer") && r.counted.is_none()));
     let check = pay(c, &card, 50_000, None, vec![]).unwrap();
     assert_eq!(check.daily_plan, Some(daily));
+    assert_eq!(
+        check.daily_impact,
+        check.choice.unwrap().planned.daily_impact
+    );
+    let impact = check.daily_impact.unwrap();
+    assert_eq!(check.shortfall, 0);
+    assert_eq!(
+        (impact.remaining_before, impact.remaining_after),
+        (14_999, 0)
+    );
+    assert_eq!((impact.excess_before, impact.excess_after), (0, 35_001));
+    assert_eq!(
+        (impact.tomorrow_before, impact.tomorrow_after),
+        (Some(27_499), Some(2_499))
+    );
+    assert_eq!(impact.pending_gap, 0);
+    assert_eq!(c.total_changes(), changes);
+}
+
+#[test]
+fn daily_rows_separate_non_forecast_and_excluded_spending_and_use_today_rate() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 100_000);
+    let cash = acc(c, "Наличные", "cash", 30_000);
+    let euro = accounts::create(c, &accounts::tests::input("Евро", "debit", "EUR", 500)).unwrap();
+    currencies::set_rate(c, "2026-10-31", "EUR", "RUB", "99").unwrap();
+    currencies::set_rate(c, DAY, "EUR", "RUB", "100").unwrap();
+    let converted = cleared(c, "expense", DAY, &euro, 123);
+    let hidden = cleared(c, "expense", DAY, &card, 5_000);
+    let outside = cleared(c, "expense", DAY, &cash, 600);
+    transactions::set_spending_excluded(c, &hidden, true).unwrap();
+    forecast::set_excluded_accounts(c, &[cash]).unwrap();
+    let changes = c.total_changes();
+    let daily = preview_purchase(c, DAY, None, None)
+        .unwrap()
+        .daily_plan
+        .unwrap();
+    assert_eq!(daily.spent, 12_300);
+    assert_eq!(daily.rows.len(), 3);
+    assert!(daily
+        .rows
+        .iter()
+        .any(|r| r.id == converted && r.amount == 123 && r.counted == Some(12_300)));
+    assert!(daily
+        .rows
+        .iter()
+        .any(|r| r.id == hidden && r.reason == Some("excluded") && r.counted.is_none()));
+    assert!(daily
+        .rows
+        .iter()
+        .any(|r| r.id == outside && r.reason == Some("account") && r.counted.is_none()));
+    assert_eq!(c.total_changes(), changes);
+}
+
+#[test]
+fn purchase_without_a_card_spends_today_or_reserves_a_future_price_once() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let cash = acc(c, "Наличные", "cash", 90_000);
+    planned(c, "income", "2026-11-04", &cash, 250_000);
+    let changes = c.total_changes();
+    let now = preview_purchase(c, DAY, Some(30_000), Some("RUB")).unwrap();
+    let now = now.daily_impact.unwrap();
+    assert_eq!((now.remaining_before, now.remaining_after), (30_000, 0));
+    assert_eq!(
+        (now.tomorrow_before, now.tomorrow_after),
+        (Some(45_000), Some(30_000))
+    );
+    assert_eq!(now.excess_after, 0);
+    let later = preview_card_purchase(
+        c,
+        DAY,
+        Some(30_000),
+        Some("RUB"),
+        Some(&PurchaseOptions {
+            account_id: None,
+            purchase_date: Some("2026-11-03".into()),
+            transfer: None,
+            include_series: vec![],
+        }),
+    )
+    .unwrap();
+    assert_eq!(later.after_free, 60_000);
+    let later = later.choice.unwrap().planned.daily_impact.unwrap();
+    assert_eq!(
+        (later.remaining_before, later.remaining_after),
+        (30_000, 20_000)
+    );
+    assert_eq!(later.tomorrow_after, now.tomorrow_after);
+    assert_eq!(later.excess_after, 0);
     assert_eq!(c.total_changes(), changes);
 }
 
@@ -112,6 +223,15 @@ fn pending_income_today_cannot_fund_spending_before_a_payment() {
     assert_eq!(daily.free_by_day, [11_000]);
     assert_eq!(daily.before_inflows, 1_000);
     assert_eq!((daily.amount, daily.remaining), (1_000, 1_000));
+    let impact = pay(c, &card, 1_200, None, vec![])
+        .unwrap()
+        .daily_impact
+        .unwrap();
+    assert_eq!((impact.pending_gap, impact.excess_after), (200, 200));
+    assert_eq!(
+        (impact.tomorrow_before, impact.tomorrow_after),
+        (None, None)
+    );
     cleared(c, "expense", DAY, &card, 1_001);
     let p = preview_purchase(c, DAY, None, None).unwrap();
     let daily = p.daily_plan.unwrap();
@@ -336,6 +456,9 @@ fn choice_keeps_total_and_checks_source_and_target_down_to_one_kopeck() {
     assert_eq!(pa.before.free_minimum, 820_000);
     assert_eq!(pa.after, pb.after);
     assert_eq!(pa.after, moved.after);
+    assert!(pa.daily_impact.is_some());
+    assert_eq!(pa.daily_impact, pb.daily_impact);
+    assert_eq!(pa.daily_impact, moved.daily_impact);
     assert_eq!(
         (pa.after.free_closing, pa.after.free_minimum),
         (750_000, 750_000)
@@ -454,6 +577,14 @@ fn unknowns_prevent_suggestions_and_rejected_options_leave_every_balance_intact(
     assert_eq!(missing.before.missing_rates, ["EUR"]);
     assert_eq!(missing.today_available, None);
     assert!(missing.daily_plan.is_none());
+    assert!(missing.daily_impact.is_none());
+    assert!(missing
+        .choice
+        .as_ref()
+        .unwrap()
+        .planned
+        .daily_impact
+        .is_none());
     assert!(missing.choice.as_ref().unwrap().planned.date_incomplete);
     assert!(missing.choice.unwrap().planned.sources.is_empty());
     currencies::set_rate(c, DAY, "EUR", "RUB", "100").unwrap();
@@ -527,6 +658,11 @@ fn possible_charge_requires_consent_and_cannot_repeat_an_exact_or_stale_match() 
     assert_eq!(card(&chosen.planned, &b).minimum, 20_000);
     assert_eq!(card(&extra, &b).minimum, -20_000);
     assert_eq!(extra.after.free_closing, -20_000);
+    let regular = chosen.planned.daily_impact.unwrap();
+    let adjusted = extra.daily_impact.unwrap();
+    assert!(regular.tomorrow_after.unwrap() > 0);
+    assert_eq!(adjusted.tomorrow_after, Some(0));
+    assert!(adjusted.remaining_before < regular.remaining_before);
     let future = preview_card_purchase(
         c,
         DAY,

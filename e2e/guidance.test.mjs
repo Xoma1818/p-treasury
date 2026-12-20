@@ -74,6 +74,25 @@ test("Ориентир до зарплаты, недельная сводка, �
   await text("pace-projection", /общей суммы хватит/);
   await assertReadable(browser, "Активная вкладка", byTest("guide-pace"));
   await capture(browser, "guidance-outlook");
+  await tap("pace-open-receipts");
+  const firstReceipt = byTest("pace-receipts") + ' input[type="checkbox"]';
+  await browser.$(firstReceipt).waitForDisplayed();
+  await press(browser, firstReceipt);
+  // По-прежнему делим на 28 дней, 2 700 / 28 = 96,43.
+  await text("pace-comparison", /В среднем за день\s*96,43\s*₽/);
+  await text("pace-comparison", /убрали\s*100\s*₽/);
+  await text("pace-projection", /В среднем за день\s*100\s*₽/);
+  await capture(browser, "guidance-comparison");
+  await tap("pace-reset");
+  await text("pace-comparison", /Отметьте разовые покупки/);
+  assert.equal(await browser.$(firstReceipt).isSelected(), false);
+  await press(browser, firstReceipt);
+  await text("pace-comparison", /96,43\s*₽/);
+  await close();
+  await tap("outlook-open");
+  await text("pace-projection", /В среднем за день\s*100\s*₽/);
+  assert.equal(await browser.$(byTest("pace-comparison")).isExisting(), false);
+  assert.deepEqual(await ledger(), before);
   await close();
   await clickMoreChoice(browser, await browser.$(byTest("nav-guidance")));
   await text("guidance", /Актуальность счетов[\s\S]*Карта[\s\S]*последняя операция/);

@@ -33,6 +33,8 @@ const choice: PurchaseChoice = {
   accountId: "a", transfer: null, possible: [], included: [], withSeries: null,
   planned: {
     earliestDate: null, dateIncomplete: false,
+    dailyImpact: { remainingBefore: 164_000, remainingAfter: 94_000, excessBefore: 0, excessAfter: 0,
+      tomorrowBefore: 205_000, tomorrowAfter: 187_500, pendingGap: 0 },
     before: projection(1_000_000, 820_000, tomorrow), after: projection(930_000, 750_000, tomorrow),
     afterPerDay: 150_000, alternatives: ["b"], sources: ["b"],
     accounts: [
@@ -50,6 +52,8 @@ it("различает общую сумму, риск на карте, посл
   const html = render();
   expect(html).toContain("02.11.2026 на счёте «Первая карта» не хватит 500 ₽");
   expect(html).toContain("7 500 ₽");
+  expect(html).toContain("1 875 ₽");
+  expect(html).toContain("940 ₽");
   expect(html).toContain("Сравнить с «Вторая карта»");
   expect(html).toContain("Примерить перевод 500 ₽");
   expect(html).toContain("Сверено на 28.10.2026 · Последняя запись 31.10.2026");
@@ -76,7 +80,7 @@ it("при неполном прогнозе не выдаёт достаточ�
   expect(html).toContain("Расчёт неполный");
   expect(html).toContain("Недостаточно данных для выбора дня");
   expect(html).toContain("только в общей сумме · Списание");
-  expect(html).not.toMatch(/платежи хватит|purchase-transfer|purchase-alternative/);
+  expect(html).not.toMatch(/платежи хватит|purchase-transfer|purchase-alternative|purchase-daily/);
 });
 
 it("показывает пробный перевод, нулевой минимум и отмену", () => {
@@ -89,7 +93,19 @@ it("показывает пробный перевод, нулевой мини�
   expect(html).toContain("Пробный перевод до покупки · 500 ₽");
   expect(html).toContain(">0 ₽<");
   expect(html).toContain("Отменить примерку перевода");
+  expect(html).toContain("1 875 ₽");
   expect(html).not.toContain("не хватит");
+});
+
+it("сравнивает обе суммы дневного плана с выбранными списаниями", () => {
+  const withSeries = { ...choice.planned, dailyImpact: { ...choice.planned.dailyImpact!,
+    tomorrowBefore: 195_000, tomorrowAfter: 177_500 } };
+  const html = render({ ...choice, purchaseDate: tomorrow, withSeries });
+  expect(html).toContain("1 950 ₽");
+  expect(html).toContain("1 775 ₽");
+  expect(html).not.toContain("1 875 ₽");
+  expect(html).toContain("В обоих вариантах учли");
+  expect(html).toContain("вычитаем цену в выбранную дату");
 });
 
 it("не позволяет второй раз включить известный платёж и спрашивает о похожем", () => {

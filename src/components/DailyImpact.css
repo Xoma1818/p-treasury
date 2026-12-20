@@ -1,0 +1,10 @@
+.daily-impact {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  padding: 6px 12px 10px;
+  overflow-wrap: anywhere;
+}
+.purchase-result .daily-impact th:first-child { width: 40%; }
+.purchase-result .daily-impact thead th:first-child { font-weight: 600; }
+.purchase-result .daily-impact p { margin: 4px 3px 0; }

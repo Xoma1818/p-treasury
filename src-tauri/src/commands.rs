@@ -549,9 +549,16 @@ pub fn compare_bank_screen(
 }
 
 #[tauri::command(async)]
-pub fn daily_outlook(state: State<AppState>) -> CmdResult<budget_core::guidance::Outlook> {
+pub fn daily_outlook(
+    state: State<AppState>,
+    excluded: Option<Vec<String>>,
+) -> CmdResult<budget_core::guidance::Outlook> {
     with_db(&state, |db| {
-        budget_core::guidance::outlook(db.conn(), &time::today_local())
+        let today = time::today_local();
+        match excluded {
+            Some(ids) => budget_core::guidance::outlook_excluding(db.conn(), &today, &ids),
+            None => budget_core::guidance::outlook(db.conn(), &today),
+        }
     })
 }
 

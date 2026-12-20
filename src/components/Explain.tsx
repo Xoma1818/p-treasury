@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { api } from "../lib/api";
 import { useAccounts, useCurrencies, useSettings } from "../lib/queries";
 import { freeBalanceQuery } from "../lib/purchase";
@@ -6,6 +7,7 @@ import { formatRate, rateSource } from "../lib/rates";
 import { useUi } from "../lib/store";
 import { Modal } from "./Modal";
 import { BaseMoney, Money } from "./Money";
+import { BalanceBridge } from "./BalanceBridge";
 import { addDays, formatDate, today } from "../lib/dates";
 import "./Explain.css";
 
@@ -55,9 +57,12 @@ function RatesUsed({ codes, on, lead }: { codes: string[]; on: string; lead: str
 }
 
 function BalanceParts({ on, onClose }: { on: string; onClose: () => void }) {
-  const data = useQuery({ queryKey: ["explainBalance", on], queryFn: () => api.explainBalance(on) }).data;
+  const [expanded, setExpanded] = useState(false);
+  const { data, error } = useQuery({ queryKey: ["explainBalance", on], queryFn: () => api.explainBalance(on) });
+  const balances = useQuery({ queryKey: ["reportBalances", on], queryFn: () => api.reportBalances(on) });
   const showTransactions = useUi((s) => s.showTransactions);
-  if (!data) return null;
+  if (error) return <p role="alert" className="error">{String(error)}</p>;
+  if (!data) return <p role="status">Считаем общий баланс…</p>;
   const why = { in: "", excluded: "не учитывается в общем балансе (настройка счёта)", no_rate: "нет курса валюты — не вошёл" };
   return (
     <>
@@ -67,7 +72,7 @@ function BalanceParts({ on, onClose }: { on: string; onClose: () => void }) {
           {data.accounts.map((a) => (
             <tr key={a.id} className={a.status === "in" ? undefined : "dup"} data-testid="explain-row" data-status={a.status}>
               <td>
-                <button className="link" onClick={() => (showTransactions({ accountId: a.id }), onClose())}>
+                <button className="link" onClick={() => (showTransactions({ accountId: a.id, dateTo: on }), onClose())}>
                   {a.name}
                 </button>
                 {a.status !== "in" && <div className="hint">{why[a.status]}</div>}
@@ -88,6 +93,14 @@ function BalanceParts({ on, onClose }: { on: string; onClose: () => void }) {
         </tfoot>
       </table>
       <RatesUsed codes={[...new Set(data.accounts.filter((a) => a.status !== "excluded" && a.currency !== data.baseCurrency).map((a) => a.currency))].sort()} on={on} lead={`Курсы на ${formatDate(on)}:`} />
+      {balances.data?.valuation.total === data.total && balances.data.baseCurrency === data.baseCurrency &&
+        <BalanceBridge report={balances.data} home />}
+      {balances.isError && <p className="hint warn">Не удалось загрузить расшифровку оценок. <button className="link" onClick={() => void balances.refetch()}>Повторить</button></p>}
+      <details className="balance-available" onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary>Сколько из этой суммы можно потратить?</summary>
+        <p className="hint">Для прогноза берём только выбранные счета. Оценка инвестиций и кредитный лимит не увеличивают доступную сумму.</p>
+        {expanded && <FreeParts on={on} />}
+      </details>
     </>
   );
 }

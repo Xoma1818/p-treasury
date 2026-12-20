@@ -41,5 +41,33 @@
 .guide-row + .guide-row { border-top: 1px solid var(--border); padding-top: 10px; }
 .guide-row small { display: block; font-size: .92em; }
 .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr)); gap: 12px; }
+.pace-figures { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.pace-figures:has(h4) { padding: 14px; }
+.pace-figures > * { margin-block: 0; }
+.pace-figures .money, .pace-receipt .money { white-space: normal; font-variant-numeric: tabular-nums; }
+.pace-receipts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-height: min(36vh, 360px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.pace-receipt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(45%);
+  align-items: center;
+  gap: 10px;
+  padding: 9px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.pace-receipt:hover, .pace-receipt:has(:checked) { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.pace-receipt:focus-within { outline: 2px solid currentColor; outline-offset: -2px; }
+.pace-receipt input { margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
+.pace-receipt small { display: block; font-size: .9em; margin-top: 3px; }
+.pace-receipt > .money { text-align: end; font-weight: 600; }
+.pace-large { display: inline-block; font-size: .85em; padding: 2px 8px; border-radius: 12px; color: var(--p-chosen-ink); background: var(--p-chosen); }
 .guide-table { overflow-x: auto; }
 .guide-table td { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

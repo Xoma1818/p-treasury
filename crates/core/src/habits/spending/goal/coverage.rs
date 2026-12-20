@@ -26,6 +26,35 @@ pub(super) fn activity(
     days: &[String],
     today: &str,
 ) -> Result<Vec<Activity>> {
+    load(conn, accounts, since, from, Some(days), today)
+}
+
+/// В отчёте сравниваем два сплошных периода. В целях список дней дополнительно
+/// исключает паузы. Учитываем только данные банка, если они есть на счёте.
+pub(in super::super) fn statement_gaps(
+    conn: &Connection,
+    accounts: &BTreeSet<String>,
+    since: &str,
+    prev_to: &str,
+    from: &str,
+    through: &str,
+    today: &str,
+) -> Result<usize> {
+    let rows = load(conn, accounts, since, from, None, today)?;
+    Ok(for_window(&rows, accounts, since, prev_to, through)
+        .iter()
+        .filter(|c| c.bank && (!c.previous_covered || !c.current_covered))
+        .count())
+}
+
+fn load(
+    conn: &Connection,
+    accounts: &BTreeSet<String>,
+    since: &str,
+    from: &str,
+    days: Option<&[String]>,
+    today: &str,
+) -> Result<Vec<Activity>> {
     if accounts.is_empty() {
         return Ok(Vec::new());
     }
@@ -52,7 +81,8 @@ pub(super) fn activity(
         )
         SELECT w.id, coalesce(a.name, 'Счёт недоступен'), h.bank, min(h.dt), max(h.dt),
                min(CASE WHEN h.dt >= ?2 AND h.dt < ?3 THEN h.dt END),
-               min(CASE WHEN h.dt IN (SELECT value FROM json_each(?4)) THEN h.dt END)
+               min(CASE WHEN (?4 IS NULL AND h.dt >= ?3)
+                          OR h.dt IN (SELECT value FROM json_each(?4)) THEN h.dt END)
         FROM wanted w LEFT JOIN accounts a ON a.id=w.id
         LEFT JOIN sources s ON s.account_id = a.id
         LEFT JOIN activity h ON h.account_id = a.id AND h.bank = s.bank
@@ -63,7 +93,7 @@ pub(super) fn activity(
             today,
             since,
             from,
-            serde_json::json!(days).to_string(),
+            days.map(|dates| serde_json::json!(dates).to_string()),
             serde_json::json!(accounts).to_string()
         ],
         |r| {

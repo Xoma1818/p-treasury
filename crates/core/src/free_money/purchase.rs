@@ -21,6 +21,7 @@ pub struct PurchasePreview {
     pub today_available: Option<i64>,
     /// Равномерные ежедневные траты в исходном плане до примерки покупки.
     pub daily_plan: Option<DailyPlan>,
+    pub daily_impact: Option<DailyImpact>,
     pub account_forecast: AccountForecast,
     pub choice: Option<choice::PurchaseChoice>,
     /// Название сохраняется даже без курса зарплаты. Сама зарплата не входит в итог.
@@ -34,6 +35,74 @@ pub struct PurchasePreview {
     pub shortfall_date: Option<String>,
     pub before_shortfall: i64,
     pub before_shortfall_date: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyImpact {
+    pub remaining_before: i64,
+    pub remaining_after: i64,
+    pub excess_before: i64,
+    pub excess_after: i64,
+    pub tomorrow_before: Option<i64>,
+    pub tomorrow_after: Option<i64>,
+    /// Возможная нехватка на сегодняшние платежи до прихода ожидаемых денег.
+    pub pending_gap: i64,
+}
+
+impl DailyPlan {
+    /// Сегодняшняя покупка расходует уже известный ориентир. Будущая
+    /// уменьшает доступный бюджет только начиная с даты покупки.
+    /// Со следующего дня распределяем то, что останется, если сегодня
+    /// больше не покупать. День зарплаты в free_by_day не входит.
+    pub(super) fn impact(
+        &self,
+        today: &str,
+        purchase_date: &str,
+        price: i128,
+    ) -> Result<DailyImpact> {
+        let offset = (crate::time::parse_date(purchase_date)? - crate::time::parse_date(today)?)
+            .num_days() as usize;
+        let spent = i128::from(self.spent);
+        let cap = i128::from(self.amount);
+        let mut after = cap;
+        let today_price = if offset == 0 { price } else { 0 };
+        let mut tomorrow_before = None;
+        let mut tomorrow_after = None;
+        for (i, &free) in self.free_by_day.iter().enumerate().skip(1) {
+            let balance = i128::from(free);
+            let net = if i >= offset {
+                balance - price
+            } else {
+                balance
+            };
+            if offset > 0 && i >= offset {
+                after = after.min((net + spent).max(0) / (i as i128 + 1));
+            }
+            let per_day = |amount: i128| amount.max(0) / i as i128;
+            tomorrow_before = Some(per_day(balance).min(tomorrow_before.unwrap_or(i128::MAX)));
+            tomorrow_after = Some(per_day(net).min(tomorrow_after.unwrap_or(i128::MAX)));
+        }
+        let available = after - spent - today_price;
+        let pending_gap = if self
+            .free_by_day
+            .first()
+            .is_some_and(|end| *end > self.before_inflows)
+        {
+            exact((today_price - i128::from(self.before_inflows)).max(0))?
+        } else {
+            0
+        };
+        Ok(DailyImpact {
+            remaining_before: self.remaining,
+            remaining_after: exact(available.max(0))?,
+            excess_before: exact((spent - cap).max(0))?,
+            excess_after: exact((-available).max(0))?,
+            tomorrow_before: tomorrow_before.map(exact).transpose()?,
+            tomorrow_after: tomorrow_after.map(exact).transpose()?,
+            pending_gap,
+        })
+    }
 }
 
 // Суммы уходят через JSON в Number. Проверяем также разность двух допустимых сумм.
@@ -160,6 +229,11 @@ fn evaluate(
     let mut book = by_account::calculate(conn, &before, summary.snapshots, &schedule, trial)?;
     let today_available = (!book.forecast.incomplete()).then_some(baseline.available);
     let daily_plan = total.daily_plan(conn, &before, reserved, &book.forecast)?;
+    let daily_impact = daily_plan
+        .as_ref()
+        .filter(|_| amount.is_some())
+        .map(|day| day.impact(today, purchase_date, price))
+        .transpose()?;
     let choice = options
         .map(|opts| {
             choice::compare(
@@ -174,7 +248,9 @@ fn evaluate(
                     baseline: baseline.clone(),
                     after: after.clone(),
                     price,
-                    days: before.days,
+                    free: &before,
+                    spent: daily_plan.as_ref().map(|plan| plan.spent),
+                    daily_impact: daily_impact.clone(),
                 },
             )
         })
@@ -185,6 +261,7 @@ fn evaluate(
         salary_title,
         today_available,
         daily_plan,
+        daily_impact,
         account_forecast: book.forecast,
         choice,
         after_free,

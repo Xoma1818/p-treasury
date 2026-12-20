@@ -11,7 +11,7 @@ import { change, Delta, plural, Ring } from "./Dashboard";
 import { Hint } from "./Hint";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney } from "./Money";
-import { MonthsChart } from "../screens/Reports";
+import { MonthsChart } from "./MonthsChart";
 import type { ChartFrame } from "./monthlyChartMotion";
 
 /** «Итоги года»: главное о годе в нескольких карточках. */

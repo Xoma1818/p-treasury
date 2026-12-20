@@ -36,12 +36,36 @@ export interface CardProjection extends Projection {
   firstGap: ForecastRisk | null;
 }
 
+export interface DailyRow {
+  id: string;
+  account: string;
+  title: string;
+  split: boolean;
+  refund: boolean;
+  currency: string;
+  amount: number;
+  /** Вклад в траты в основной валюте. У возврата отрицательный, у исключённой строки отсутствует. */
+  counted: number | null;
+  reason: "transfer" | "debt" | "account" | "category" | "purchase" | "excluded" | null;
+}
+
+export interface DailyImpact {
+  remainingBefore: number;
+  remainingAfter: number;
+  excessBefore: number;
+  excessAfter: number;
+  tomorrowBefore: number | null;
+  tomorrowAfter: number | null;
+  pendingGap: number;
+}
+
 export interface CardScenario {
   earliestDate: string | null;
   dateIncomplete: boolean;
   before: CardProjection;
   after: CardProjection;
   afterPerDay: number;
+  dailyImpact: DailyImpact | null;
   accounts: { id: string; before: CardProjection; after: CardProjection }[];
   alternatives: string[];
   sources: string[];
@@ -59,11 +83,14 @@ export interface PurchaseChoice {
 
 export interface PurchasePreview {
   todayAvailable: number | null;
+  dailyImpact: DailyImpact | null;
   dailyPlan: {
     amount: number;
     spent: number;
     remaining: number;
     limitingDate: string;
+    beforeInflows: number;
+    rows: DailyRow[];
     freeByDay: number[];
   } | null;
   before: Omit<FreeMoney, "income" | "payments"> & { income: PurchaseItem | null; payments: PurchaseItem[] };

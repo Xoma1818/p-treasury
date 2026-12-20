@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Bell, ChevronRight, TrendingUp } from "lucide-react";
 import { api, type Goal } from "../lib/api";
 import { addDays, formatDate, today } from "../lib/dates";
-import { coverageStatus, type Digest } from "../lib/guidance";
+import { coverageStatus, type Digest, type PaceReceipt, type SpendingPace } from "../lib/guidance";
 import { amountToInput, formatMoney, parseAmount } from "../lib/money";
 import { useSettings } from "../lib/queries";
 import { useUi } from "../lib/store";
@@ -51,7 +51,7 @@ export function GuidancePanel({ initial = "alerts", onClose }: { initial?: View;
           aria-pressed={key === view} disabled={saving} onClick={() => setView(key)}>{title}</button>)}
       </div>
       {!visible ? <p>Показ финансовой сводки отключён, пока скрыты суммы.</p>
-        : view === "pace" ? <Pace date={date} />
+        : view === "pace" ? <Pace key={currentBudgetGeneration() + ":" + date} date={date} />
         : <>
           {view === "alerts" && <Coverage date={date} onClose={onClose} />}
           {digest.isError ? <p role="alert">Не удалось загрузить итоги. <button className="link" onClick={() => void digest.refetch()}>Повторить</button></p>
@@ -64,26 +64,95 @@ export function GuidancePanel({ initial = "alerts", onClose }: { initial?: View;
 }
 
 function Pace({ date }: { date: string }) {
-  const query = useQuery({ queryKey: ["guidance", "pace", currentBudgetGeneration(), date], queryFn: api.dailyOutlook });
+  const [excluded, setExcluded] = useState<string[] | null>(null);
+  const baseKey = ["guidance", "pace", currentBudgetGeneration(), date];
+  const query = useQuery({
+    queryKey: excluded ? [...baseKey, excluded] : baseKey,
+    queryFn: () => api.dailyOutlook(excluded ?? undefined),
+    placeholderData: keepPreviousData,
+    gcTime: 0,
+  });
   if (query.isError) return <p role="alert">Не удалось рассчитать темп. <button className="link" onClick={() => void query.refetch()}>Повторить</button></p>;
   if (!query.data) return <p role="status">Смотрим последние четыре недели…</p>;
-  const { currency, from, until, pace, reason } = query.data;
-  const money = (amount: number) => <BaseMoney amount={amount} currencyCode={currency} wholeUnits={false}/>;
+  const { currency, from, until, pace, reason, candidates, comparison } = query.data;
+  const context = { currency, date, until };
   return <section className="guide-card" data-testid="pace-projection">
     <h3>Если тратить как обычно</h3>
     {pace ? <>
-      <div className="guide-row"><span>В среднем за день</span><strong>{money(pace.average)}</strong></div>
-      <div className="guide-row"><span>Свободно к концу дня {formatDate(addDays(until, -1))}</span><strong>{money(pace.projected)}</strong></div>
-      {pace.firstGap ? <>
-        <p className="warn">{pace.firstGap === date ? "Сегодня до ожидаемых поступлений" : formatDate(pace.firstGap)} может не хватить {money(pace.firstGapAmount)}.</p>
-        <p>{pace.reduceBy > pace.average ? "Даже без новых покупок нужно проверить ближайшие платежи и резервы."
-          : <>Чтобы сохранить запас до конца срока, сократите привычные расходы на {money(pace.reduceBy)} в день.</>}</p>
-      </> : <p className="ok-text">По этому сценарию общей суммы хватит до конца срока.</p>}
+      <div className="guide-grid">
+        <div className="pace-figures">
+          {excluded && <h4>Обычный темп</h4>}
+          <Projection {...context} pace={pace} />
+        </div>
+        {excluded && <div className="pace-figures guide-highlight" aria-live="polite" data-testid="pace-comparison">
+          <h4>Без выбранных покупок</h4>
+          {query.isFetching ? <p role="status">Считаем…</p> : !comparison
+            ? <p>Отметьте разовые покупки для сравнения.</p>
+            : comparison.pace ? <>
+              <Projection {...context} pace={comparison.pace}/>
+              <p className="hint">Из расчёта за 28 дней убрали <BaseMoney amount={comparison.removed} currencyCode={currency} wholeUnits={false}/>.</p>
+            </> : <p className="warn">{comparison.reason}</p>}
+        </div>}
+      </div>
+      <div className="guide-row">
+        <button type="button" className="btn" aria-expanded={!!excluded} data-testid="pace-open-receipts"
+          onClick={() => setExcluded(excluded ? null : [])}>{excluded ? "Завершить сравнение" : "Без разовых покупок"}</button>
+        {!!excluded?.length && <button type="button" className="link" data-testid="pace-reset" onClick={() => setExcluded([])}>
+          Сбросить выбор ({excluded.length})
+        </button>}
+      </div>
+      {excluded && <ReceiptPicker receipts={candidates} currency={currency} busy={query.isFetching} selected={excluded} onChange={setExcluded} />}
     </> : <p>{reason}</p>}
     <p className="hint">Оценка по покупкам за 28 дней с {formatDate(from)} по {formatDate(addDays(date, -1))}. Учитываем возвраты.
       Переводы, долги и связанные с расписанием платежи в среднее не входят. Ближайшие платежи и резервы уже в прогнозе.
       Сегодня оставляем деньги на платежи до зачисления доходов. Из обычных трат вычитаем уже сделанные покупки. Пропуски в истории и крупные разовые покупки влияют на оценку.</p>
   </section>;
+}
+
+function Projection({ date, until, currency, pace }: { date: string; until: string; currency: string; pace: SpendingPace }) {
+  const money = (amount: number) => <BaseMoney amount={amount} currencyCode={currency} wholeUnits={false} />;
+  return <>
+    <div className="guide-row"><span>В среднем за день</span><strong>{money(pace.average)}</strong></div>
+    <div className="guide-row"><span>Свободно к концу дня {formatDate(addDays(until, -1))}</span><strong>{money(pace.projected)}</strong></div>
+    {pace.firstGap ? <>
+      <p className="warn">{pace.firstGap === date ? "Сегодня до ожидаемых поступлений" : formatDate(pace.firstGap)} может не хватить {money(pace.firstGapAmount)}.</p>
+      <p>{pace.reduceBy > pace.average ? "Даже без новых покупок нужно проверить ближайшие платежи и резервы."
+        : <>Чтобы сохранить запас до конца срока, сократите привычные расходы на {money(pace.reduceBy)} в день.</>}</p>
+    </> : <p className="ok-text">По этому сценарию общей суммы хватит до конца срока.</p>}
+  </>;
+}
+
+const pageSize = 20;
+
+function ReceiptPicker({ receipts, currency, busy, selected, onChange }: {
+  receipts: PaceReceipt[]; currency: string; busy: boolean; selected: string[]; onChange: (selection: string[]) => void;
+}) {
+  const [filter, search] = useState("");
+  const [limit, show] = useState(pageSize);
+  const term = filter.trim().toLocaleLowerCase();
+  const matches = term ? receipts.filter(r =>
+    [r.title, r.account, formatDate(r.date)].some(s => s.toLocaleLowerCase().includes(term))) : receipts;
+  const marked = new Set(selected);
+  return <>
+    <p className="hint">Выбор влияет только на эту примерку. Остатки, журнал и бюджет сохранятся. Суммы чеков учитывают возвраты за те же 28 дней.
+      {receipts.some(r => r.suggested) && " Метка «Крупная» означает, что сумма больше трёх медианных чеков."}</p>
+    {receipts.length > 0 && <input type="search" aria-label="Найти покупку" placeholder="Название, счёт или дата"
+      value={filter} onChange={e => { search(e.target.value); show(pageSize); }} />}
+    {!busy && !matches.length && <p role="status">{term ? "Покупки не найдены." : "Нет покупок для сравнения."}</p>}
+    <div className="pace-receipts" role="group" aria-label="Не учитывать в прогнозе" data-testid="pace-receipts">
+      {matches.slice(0, limit).map(r => <label key={r.id} className="pace-receipt">
+        <input type="checkbox" checked={marked.has(r.id)} onChange={e =>
+          onChange(e.target.checked ? [...selected, r.id] : selected.filter(id => id !== r.id))} />
+        <span>{r.title} {r.suggested && <strong className="pace-large">Крупная</strong>}
+          <small>{formatDate(r.date)} · {r.account}
+            {r.returned > 0 && <> · Возврат <BaseMoney currencyCode={currency} amount={r.returned} wholeUnits={false} /></>}
+          </small>
+        </span>
+        <BaseMoney currencyCode={currency} amount={r.amount} wholeUnits={false} />
+      </label>)}
+      {matches.length > limit && <button type="button" className="link" onClick={() => show(limit + pageSize)}>Показать ещё</button>}
+    </div>
+  </>;
 }
 
 function Coverage({ date, onClose }: { date: string; onClose: () => void }) {
