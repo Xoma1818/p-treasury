@@ -391,7 +391,7 @@ export function Reports() {
 
         {period && tab === "structure" && <Structure period={period} reportContext={report} update={update} openOperations={openOperations} onDraft={setCtx} />}
         {period && tab === "months" && <Months period={period} kind={kind} filter={report.filter} onFilter={(filter) => update({ filter })} openOperations={openOperations} onDraft={setCtx} history={monthChartHistory} />}
-        {period && tab === "balances" && <Balances period={period} date={report.balancesDate} onDate={(balancesDate) => update({ balancesDate })} />}
+        {period && tab === "balances" && <Balances openOperations={openOperations} period={period} date={report.balancesDate} onDate={(balancesDate) => update({ balancesDate })} />}
         {tab === "compare" && <Compare restored={report.comparison} openOperations={(filter, source, comparison) =>
           showTransactions(filter, { ...report, anchor: month ?? null, comparison, source })} />}
         {period && tab === "fx" && <FxGain period={period} />}
@@ -772,11 +772,10 @@ function Months({ period, kind, filter, onFilter, openOperations, onDraft, histo
   );
 }
 
-function Balances({ period, date: selected, onDate }: { period: Period; date: string | null; onDate: (date: string) => void }) {
+function Balances({ period, date: selected, onDate, openOperations }: { openOperations: OpenOperations; period: Period; date: string | null; onDate: (date: string) => void }) {
   const t = today();
   const date = selected ?? (period.end < t ? period.end : t);
   const report = useQuery({ queryKey: ["reportBalances", date], queryFn: () => api.reportBalances(date), enabled: !!date });
-  const showTransactions = useUi((u) => u.showTransactions);
   const r = report.data;
   return (
     <div className="card">
@@ -802,10 +801,10 @@ function Balances({ period, date: selected, onDate }: { period: Period; date: st
                 data-testid="balance-row"
                 data-account={a.name}
                 title="Показать операции счёта до этой даты"
-                onClick={() => showTransactions({ accountId: a.accountId, dateTo: date })}
+                onClick={() => openOperations({ accountId: a.accountId, dateTo: date }, "balance-" + a.accountId)}
               >
                 <td>
-                  <div className="main">{a.name}</div>
+                  <button type="button" className="link main" data-report-source={"balance-" + a.accountId}>{a.name}</button>
                   <div className="sub">
                     {ACCOUNT_TYPES[a.type as keyof typeof ACCOUNT_TYPES] ?? a.type}
                     {!a.includeInTotal && " · не в общем балансе"}

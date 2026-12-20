@@ -1,12 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RepeatPayment } from "../components/CardComparison";
 import { CategoryMark } from "../components/CategoryMark";
 import { GuidancePanel } from "../components/DailyOutlook";
 import { plural } from "../components/Dashboard";
 import { BaseMoney as M, Money } from "../components/Money";
-import { api, SUB_PERIODS, type Subscription } from "../lib/api";
+import { Modal } from "../components/Modal";
+import { ReminderForm } from "../components/Reminders";
+import { useRepeatPlan } from "../components/TxnRepeatPlan";
+import { api, SUB_PERIODS, type Reminder, type Subscription } from "../lib/api";
 import { addDays, formatDate } from "../lib/dates";
 import { habitExpenses, type CalendarReview, type ChangeEffect, type HabitCategory, type HabitsReport } from "../lib/habits";
 import { useUi, type TxnJump } from "../lib/store";
@@ -18,7 +21,7 @@ function reason({ kind, amount }: ChangeEffect) {
   switch (kind) {
     case "frequency": return more ? "Больше покупок" : "Меньше покупок";
     case "average": return more ? "Выше средний чек" : "Ниже средний чек";
-    case "purchases": return "Покупки впервые за два периода";
+    case "purchases": return "Покупки только в этом периоде";
     case "refunds": return more ? "Меньше возвратов" : "Больше возвратов";
     case "interest": return more ? "Больше процентов по долгам" : "Меньше процентов по долгам";
     case "allocation": return "Распределение по месяцам";
@@ -116,37 +119,68 @@ function reviewText(review: CalendarReview) {
     case "similar": return "Есть похожий платёж · " + date;
     case "paid": return "Уже списано · " + date;
     case "scheduled": return "Уже в календаре · " + date;
-    case "linked": return "Для этого списания уже есть расписание";
+    case "linked": return "В связанном расписании · " + date;
   }
 }
 
-function SeriesPayment({ subscription: s, review, openOperations }: {
-  subscription: Subscription; review?: CalendarReview; openOperations: OpenOperations;
+function LinkedPlanDialog({ source, id, onClose }: { source: string; id: string; onClose: () => void }) {
+  const [existing, setExisting] = useState<Reminder>();
+  const plan = useRepeatPlan(existing ? undefined : source);
+  useEffect(() => {
+    if (!plan.isFetching && !plan.isError && plan.data?.id === id) setExisting(plan.data);
+  }, [plan.isFetching, plan.isError, plan.data, id]);
+  if (existing) return <ReminderForm reminder={existing} onClose={onClose} />;
+  // При удалении или смене старой привязки не открываем создание новой серии.
+  return <Modal title="Проверить расписание" onClose={onClose}>
+    {plan.isError ? <p role="alert">Не удалось открыть расписание.{" "}
+      <button type="button" className="link" disabled={plan.isFetching} onClick={() => void plan.refetch()}>Повторить</button></p>
+      : !plan.isFetching && plan.data?.id !== id
+        ? <p role="alert">Связь с расписанием изменилась. Откройте отчёт заново.</p>
+        : <p role="status">Проверяем расписание…</p>}
+  </Modal>;
+}
+
+function SeriesPayment({ subscription: s, review, rise, openOperations }: {
+  subscription: Subscription; review?: CalendarReview; rise?: HabitsReport["priceRises"][number]; openOperations: OpenOperations;
 }) {
   const calendar = useUi(state => state.openCalendarDay);
   const [repeat, setRepeat] = useState<CalendarReview | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLButtonElement>(null);
   const source = "habit-series-" + s.paymentIds[s.paymentIds.length - 1];
+  const riseSource = "habit-rise-" + rise?.transactionId;
+  const money = (amount: number) => <Money amount={amount} currencyCode={s.currencyCode} symbol={s.currencySymbol} minorUnits={s.minorUnits} />;
+  const close = () => {
+    setRepeat(null);
+    if (!trigger.current) requestAnimationFrame(() => details.current?.focus());
+  };
   return <li>
     <button type="button" ref={details} className="link" data-report-source={source} title="Все операции этой серии"
       onClick={() => openOperations({ paymentIds: s.paymentIds }, source)}>{s.payee}</button>
-    <span><Money amount={s.amount} currencyCode={s.currencyCode} symbol={s.currencySymbol} minorUnits={s.minorUnits} /> {SUB_PERIODS[s.period]}</span>
+    <span>{rise && <>{money(rise.oldAmount)} → </>}{money(s.amount)} {SUB_PERIODS[s.period]}</span>
     <small className="muted">{s.count} {plural(s.count, "платёж", "платежа", "платежей")} в серии · последний {formatDate(s.lastDate)}</small>
+    {rise && <button type="button" className="link" data-report-source={riseSource}
+      onClick={() => openOperations({ paymentIds: [rise.transactionId] }, riseSource)}>
+      Платёж с новой ценой · {formatDate(rise.date)}
+    </button>}
     {review && <div className="habit-calendar" data-testid={"habit-repeat-" + review.status}>
       <span>{reviewText(review)}</span>
-      {review.status !== "linked" && <button className="link" type="button" onClick={() => calendar(review.date)}>
+      <button className="link" type="button" onClick={() => calendar(review.date)}>
         Открыть день
-      </button>}
-      {review.repeatSource && <button type="button" ref={trigger} className="link" aria-haspopup="dialog"
-        onClick={() => setRepeat(review)}>Запланировать повтор</button>}
+      </button>
+      {review.plan && review.status === "missing" && <small className="muted">
+        {!review.plan.active ? "Связанное расписание выключено."
+          : !review.plan.nextAt ? "Связанное расписание завершено."
+          : "Следующий платёж по расписанию · " + formatDate(review.plan.nextAt.slice(0, 10))}
+      </small>}
+      {(review.plan || review.repeatSource) && <button type="button" ref={trigger} className="link" aria-haspopup="dialog"
+        onClick={() => setRepeat(review)}>{review.plan ? "Проверить расписание" : "Запланировать повтор"}</button>}
     </div>}
-    {repeat && createPortal(<RepeatPayment payment={{
-      payee: s.payee, date: repeat.date, period: s.period, repeatSource: repeat.repeatSource,
-    }} onClose={() => {
-      setRepeat(null);
-      if (!trigger.current) requestAnimationFrame(() => details.current?.focus());
-    }} />, document.body)}
+    {repeat && createPortal(repeat.plan
+      ? <LinkedPlanDialog id={repeat.plan.id} source={repeat.paymentId} onClose={close} />
+      : <RepeatPayment payment={{
+        payee: s.payee, date: repeat.date, period: s.period, repeatSource: repeat.repeatSource,
+      }} onClose={close} />, document.body)}
   </li>;
 }
 
@@ -154,6 +188,7 @@ export function HabitRecurring({ data, openOperations, current }: {
   data: HabitsReport; openOperations: OpenOperations; current: boolean;
 }) {
   const calendar = new Map(data.calendar.map(item => [item.paymentId, item]));
+  const rises = new Map(data.priceRises.map(item => [item.transactionId, item]));
   const review = (s: Subscription) => calendar.get(s.paymentIds[s.paymentIds.length - 1]);
   const missing = data.calendar.filter(item => item.status === "missing");
   const items = [...data.subscriptions].sort((a, b) =>
@@ -162,24 +197,16 @@ export function HabitRecurring({ data, openOperations, current }: {
     <div className="card">
       <h2>Проверить подписки</h2>
       {current && missing.length > 0 && <p className="hint">Ожидаемых списаний вне календаря — {missing.length}. Прогноз и остатки не менялись.</p>}
-      {current && items.length > 0 && <p className="hint">Показываем активные серии на сегодня, в том числе начавшиеся до выбранного периода.</p>}
-      {data.priceRises.length || items.length ? (
+      {current && items.length > 0 && <p className="hint">Проверяем активные серии на сегодня и подорожания за выбранный период.</p>}
+      {items.length > 0 ? (
         <ul>
-          {items.map(s => <SeriesPayment key={s.paymentIds[s.paymentIds.length - 1]} subscription={s}
-            review={review(s)} openOperations={openOperations} />)}
-          {data.priceRises.map(p => {
-            const source = "habit-rise-" + p.transactionId;
-            const currency = { symbol: p.currencySymbol, minorUnits: p.minorUnits };
-            return <li key={source}>
-              <button type="button" className="link" data-report-source={source}
-                onClick={() => openOperations({ paymentIds: [p.transactionId] }, source)}>{p.payee}</button>
-              <span><Money amount={p.oldAmount} {...currency} /> → <Money amount={p.newAmount} {...currency} /></span>
-              <small className="muted">Платёж {SUB_PERIODS[p.period]} вырос {formatDate(p.date)}</small>
-            </li>;
+          {items.map(s => {
+            const last = s.paymentIds[s.paymentIds.length - 1];
+            return <SeriesPayment key={last} subscription={s} review={calendar.get(last)} rise={rises.get(last)} openOperations={openOperations} />;
           })}
         </ul>
       ) : <p className="muted">Регулярных платежей не найдено.</p>}
-      <p className="hint">Название открывает все платежи серии или саму операцию с новой ценой. Проверьте сумму и дату перед сохранением повтора.</p>
+      <p className="hint">Название открывает все платежи серии. Платёж с новой ценой можно открыть отдельно. Проверьте сумму и дату перед сохранением повтора.</p>
     </div>
   );
 }

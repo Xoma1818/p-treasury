@@ -60,11 +60,12 @@ impl AccountForecast {
     fn spent_today(&self, conn: &Connection) -> Result<Option<(i64, Vec<DailyRow>)>> {
         let included: HashSet<_> = self.accounts.iter().map(|a| a.id.as_str()).collect();
         let mut stmt = conn.prepare_cached(
-            "SELECT t.id, t.account_id, a.name, a.currency_code, t.amount, t.refund,
+            "WITH excluded AS MATERIALIZED (SELECT id FROM analytics_excluded_transactions)
+             SELECT t.id, t.account_id, a.name, a.currency_code, t.amount, t.refund,
                     coalesce(nullif(trim(t.payee), ''), c.name, ''), t.split_id IS NOT NULL,
                     t.type='transfer' OR t.unpaired_own_transfer,
-                    t.id IN (SELECT id FROM analytics_excluded_transactions),
-                    t.debt_id IS NOT NULL, t.refund_of IS NOT NULL,
+                    t.id IN (SELECT id FROM excluded),
+                    t.debt_id IS NOT NULL, coalesce(t.refund_of IN (SELECT id FROM excluded),0),
                     coalesce(c.spending_excluded,0) OR coalesce(parent.spending_excluded,0)
              FROM transactions t JOIN accounts a ON a.id = t.account_id
              LEFT JOIN categories c ON c.id=t.category_id
@@ -191,8 +192,13 @@ pub struct Projection {
     pub free_minimum_date: String,
     pub free_closing: i64,
     pub first_gap: Option<Risk>,
-    /// Достаточно, чтобы весь срок не затронуть резерв и не уйти в минус.
+    /// Возможная нехватка, если все сегодняшние списания пройдут раньше
+    /// зачислений. Сумма в валюте этого прогноза, отдельно от first_gap.
+    pub pending_gap: i64,
+    /// Сколько не хватает на начало или на конец одного из дней.
     pub needed: i64,
+    /// Сумма перевода, покрывающая также риск до зачислений сегодня.
+    pub transfer_needed: i64,
     /// Сколько можно снять сегодня без нехватки на этом счёте до конца срока.
     pub available: i64,
     pub shortfall: Option<Risk>,
@@ -236,6 +242,17 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
+    /// Поступления за сегодня ещё не получены. Сохраняем деньги на все
+    /// списания, в том числе со счёта отправителя пробного перевода.
+    fn due_today(&self, today: &str) -> i128 {
+        self.days
+            .get(today)
+            .into_iter()
+            .flat_map(|day| &day.payments)
+            .map(|p| i128::from(p.amount))
+            .sum()
+    }
+
     /// Для одинаковой траты x каждый день к концу дня n нужно n * x.
     /// Уже списанное за сегодня возвращаем только для расчёта полного
     /// ориентира. Из остатка на счетах второй раз его не вычитаем.
@@ -269,13 +286,7 @@ impl Schedule {
         let mut balance = i128::from(free.liquid) + i128::from(spent) - reserve;
         // Пока поступления за сегодня только ожидаются, оставляем деньги
         // на сегодняшние платежи. Завтра учитываем уже весь итог дня.
-        let due: i128 = self
-            .days
-            .get(&free.today)
-            .into_iter()
-            .flat_map(|day| &day.payments)
-            .map(|p| i128::from(p.amount))
-            .sum();
+        let due = self.due_today(&free.today);
         let mut limit = (balance - due).max(0);
         let mut limiting_date = free.today.clone();
         let mut free_by_day = Vec::new();
@@ -367,10 +378,11 @@ impl Schedule {
         price: i128,
     ) -> Result<Option<String>> {
         let mut free = start - reserve;
-        if free < 0 {
+        let before_inflows = free - self.due_today(today);
+        if before_inflows < 0 {
             return Ok(None);
         }
-        let mut candidate = (free >= price).then(|| today.to_owned());
+        let mut candidate = (before_inflows >= price).then(|| today.to_owned());
         for (date, day) in &self.days {
             free += day.delta - day.reserve_change;
             if free < 0 {
@@ -380,7 +392,7 @@ impl Schedule {
                 candidate = None;
             } else if candidate.is_none() {
                 candidate = Some(if date == today {
-                    // Доступность прямо сейчас проверена по начальному остатку.
+                    // Доступность сейчас уже проверена без ожидаемых денег.
                     (crate::time::parse_date(today)? + chrono::Duration::days(1)).to_string()
                 } else {
                     date.clone()
@@ -396,6 +408,15 @@ impl Schedule {
         start: i128,
         mut reserve: i128,
     ) -> Result<Projection> {
+        let due = self.due_today(today);
+        let before_inflows = start - reserve - due;
+        // Если поступлений сегодня нет, обычный остаток на конец дня
+        // уже показывает нехватку. Не дублируем её как условный риск.
+        let pending_gap = if self.days.get(today).is_some_and(|day| day.delta + due > 0) {
+            exact((-before_inflows).max(0))?
+        } else {
+            0
+        };
         let mut p = Projection {
             start: exact(start)?,
             closing: exact(start)?,
@@ -405,7 +426,9 @@ impl Schedule {
             free_minimum_date: today.into(),
             free_closing: exact(start - reserve)?,
             first_gap: None,
+            pending_gap,
             needed: 0,
+            transfer_needed: 0,
             available: 0,
             shortfall: None,
             reserve_risk: None,
@@ -445,7 +468,8 @@ impl Schedule {
             }
         }
         p.needed = (-p.free_minimum).max(0);
-        p.available = p.free_minimum.max(0);
+        p.transfer_needed = p.needed.max(p.pending_gap);
+        p.available = exact(i128::from(p.free_minimum).min(before_inflows).max(0))?;
         Ok(p)
     }
 }

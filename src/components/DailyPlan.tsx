@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import { addDays, formatDate } from "../lib/dates";
 import { freePeriod, type DailyRow, type PurchasePreview } from "../lib/purchase";
 import { useSettings } from "../lib/queries";
+import { currentBudgetGeneration } from "../lib/uiPrefs";
 import { useUi } from "../lib/store";
 import { Hint } from "./Hint";
 import { Modal } from "./Modal";
@@ -24,10 +25,11 @@ const reasons = {
   excluded: "Операция исключена из аналитики",
 };
 
-function DayRows({ rows, currency, open }: {
+function DayRows({ rows, currency, open, focusId }: {
+  focusId?: string;
   rows: DailyRow[]; currency: string; open: (id: string) => void;
 }) {
-  const [limit, setLimit] = useState(40);
+  const [limit, setLimit] = useState(() => Math.max(40, rows.findIndex(row => row.id === focusId) + 1));
   return <>
     <ul className="daily-rows">
       {rows.slice(0, limit).map(row => {
@@ -55,7 +57,8 @@ function DayRows({ rows, currency, open }: {
 }
 
 /** Все суммы и состав строк получены в одном снимке расчёта Главной. */
-export function DailyDetails({ plan, view, open }: {
+export function DailyDetails({ plan, view, open, focusId }: {
+  focusId?: string;
   plan: PurchasePreview; view: View; open: (id: string) => void;
 }) {
   const daily = plan.dailyPlan;
@@ -69,11 +72,11 @@ export function DailyDetails({ plan, view, open }: {
   const spend = <>
     <p className="hint">Берём списания за {formatDate(today)} целиком, даже если покупка распределена по месяцам.
       Возвраты вычитаем в день зачисления. Если их больше, чем покупок, показываем ноль.</p>
-    {included.length ? <DayRows rows={included} open={open} currency={currency} />
+    {included.length ? <DayRows focusId={focusId} rows={included} open={open} currency={currency} />
       : <p>Сегодня нет учтённых покупок и возвратов.</p>}
-    {excluded.length > 0 && <details>
+    {excluded.length > 0 && <details open={excluded.some(row => row.id === focusId) || undefined}>
       <summary>Не вошли в траты · {excluded.length}</summary>
-      <DayRows rows={excluded} open={open} currency={currency} />
+      <DayRows focusId={focusId} rows={excluded} open={open} currency={currency} />
     </details>}
   </>;
   return <div className="daily-details" data-testid="daily-details">
@@ -89,7 +92,7 @@ export function DailyDetails({ plan, view, open }: {
         </dl>
         <p className="hint">Вычитаем траты за сегодня из дневного ориентира.
           {daily.spent > daily.amount && " Ориентир превышен, поэтому на сегодня осталось ноль. Нехватку на счёте проверяем отдельно."}</p>
-        <details><summary>Покупки и возвраты</summary>{spend}</details>
+        <details open={focusId ? true : undefined}><summary>Покупки и возвраты</summary>{spend}</details>
       </>}
       <p>План {freePeriod(plan)}. Оставляем деньги на платежи и резервы. Для каждой даты делим доступную сумму
         на число дней с сегодняшнего включительно. Самый низкий ориентир приходится на {formatDate(daily.limitingDate)}.</p>
@@ -117,10 +120,30 @@ export function DailyPlan({ plan }: { plan: PurchasePreview }) {
   const daily = plan.dailyPlan;
   const settings = useSettings().data;
   const visible = !!settings && settings.hide_amounts !== "1" && !!daily;
-  const [view, setView] = useState<View | null>(null);
-  const showTransactions = useUi(s => s.showTransactions);
-  useEffect(() => { if (!visible) setView(null); }, [visible]);
-  const close = () => setView(null);
+  const prefix = useId();
+  const [origin, clearOrigin] = useState(() => {
+    const { dailyOrigin, section } = useUi.getState();
+    return section === "home" && dailyOrigin?.generation === currentBudgetGeneration() &&
+      dailyOrigin.day === plan.before.today ? dailyOrigin : null;
+  });
+  const [view, setView] = useState<View | null>(origin?.view ?? null);
+  const close = () => { setView(null); clearOrigin(null); };
+  useEffect(() => {
+    if (!origin) return;
+    if (useUi.getState().dailyOrigin === origin) useUi.setState({ dailyOrigin: null });
+    const frame = requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`.daily-rows [data-txn-id="${CSS.escape(origin.id)}"] button`);
+      row?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [origin]);
+  useEffect(() => { if (settings?.hide_amounts === "1") close(); }, [settings?.hide_amounts]);
+  const open = (id: string) => {
+    const generation = currentBudgetGeneration();
+    if (generation === null || !view) return;
+    close();
+    useUi.getState().openDailyOperation({ id, view, generation, day: plan.before.today });
+  };
   if (!daily) return <p className="daily-plan incomplete" data-testid="home-daily-plan">
     Дневной ориентир пока недоступен. Проверьте курсы, счета и привязку платежей.
   </p>;
@@ -128,16 +151,16 @@ export function DailyPlan({ plan }: { plan: PurchasePreview }) {
     <dl className="daily-plan" data-testid="home-daily-plan">
       {(["amount", "spent", "remaining"] as const).map(key => (
         <div key={key}>
-          <dt>{labels[key]}{key === "amount" && <Hint of="home.daily" />}</dt>
+          <dt><span id={prefix + key}>{labels[key]}</span>{key === "amount" && <Hint of="home.daily" />}</dt>
           <dd><button type="button" className="daily-open" data-testid={"daily-" + key} disabled={!visible}
-            aria-haspopup="dialog" aria-label={labels[key]} onClick={() => setView(key)}>
+            aria-haspopup="dialog" id={prefix + key + "-value"} aria-labelledby={prefix + key + " " + prefix + key + "-value"} onClick={() => setView(key)}>
             <BaseMoney amount={daily[key]} currencyCode={plan.before.baseCurrency} wholeUnits={false} animate />
           </button></dd>
         </div>
       ))}
     </dl>
     {view && visible && createPortal(<Modal title={labels[view]} onClose={close} focusClose>
-      <DailyDetails view={view} plan={plan} open={id => { close(); showTransactions({ paymentIds: [id] }); }} />
+      <DailyDetails view={view} plan={plan} open={open} focusId={origin?.id} />
       <div className="actions"><button type="button" className="btn" onClick={close}>Закрыть</button></div>
     </Modal>, document.body)}
   </>;

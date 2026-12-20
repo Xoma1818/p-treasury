@@ -14,7 +14,6 @@ export interface PaceReceipt {
   account: string;
   amount: number;
   returned: number;
-  suggested: boolean;
 }
 export interface Outlook {
   currency: string;

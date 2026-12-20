@@ -44,8 +44,6 @@ fn comparison_keeps_cash_and_today_and_removes_net_receipt_once() {
     let big = &picker.candidates[0];
     assert_eq!(big.id, "split:batch");
     assert_eq!((big.amount, big.returned), (56000, 3000));
-    assert!(big.suggested);
-    assert!(!picker.candidates[1].suggested);
     let result = outlook_excluding(c, TODAY, &[big.id.clone(), big.id.clone()]).unwrap();
     let comparison = result.comparison.unwrap();
     assert_eq!(comparison.removed, 56000);

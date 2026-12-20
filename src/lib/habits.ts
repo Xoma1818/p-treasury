@@ -37,6 +37,7 @@ export interface CalendarReview {
   status: "missing" | "similar" | "paid" | "scheduled" | "linked";
   date: string;
   repeatSource: string | null;
+  plan: { id: string; active: boolean; nextAt: string | null } | null;
 }
 
 interface PurchaseSample {

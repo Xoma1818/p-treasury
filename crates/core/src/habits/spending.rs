@@ -12,7 +12,7 @@ use crate::{budgets, checks, currencies, reports, subscriptions, time, Result};
 
 pub mod goal;
 mod insights;
-pub use insights::{CalendarReview, ChangeEffect, EffectKind, RepeatStatus};
+pub use insights::{CalendarReview, ChangeEffect, EffectKind, LinkedPlan, RepeatStatus};
 
 #[cfg(test)]
 mod tests;
@@ -521,26 +521,35 @@ pub fn report(
         .filter(|r| r.ids.len() == 1)
         .map(|r| r.ids[0].as_str())
         .collect();
-    let mut price_rises = Vec::new();
-    if !ids.is_empty() {
-        price_rises = subscriptions::price_rises(conn, to, from, checks::PRICE_MIN_PERCENT)?;
-        price_rises.retain(|p| ids.contains(p.transaction_id.as_str()));
-    }
-    let recurring: Vec<_> = if !ids.is_empty() || to == today {
-        subscriptions::list(conn, to)?
-            .items
-            .into_iter()
-            .filter(|s| s.state == "active" && !s.hidden)
-            .filter(|s| {
-                s.payment_ids.last().is_some_and(|id| {
-                    (ids.contains(id.as_str()) || (to == today && s.last_date.as_str() < from))
-                        && !price_rises.iter().any(|r| r.transaction_id == *id)
-                })
-            })
-            .collect()
+    let (mut price_rises, mut recurring) = if ids.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
-        Vec::new()
+        subscriptions::habit_price_rises(conn, to, from, checks::PRICE_MIN_PERCENT)?
     };
+    price_rises.retain(|p| ids.contains(p.transaction_id.as_str()));
+    let changed: BTreeSet<_> = price_rises
+        .iter()
+        .map(|p| p.transaction_id.as_str())
+        .collect();
+    recurring.retain(|s| {
+        s.payment_ids
+            .last()
+            .is_some_and(|id| changed.contains(id.as_str()))
+    });
+    if !ids.is_empty() || to == today {
+        recurring.extend(
+            subscriptions::list(conn, to)?
+                .items
+                .into_iter()
+                .filter(|s| s.state == "active" && !s.hidden)
+                .filter(|s| {
+                    s.payment_ids.last().is_some_and(|id| {
+                        (ids.contains(id.as_str()) || (to == today && s.last_date.as_str() < from))
+                            && !changed.contains(id.as_str())
+                    })
+                }),
+        );
+    }
     let calendar = if to == today {
         insights::calendar(conn, &recurring, today)?
     } else {
@@ -549,7 +558,6 @@ pub fn report(
     let regular: BTreeSet<_> = recurring
         .iter()
         .flat_map(|s| s.payment_ids.iter().map(String::as_str))
-        .chain(price_rises.iter().map(|p| p.transaction_id.as_str()))
         .collect();
     let mut merchants = merchant_rises(&previous, &current, &regular)?;
     merchants.retain(|m| !missing.contains(&m.currency_code));

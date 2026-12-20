@@ -38,11 +38,12 @@ test("Дневной план раскрывает операции, а прим
   const impact = byTest("purchase-daily");
   await waitText(browser, impact, /Сверх ориентира сегодня/);
   await waitText(browser, impact + " tbody tr:nth-child(2) td:last-child", money("50 ₽"));
-  await waitText(browser, impact + " tbody tr:last-child td:last-child", money("275 ₽"));
+  await waitText(browser, impact + " tbody tr:first-child td:first-of-type", money("250 ₽"));
+  await waitCount(browser, impact + " tbody tr", 2);
   await capture(browser, "purchase-daily");
   await choose(browser, "purchaseCard", "Только общая сумма");
   await waitText(browser, byTest("purchase-verdict"), /Счёт покупки не выбран/);
-  await waitText(browser, impact + " tbody tr:last-child td:last-child", money("275 ₽"));
+  await waitText(browser, impact + " tbody tr:last-child td:last-child", money("50 ₽"));
   await close();
   await press(browser, byTest("daily-spent"));
   await waitText(browser, detail, money("−10 ₽"));
@@ -53,5 +54,10 @@ test("Дневной план раскрывает операции, а прим
   await waitText(browser, "main h1", /Операции/);
   await waitCount(browser, byTest("txn-row"), 1);
   assert.equal(await browser.$(byTest("txn-row")).getAttribute("data-txn-id"), purchase);
+  await press(browser, byTest("back-to-day"));
+  await waitText(browser, detail, money("−10 ₽"));
+  await browser.waitUntil(() => browser.execute(id =>
+    document.activeElement?.closest("[data-txn-id]")?.dataset.txnId === id, purchase), { timeout: 5000 });
+  await close();
   assert.deepEqual(await ledger(), before);
 });

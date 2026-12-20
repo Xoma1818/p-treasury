@@ -77,6 +77,13 @@ export interface ReportContext {
   source?: string;
 }
 
+interface DailyOrigin {
+  id: string;
+  view: "spent" | "remaining" | "amount";
+  generation: number;
+  day: string;
+}
+
 interface UiState {
   section: SectionId;
   /** Растёт при каждом переходе из меню: повторное нажатие пункта открывает раздел с начала. */
@@ -91,6 +98,9 @@ interface UiState {
   /** Переход в «Операции» с фильтром (из Главной, Счетов, Категорий). */
   txnFilter: TxnJump | null;
   showTransactions: (f: TxnJump, reportOrigin?: ReportContext, balanceOrigin?: BalanceOrigin) => void;
+  dailyOrigin: DailyOrigin | null;
+  openDailyOperation: (from: DailyOrigin) => void;
+  returnToDay: () => void;
   balanceOrigin: BalanceOrigin | null;
   returnToBalance: () => void;
   reportOrigin: ReportContext | null;
@@ -147,8 +157,14 @@ export const useUi = create<UiState>((set, get) => ({
   txnFilter: null,
   showTransactions: (txnFilter, reportOrigin, balanceOrigin) => set({
     txnFilter, section: "transactions", operationReview: false,
-    reportOrigin: reportOrigin ?? null, balanceOrigin: balanceOrigin ?? null,
+    reportOrigin: reportOrigin ?? null, balanceOrigin: balanceOrigin ?? null, dailyOrigin: null,
   }),
+  dailyOrigin: null,
+  openDailyOperation: dailyOrigin => set({
+    txnFilter: { paymentIds: [dailyOrigin.id] }, section: "transactions", operationReview: false,
+    reportOrigin: null, balanceOrigin: null, dailyOrigin,
+  }),
+  returnToDay: () => set(s => s.dailyOrigin && s.section === "transactions" ? { section: "home" } : {}),
   balanceOrigin: null,
   returnToBalance: () => set(s => s.balanceOrigin && s.section === "transactions"
     ? { section: s.balanceOrigin.section } : {}),
@@ -185,6 +201,10 @@ export const useUi = create<UiState>((set, get) => ({
 
 // Г12: «Экран при запуске — где закончили» помнит последний раздел, как бы в него ни пришли.
 useUi.subscribe((s, prev) => {
+  if (s.dailyOrigin && (s.visit !== prev.visit || s.operationReview ||
+      (s.section !== "transactions" && s.section !== "home"))) {
+    useUi.setState({ dailyOrigin: null });
+  }
   if (s.balanceOrigin && (s.visit !== prev.visit || s.operationReview ||
       (s.section !== "transactions" && s.section !== s.balanceOrigin.section))) {
     useUi.setState({ balanceOrigin: null });

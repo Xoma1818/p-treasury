@@ -146,7 +146,7 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals<'_>) -> Result<S
             )?
         } else {
             let other = days.project(&plan.today, transferred, reserve)?;
-            if other.needed > 0 {
+            if other.transfer_needed > 0 {
                 earliest_date = None;
             }
             other
@@ -161,18 +161,18 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals<'_>) -> Result<S
         .iter()
         .find(|line| Some(&line.id) == opts.account_id.as_ref());
     if let Some(target) = target.filter(|_| {
-        totals.after.needed == 0
+        totals.after.transfer_needed == 0
             && !date_incomplete
-            && accounts
-                .iter()
-                .all(|line| Some(&line.id) == opts.account_id.as_ref() || line.before.needed == 0)
+            && accounts.iter().all(|line| {
+                Some(&line.id) == opts.account_id.as_ref() || line.before.transfer_needed == 0
+            })
     }) {
         for (a, line) in plan.accounts.iter().zip(&accounts) {
             if a.id == target.id || a.currency_code != plan.base_currency {
                 continue;
             }
             if a.can_pay
-                && target.before.needed == 0
+                && target.before.transfer_needed == 0
                 && book.schedules[&a.id]
                     .earliest(
                         &plan.today,
@@ -186,8 +186,8 @@ fn project(book: &Book, opts: &PurchaseOptions, totals: &Totals<'_>) -> Result<S
                 alternatives.push(a.id.clone());
             }
             if opts.transfer.is_none()
-                && target.after.needed > 0
-                && line.before.available >= target.after.needed
+                && target.after.transfer_needed > 0
+                && line.before.available >= target.after.transfer_needed
             {
                 sources.push(a.id.clone());
             }
@@ -253,7 +253,12 @@ pub(super) fn compare(
             let daily = totals
                 .total
                 .daily_budget(totals.free, totals.reserved, spent)?;
-            totals.daily_impact = Some(daily.impact(today, &totals.purchase_date, totals.price)?);
+            totals.daily_impact = Some(daily.impact(
+                today,
+                &totals.purchase_date,
+                totals.price,
+                totals.after.pending_gap,
+            )?);
         }
         Some(project(book, opts, &totals)?)
     };

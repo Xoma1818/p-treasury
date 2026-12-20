@@ -46,6 +46,13 @@ test("Баланс на Главной и в отчёте объясняет п�
   assert.doesNotMatch(await browser.$(bridge).getText(), /₽/);
   await privacy.click();
   assert.equal(await waitText(browser, total, /₽/), home);
+  const source = '[data-testid="balance-row"][data-account="ИИС"] button';
+  const date = await browser.$('[name="balancesDate"]').getValue();
+  await clickControl(browser, await browser.$(source), "Операции ИИС");
+  await waitText(browser, "main h1", /Операции/);
+  await clickControl(browser, await browser.$('[data-testid="back-to-report"]'), "Вернуться к отчёту");
+  await browser.waitUntil(() => browser.execute(s => document.activeElement?.matches(s), source), { timeout: 5000 });
+  assert.equal(await browser.$('[name="balancesDate"]').getValue(), date);
   await openSection(browser, "Главная");
 });
 

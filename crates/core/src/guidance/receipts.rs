@@ -22,7 +22,6 @@ pub struct Candidate {
     pub title: String,
     pub amount: i64,
     pub returned: i64,
-    pub suggested: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -47,7 +46,6 @@ pub(super) fn candidates(receipts: BTreeMap<String, Receipt>) -> Result<Vec<Cand
             title: r.title,
             amount: exact(r.paid - r.returned)?,
             returned: exact(r.returned)?,
-            suggested: false,
         });
     }
     list.sort_unstable_by(|a, b| {
@@ -56,14 +54,6 @@ pub(super) fn candidates(receipts: BTreeMap<String, Receipt>) -> Result<Vec<Cand
             .then_with(|| b.date.cmp(&a.date))
             .then_with(|| a.id.cmp(&b.id))
     });
-    if !list.is_empty() {
-        // Удваиваем сравниваемые суммы, чтобы не округлять половину копейки.
-        let n = list.len();
-        let twice_median = i128::from(list[n / 2].amount) + i128::from(list[(n - 1) / 2].amount);
-        for item in &mut list {
-            item.suggested = i128::from(item.amount) * 2 > 3 * twice_median;
-        }
-    }
     Ok(list)
 }
 

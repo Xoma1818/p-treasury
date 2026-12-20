@@ -72,12 +72,21 @@ pub enum RepeatStatus {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LinkedPlan {
+    pub id: String,
+    pub active: bool,
+    pub next_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CalendarReview {
     pub payment_id: String,
     pub status: RepeatStatus,
     /// День ожидаемого списания или день найденного похожего платежа.
     pub date: String,
     pub repeat_source: Option<String>,
+    pub plan: Option<LinkedPlan>,
 }
 
 /// Сверяем только ближайший платёж. Перед предложением создать расписание
@@ -123,6 +132,7 @@ pub(super) fn calendar(
             status: RepeatStatus::Missing,
             date: sub.next_date.clone(),
             repeat_source: None,
+            plan: None,
         };
         if actual.is_some_and(|p| p.date == date && p.payment.amount == sub.amount) {
             review.status = RepeatStatus::Paid;
@@ -131,10 +141,26 @@ pub(super) fn calendar(
         } else if let Some(other) = actual.map(|a| &a.payment).or(similar.as_ref()) {
             review.status = RepeatStatus::Similar;
             review.date.clone_from(&other.date);
-        } else if date > now && matches!(sub.period.as_str(), "week" | "month") {
+        } else {
             match reminders::get_repeat_plan(conn, last, now.and_time(NaiveTime::MIN)) {
-                Ok(Some(_)) => review.status = RepeatStatus::Linked,
-                Ok(None) => {
+                Ok(Some(plan)) => {
+                    // Связь с исходной операцией сохраняется и у завершённой
+                    // или выключенной серии. В таком случае платежа в плане нет.
+                    if plan.active
+                        && plan
+                            .next_at
+                            .as_deref()
+                            .is_some_and(|at| at.starts_with(&sub.next_date))
+                    {
+                        review.status = RepeatStatus::Linked;
+                    }
+                    review.plan = Some(LinkedPlan {
+                        id: plan.id,
+                        active: plan.active,
+                        next_at: plan.next_at,
+                    });
+                }
+                Ok(None) if date > now && matches!(sub.period.as_str(), "week" | "month") => {
                     review.repeat_source = Some(last.clone());
                     for later in series::dates(sub, today, &review_until)?
                         .into_iter()
@@ -148,7 +174,7 @@ pub(super) fn calendar(
                         }
                     }
                 }
-                Err(Error::Validation(_)) => {}
+                Ok(None) | Err(Error::Validation(_)) => {}
                 Err(e) => return Err(e),
             }
         }

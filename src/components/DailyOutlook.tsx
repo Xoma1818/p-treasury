@@ -135,7 +135,7 @@ function ReceiptPicker({ receipts, currency, busy, selected, onChange }: {
   const marked = new Set(selected);
   return <>
     <p className="hint">Выбор влияет только на эту примерку. Остатки, журнал и бюджет сохранятся. Суммы чеков учитывают возвраты за те же 28 дней.
-      {receipts.some(r => r.suggested) && " Метка «Крупная» означает, что сумма больше трёх медианных чеков."}</p>
+      Выберите покупки, которые хотите убрать из сравнения.</p>
     {receipts.length > 0 && <input type="search" aria-label="Найти покупку" placeholder="Название, счёт или дата"
       value={filter} onChange={e => { search(e.target.value); show(pageSize); }} />}
     {!busy && !matches.length && <p role="status">{term ? "Покупки не найдены." : "Нет покупок для сравнения."}</p>}
@@ -143,7 +143,7 @@ function ReceiptPicker({ receipts, currency, busy, selected, onChange }: {
       {matches.slice(0, limit).map(r => <label key={r.id} className="pace-receipt">
         <input type="checkbox" checked={marked.has(r.id)} onChange={e =>
           onChange(e.target.checked ? [...selected, r.id] : selected.filter(id => id !== r.id))} />
-        <span>{r.title} {r.suggested && <strong className="pace-large">Крупная</strong>}
+        <span>{r.title}
           <small>{formatDate(r.date)} · {r.account}
             {r.returned > 0 && <> · Возврат <BaseMoney currencyCode={currency} amount={r.returned} wholeUnits={false} /></>}
           </small>

@@ -54,8 +54,6 @@ export interface DailyImpact {
   remainingAfter: number;
   excessBefore: number;
   excessAfter: number;
-  tomorrowBefore: number | null;
-  tomorrowAfter: number | null;
   pendingGap: number;
 }
 

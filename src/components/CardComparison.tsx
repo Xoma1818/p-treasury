@@ -102,6 +102,8 @@ function CardLine({ account, choice, money }: { account: AccountLine; choice: Pu
     {gap && <p className="warn">{formatDate(gap.date)} впервые не хватит {money(gap.gap)}
       {active.reserveRisk?.date === gap.date && " с учётом резерва"}
       {gap.payments.length > 0 && " · " + gap.payments.map(p => p.title).join(", ")}</p>}
+    {active.pendingGap > 0 && <p className="warn">Если списания пройдут раньше поступлений,
+      сегодня может не хватить {money(active.pendingGap)}{account.reserved > 0 && " с учётом резерва"}.</p>}
     {active.freeMinimum !== active.minimum && <p className="hint">
       Минимум на счёте до вычета резервов · {money(active.minimum)} · {formatDate(active.minimumDate)}
     </p>}
@@ -126,24 +128,29 @@ export function CardComparison({ accounts, choice, money, compare, beforePerDay 
   const uncertain = incompleteForecast(accounts) || scenario.dateIncomplete;
   const impact = uncertain ? null : scenario.dailyImpact;
   const pending = impact?.pendingGap ?? 0;
-  const day = scenario.earliestDate;
+  const pendingCard = target && target.after.pendingGap > 0 ? target
+    : scenario.accounts.find(line => line.after.pendingGap > 0);
+  const waitForFunds = pending > 0 || !!pendingCard;
+  const day = waitForFunds && scenario.earliestDate === accounts.today ? null : scenario.earliestDate;
   const history = accounts.accounts.some(a => a.reconciledOn !== accounts.today || a.reconciliationStale);
   const verdict = gap ? `${formatDate(gap.date)} не хватит ${money(gap.gap)} в общей сумме`
     : firstCardGap ? `${formatDate(firstCardGap.date)} на счёте «${account(first.id).name}» не хватит ${sum(account(first.id))(firstCardGap.gap)}`
     : uncertain ? "Расчёт неполный. Проверьте счета перед покупкой."
+    : pendingCard ? `До сегодняшних поступлений на счёте «${account(pendingCard.id).name}» может не хватить ${sum(account(pendingCard.id))(pendingCard.after.pendingGap)}`
     : pending > 0 ? `До зачисления ожидаемых сегодня денег на платежи может не хватить ${money(pending)}`
     : !accountId ? "Общей суммы достаточно. Счёт покупки не выбран."
     : "На покупку и запланированные платежи хватит по известным данным";
   const totals = [planned.before, planned.after, ...(withSeries ? [withSeries.after] : [])];
   return <div className="purchase-result card-comparison" data-testid="purchase-result">
-    <strong className={gap || firstCardGap || uncertain || pending > 0 ? "warn" : "plus"} data-testid="purchase-verdict">{verdict}</strong>
+    <strong className={gap || firstCardGap || uncertain || waitForFunds ? "warn" : "plus"} data-testid="purchase-verdict">{verdict}</strong>
     <div className="purchase-window" data-testid="purchase-window">
       <div>
         <span>Покупка {formatDate(choice.purchaseDate)}{transfer && " · перевод сегодня"}</span>
         <b>{uncertain ? "Недостаточно данных для выбора дня"
           : day ? `Ближайший день по прогнозу — ${day === accounts.today ? "сегодня" : formatDate(day)}`
+          : waitForFunds && !gap && !firstCardGap ? "Дождитесь сегодняшних поступлений и проверьте покупку ещё раз."
           : "До конца расчётного периода подходящего дня нет"}</b>
-        {!uncertain && day && (day !== accounts.today || pending > 0) &&
+        {!uncertain && day && day !== accounts.today &&
           <span>В этот день сначала дождитесь поступлений.</span>}
       </div>
       {!uncertain && day && day !== choice.purchaseDate && compare &&
@@ -165,8 +172,8 @@ export function CardComparison({ accounts, choice, money, compare, beforePerDay 
         onClick={() => compare?.({ accountId: id, transfer: null, includeSeries: included })}>Сравнить с «{account(id).name}»</button>)}
       {target && scenario.sources.map(id => <button key={id} type="button" className="btn small" data-testid="purchase-transfer"
         onClick={() => compare?.({ accountId, includeSeries: included, transfer: { fromAccountId: id, toAccountId: target.id,
-          amount: target.after.needed, currencyCode: accounts.baseCurrency } })}>
-        Примерить перевод {money(target.after.needed)} с «{account(id).name}»
+          amount: target.after.transferNeeded, currencyCode: accounts.baseCurrency } })}>
+        Примерить перевод {money(target.after.transferNeeded)} с «{account(id).name}»
       </button>)}
     </div>
     <table>

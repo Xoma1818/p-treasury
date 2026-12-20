@@ -125,9 +125,9 @@ try {
   await pick();
   await waitText(browser, id("import-summary"), /уже загружено раньше 33/, 10000);
   await waitCount(browser, id("import-row") + '[data-duplicate="1"]', 33);
-  await waitText(browser, id("statement-save"), /^Обновить банковскую аналитику$/);
-  await clickControl(browser, await field("statement-save"), "Обновить банковскую аналитику");
-  await waitText(browser, id("import-done"), /Загружено операций: 0, повторов пропущено: 33/, 10000);
+  await waitText(browser, '[role="dialog"]', /Все строки уже учтены/);
+  assert.equal(await field("statement-save").isExisting(), false,
+    "Повтор не должен предлагать сохранить уже учтённые операции без изменений аналитики");
   await close();
   assert.deepEqual(await ledger(today, after), rows);
   console.log(version, "Оба системных выбора CSV прошли. 33 операции, доходы 89 ₽, расходы 528 ₽, остаток 561 ₽. Повтор не изменил записи.");

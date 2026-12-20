@@ -68,6 +68,5 @@
 .pace-receipt input { margin: 0; width: 18px; height: 18px; accent-color: var(--accent); }
 .pace-receipt small { display: block; font-size: .9em; margin-top: 3px; }
 .pace-receipt > .money { text-align: end; font-weight: 600; }
-.pace-large { display: inline-block; font-size: .85em; padding: 2px 8px; border-radius: 12px; color: var(--p-chosen-ink); background: var(--p-chosen); }
 .guide-table { overflow-x: auto; }
 .guide-table td { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

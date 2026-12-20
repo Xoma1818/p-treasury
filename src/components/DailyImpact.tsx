@@ -6,8 +6,7 @@ import "./DailyImpact.css";
 export function DailyImpact({ impact, money, future, withSeries }: {
   impact: Impact; money: (n: number) => string; future?: boolean; withSeries?: boolean;
 }) {
-  const { remainingBefore, remainingAfter, excessBefore, excessAfter, tomorrowBefore, tomorrowAfter } = impact;
-  const moreDays = tomorrowBefore !== null && tomorrowAfter !== null;
+  const { remainingBefore, remainingAfter, excessBefore, excessAfter } = impact;
   return <section className="daily-impact" data-testid="purchase-daily">
     <table>
       <thead><tr>
@@ -18,13 +17,10 @@ export function DailyImpact({ impact, money, future, withSeries }: {
         {excessAfter > 0 && <tr className="warn">
           <th scope="row">Сверх ориентира сегодня</th><td>{money(excessBefore)}</td><td>{money(excessAfter)}</td>
         </tr>}
-        {moreDays && <tr><th scope="row">В день с завтрашнего дня</th>
-          <td>{money(tomorrowBefore)}</td><td>{money(tomorrowAfter)}</td></tr>}
       </tbody>
     </table>
     {excessAfter > 0 && <p className="hint">Превышение дневного ориентира и нехватку денег на платежи считаем отдельно.</p>}
-    {future && <p className="hint">Для будущей покупки заранее оставляем деньги в плане. В прогнозе вычитаем цену в выбранную дату.</p>}
-    {moreDays && <p className="hint">Завтрашний ориентир рассчитан при условии, что других трат сегодня не будет.</p>}
+    {future && <p className="hint">Будущая покупка не меняет траты сегодня. В прогнозе вычитаем цену в выбранную дату.</p>}
     {withSeries && <p className="hint">В обоих вариантах учли выбранные регулярные списания.</p>}
   </section>;
 }

@@ -23,7 +23,6 @@ if ($app.Path -ne $AppPath -or $app.HasExited -or
     throw 'This is not the application launched by our WebDriver session.'
 }
 
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -36,6 +35,34 @@ public static class TestPicker {
     [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32")] private static extern int GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder cls, int size);
+    [DllImport("user32")] private static extern bool EnumChildWindows(IntPtr hwnd, Visit cb, IntPtr arg);
+    [DllImport("user32")] private static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wp, string lp, uint flags, uint timeout, out IntPtr result);
+    public static IntPtr Control(IntPtr parent, int appId, int id, string className) {
+        var list = new List<IntPtr>();
+        EnumChildWindows(parent, delegate(IntPtr hwnd,IntPtr ignored) {
+            var name = new StringBuilder(64);
+            int pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if(pid == appId && GetDlgCtrlID(hwnd) == id && IsWindowVisible(hwnd) &&
+                GetClassName(hwnd, name, 64) > 0 && name.ToString() == className) list.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+        if(list.Count > 1) throw new InvalidOperationException("Ambiguous test control.");
+        return list.Count == 1 && IsWindowEnabled(list[0]) ? list[0] : IntPtr.Zero;
+    }
+    public static void Choose(IntPtr dialog, int pid, string file, bool cancel) {
+        IntPtr edit = Control(dialog,pid,1148,"Edit");
+        IntPtr action = Control(dialog,pid,cancel ? 2 : 1,"Button");
+        if(edit == IntPtr.Zero || action == IntPtr.Zero) throw new InvalidOperationException("Dialog changed.");
+        IntPtr result;
+        // WM_SETTEXT on the file name only, then BM_CLICK on the dialog button.
+        if(!cancel && (SendMessageTimeout(edit, 12, IntPtr.Zero, file, 2, 3000, out result) == IntPtr.Zero ||
+                         result == IntPtr.Zero)) throw new InvalidOperationException("Cannot fill file name.");
+        if(SendMessageTimeout(action, 245, IntPtr.Zero, null, 2, 5000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Cannot invoke file picker button.");
+    }
     public static IntPtr[] Dialogs(Process app) {
         app.Refresh();
         var matches = new List<IntPtr>();
@@ -52,11 +79,6 @@ public static class TestPicker {
     }
 }
 '@
-function Find-PickerControl($element, $id) {
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$id)
-    $element.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-}
 $timer = [Diagnostics.Stopwatch]::StartNew()
 do {
     Start-Sleep -Milliseconds 100
@@ -64,29 +86,9 @@ do {
     $dialogs = [TestPicker]::Dialogs($app)
     if ($dialogs.Count -gt 1) { throw 'More than one dialog in the test application.' }
     if (!$dialogs.Count) { continue }
-    $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($dialogs[0])
-    if ($dialog.Current.ProcessId -ne $AppId) { throw 'File dialog changed ownership.' }
-    $hostControl = Find-PickerControl $dialog 'FileNameControlHost'
-    $edit = Find-PickerControl $dialog '1148'
-    if ($hostControl -and $edit.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) {
-        $edit = $hostControl.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                [System.Windows.Automation.ControlType]::Edit))
-    }
-    $action = if ($Cancel) { '2' } else { '1' }
-    $button = Find-PickerControl $dialog $action
-    if (!$edit -or !$button -or !$button.Current.IsEnabled) { continue }
-    if ($edit.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit -or
-        $button.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or
-        $edit.Current.ProcessId -ne $AppId -or $button.Current.ProcessId -ne $AppId -or $app.HasExited) {
-        throw 'Unexpected controls in test dialog.'
-    }
-    if (!$Cancel) {
-        $value = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $value.SetValue($file)
-        if ($value.Current.Value -ne $file) { throw 'The file name was not accepted.' }
-    }
-    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $edit = [TestPicker]::Control($dialogs[0], $AppId, 1148, 'Edit')
+    if ($edit -eq [IntPtr]::Zero) { continue }
+    [TestPicker]::Choose($dialogs[0], $AppId, $file, [bool]$Cancel)
     do { Start-Sleep -Milliseconds 100 } until (![TestPicker]::Dialogs($app).Count -or $timer.Elapsed.TotalSeconds -ge 20)
     if ($app.HasExited -or [TestPicker]::Dialogs($app).Count) { throw 'Test dialog did not close normally.' }
     'OK'

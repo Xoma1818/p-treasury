@@ -10,11 +10,11 @@ import { AccountForecastControl, TrialResult } from "./AccountForecast";
 
 const funded: Projection = {
   start: 800_000, minimum: 800_000, minimumDate: "2026-11-01", closing: 800_000, available: 800_000,
-  needed: 0, shortfall: null, reserveRisk: null,
+  needed: 0, pendingGap: 0, transferNeeded: 0, shortfall: null, reserveRisk: null,
 };
 const short: Projection = {
   start: 200_000, minimum: -150_000, minimumDate: "2026-11-02", closing: -150_000, available: 0,
-  needed: 150_000, reserveRisk: null,
+  needed: 150_000, pendingGap: 0, transferNeeded: 150_000, reserveRisk: null,
   shortfall: { date: "2026-11-02", gap: 150_000, payments: [{ title: "Занятия", amount: 350_000 }] },
 };
 const a: AccountLine = {
@@ -56,6 +56,22 @@ it("не советует перевод с сомнительного исто�
   expect(suggestedSource({ ...plan, missingRates: ["EUR"] }, a)).toBeUndefined();
 });
 
+it("учитывает нехватку до сегодняшних поступлений при выборе источника и оценке перевода", () => {
+  const pending = { ...funded, available: 0, pendingGap: 200, transferNeeded: 200 };
+  const target = { ...a, before: pending };
+  const forecast = { ...plan, accounts: [b, target] };
+  expect(firstRisk(forecast.accounts)?.kind).toBe("pendingGap");
+  expect(suggestedSource(forecast, target)?.id).toBe("b");
+  expect(suggestedSource({ ...forecast, accounts: [target, { ...b, before: { ...funded, available: 199 } }] }, target)).toBeUndefined();
+  const control = createElement(AccountForecastControl, { plan: forecast, refreshing: false });
+  expect(render(control, false)).toContain("Первая карта · до сегодняшних поступлений может не хватить");
+  expect(render(control, true)).not.toContain("Первая карта");
+  const result = render(createElement(TrialResult, { plan: forecast, from: b, to: target, trial: { from: pending, to: funded } }), false);
+  expect(result).toContain("риск на счёте «Вторая карта»");
+  expect(result).toContain("2 ₽");
+  expect(result).not.toContain("хватает на известные");
+});
+
 it("сообщает об оставшемся риске и не обещает успех при неопределённых платежах", () => {
   const result = (p: AccountForecast, from: Projection) =>
     render(createElement(TrialResult, { plan: p, from: b, to: a, trial: { from, to: funded } }), false);
@@ -76,7 +92,7 @@ it("отличает новую примерку от изменения исх�
 it("заголовок предупреждает о риске обеих карт по порядку дат", () => {
   const risk = (start: number, date: string, amount: number): Projection => ({
     start, minimum: -25_000, minimumDate: date, closing: -25_000, available: 0,
-    needed: 25_000, reserveRisk: null,
+    needed: 25_000, pendingGap: 0, transferNeeded: 25_000, reserveRisk: null,
     shortfall: { date, gap: 25_000, payments: [{ title: "Занятия", amount }] },
   });
   const trial = {

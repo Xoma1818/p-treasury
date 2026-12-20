@@ -40,7 +40,8 @@ export function AccountForecastControl({ plan, refreshing }: { plan: AccountFore
       <WalletCards size={16} aria-hidden="true" /> По счетам
     </button>
     {!refreshing && visible && first && <p className="hint warn account-warning" data-testid="account-risk">
-      {first.account.name} · {formatDate(first.risk.date)} {first.kind === "shortfall" ? "не хватит" : "из резерва потребуется"} {sum(first.account, first.risk.gap)}
+      {first.account.name} · {first.kind === "pendingGap" ? "до сегодняшних поступлений может не хватить"
+        : `${formatDate(first.risk.date)} ${first.kind === "shortfall" ? "не хватит" : "из резерва потребуется"}`} {sum(first.account, first.risk.gap)}
     </p>}
     {!refreshing && visible && incompleteForecast(plan) && <p className="hint warn account-warning">
       {plan.unassigned.length ? "Есть платежи без счёта. " : ""}Прогноз по счетам неполный.
@@ -63,6 +64,10 @@ function Risk({ account, risk, reserve = false }: { account: AccountLine; risk: 
 
 function Risks({ account, data }: { account: AccountLine; data: Projection }) {
   return <>
+    {data.pendingGap > 0 && <div className="forecast-risk">
+      <strong className="warn">До сегодняшних поступлений может не хватить {sum(account, data.pendingGap)}
+        {account.reserved > 0 && " с учётом резерва"}.</strong>
+    </div>}
     {data.shortfall && <Risk account={account} risk={data.shortfall} />}
     {data.reserveRisk && <Risk account={account} reserve risk={data.reserveRisk} />}
   </>;
@@ -112,7 +117,7 @@ function TrialEditor({ plan, targets, refreshing }: { plan: AccountForecast; tar
   const initial = firstRisk(targets)?.account ?? targets[0];
   const [to, setTo] = useState(initial);
   const [fromId, setFromId] = useState(() => suggestedSource(plan, initial)?.id ?? "");
-  const [text, setText] = useState(() => initial.before.needed ? amountToInput(initial.before.needed, initial.minorUnits) : "");
+  const [text, setText] = useState(() => initial.before.transferNeeded ? amountToInput(initial.before.transferNeeded, initial.minorUnits) : "");
   const sources = sourcesFor(plan, to);
   const from = sources.find(a => a.id === fromId);
   const amount = parseAmount(text, to.minorUnits);
@@ -141,7 +146,7 @@ function TrialEditor({ plan, targets, refreshing }: { plan: AccountForecast; tar
         const next = targets.find(a => a.id === event.target.value)!;
         setTo(next);
         setFromId(suggestedSource(plan, next)?.id ?? "");
-        setText(next.before.needed ? amountToInput(next.before.needed, next.minorUnits) : "");
+        setText(next.before.transferNeeded ? amountToInput(next.before.transferNeeded, next.minorUnits) : "");
         check.reset();
       }}>
         {targets.map(a => <option key={a.id} value={a.id}>{a.name} ({a.currencyCode})</option>)}
@@ -178,10 +183,10 @@ export function TrialResult({ plan, from, to, trial }: {
 }) {
   const projections = [[to, trial.to], [from, trial.from]] as const;
   const risks = projections
-    .filter(([, p]) => p.needed > 0)
+    .filter(([, p]) => p.transferNeeded > 0)
     .map(([account, p]) => ({
       name: account.name,
-      date: [p.shortfall?.date, p.reserveRisk?.date].sort()[0] ?? p.minimumDate,
+      date: p.pendingGap > 0 ? plan.today : [p.shortfall?.date, p.reserveRisk?.date].sort()[0] ?? p.minimumDate,
     }))
     .sort((a, b) => a.date.localeCompare(b.date));
   return <div className="forecast-result" data-testid="trial-result">

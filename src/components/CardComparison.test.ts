@@ -14,7 +14,7 @@ function projection(start: number, closing = start, date = today): CardProjectio
   return {
     start, closing, minimum: closing, minimumDate: date, freeClosing: closing, freeMinimum: closing,
     freeMinimumDate: date, needed: firstGap?.gap ?? 0, available: Math.max(0, closing),
-    firstGap, shortfall: firstGap, reserveRisk: null,
+    firstGap, pendingGap: 0, transferNeeded: firstGap?.gap ?? 0, shortfall: firstGap, reserveRisk: null,
   };
 }
 
@@ -34,7 +34,7 @@ const choice: PurchaseChoice = {
   planned: {
     earliestDate: null, dateIncomplete: false,
     dailyImpact: { remainingBefore: 164_000, remainingAfter: 94_000, excessBefore: 0, excessAfter: 0,
-      tomorrowBefore: 205_000, tomorrowAfter: 187_500, pendingGap: 0 },
+      pendingGap: 0 },
     before: projection(1_000_000, 820_000, tomorrow), after: projection(930_000, 750_000, tomorrow),
     afterPerDay: 150_000, alternatives: ["b"], sources: ["b"],
     accounts: [
@@ -52,7 +52,7 @@ it("различает общую сумму, риск на карте, посл
   const html = render();
   expect(html).toContain("02.11.2026 на счёте «Первая карта» не хватит 500 ₽");
   expect(html).toContain("7 500 ₽");
-  expect(html).toContain("1 875 ₽");
+  expect(html).not.toContain("с завтрашнего дня");
   expect(html).toContain("940 ₽");
   expect(html).toContain("Сравнить с «Вторая карта»");
   expect(html).toContain("Примерить перевод 500 ₽");
@@ -70,6 +70,28 @@ it("показывает ближайшую дату и пересчитывае
   const changed = render({ ...choice, planned, withSeries: choice.planned });
   expect(changed).toContain("подходящего дня нет");
   expect(changed).not.toContain("purchase-earliest");
+});
+
+it("общая сумма не скрывает риск до поступлений на карте оплаты", () => {
+  const planned = { ...choice.planned, accounts: [
+    { ...choice.planned.accounts[0], after: { ...projection(600, 1_800), pendingGap: 200, transferNeeded: 200 } },
+    choice.planned.accounts[1],
+  ] };
+  const html = render({ ...choice, planned });
+  expect(html).toContain("на счёте «Первая карта» может не хватить 2 ₽");
+  expect(html).toContain("Дождитесь сегодняшних поступлений");
+  expect(html).toContain("Примерить перевод 2 ₽");
+  expect(html).not.toMatch(/платежи хватит|по прогнозу — сегодня/);
+});
+
+it("при дополнительном списании показывает риск в валюте счёта", () => {
+  const withSeries = { ...choice.planned, sources: [], alternatives: [], accounts: [
+    { ...choice.planned.accounts[0], after: projection(600, 1_800) },
+    { ...choice.planned.accounts[1], after: { ...projection(100, 30), pendingGap: 20, transferNeeded: 20 } },
+  ] };
+  const html = render({ ...choice, withSeries }, { ...accounts, accounts: [a, { ...b, currencyCode: "EUR", symbol: "€" }] });
+  expect(html).toContain("на счёте «Вторая карта» может не хватить 0,20 €");
+  expect(html).not.toMatch(/платежи хватит|по прогнозу — сегодня/);
 });
 
 it("при неполном прогнозе не выдаёт достаточный общий итог за разрешение на покупку", () => {
@@ -93,17 +115,16 @@ it("показывает пробный перевод, нулевой мини�
   expect(html).toContain("Пробный перевод до покупки · 500 ₽");
   expect(html).toContain(">0 ₽<");
   expect(html).toContain("Отменить примерку перевода");
-  expect(html).toContain("1 875 ₽");
+  expect(html).toContain("940 ₽");
   expect(html).not.toContain("не хватит");
 });
 
 it("сравнивает обе суммы дневного плана с выбранными списаниями", () => {
   const withSeries = { ...choice.planned, dailyImpact: { ...choice.planned.dailyImpact!,
-    tomorrowBefore: 195_000, tomorrowAfter: 177_500 } };
+    remainingBefore: 156_000, remainingAfter: 156_000 } };
   const html = render({ ...choice, purchaseDate: tomorrow, withSeries });
-  expect(html).toContain("1 950 ₽");
-  expect(html).toContain("1 775 ₽");
-  expect(html).not.toContain("1 875 ₽");
+  expect(html.match(/1 560 ₽/g)).toHaveLength(2);
+  expect(html).not.toContain("940 ₽");
   expect(html).toContain("В обоих вариантах учли");
   expect(html).toContain("вычитаем цену в выбранную дату");
 });

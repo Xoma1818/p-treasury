@@ -21,7 +21,11 @@ export interface Projection {
   freeMinimumDate?: string;
   freeClosing?: number;
   firstGap?: ForecastRisk | null;
+  /** До зачислений сегодня, в валюте этого счёта или общего прогноза. */
+  pendingGap: number;
   needed: number;
+  /** Учитывает и нехватку к концу дня, и риск до зачисления. */
+  transferNeeded: number;
   available: number;
   shortfall: ForecastRisk | null;
   reserveRisk: ForecastRisk | null;
@@ -64,7 +68,8 @@ export function firstRisk(accounts: AccountLine[]) {
       .sort((a, b) => a.before[kind]!.date.localeCompare(b.before[kind]!.date))[0];
     if (account) return { account, kind, risk: account.before[kind]! };
   }
-  return null;
+  const pending = accounts.find(a => a.before.pendingGap > 0);
+  return pending ? { account: pending, kind: "pendingGap" as const, risk: { gap: pending.before.pendingGap } } : null;
 }
 
 export const sourcesFor = (plan: AccountForecast, to: AccountLine) =>
@@ -72,8 +77,8 @@ export const sourcesFor = (plan: AccountForecast, to: AccountLine) =>
 
 /** Не выбираем источник автоматически, если после перевода есть риск для него. */
 export function suggestedSource(plan: AccountForecast, to: AccountLine) {
-  if (incompleteForecast(plan) || to.before.needed <= 0) return undefined;
-  return sourcesFor(plan, to).find(a => a.before.available >= to.before.needed);
+  if (incompleteForecast(plan) || to.before.transferNeeded <= 0) return undefined;
+  return sourcesFor(plan, to).find(a => a.before.available >= to.before.transferNeeded);
 }
 
 export function sameForecast(a: AccountForecast, b: AccountForecast) {

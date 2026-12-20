@@ -69,7 +69,7 @@ function spendingView() {
       minorUnits: 2, baseAmount: 12_789, amount: 12_789, lastDate: addDays(now, -25), nextDate: addDays(now, 5),
       yearly: null, count: 3, paymentIds: ["a", "b", "c"], state: "active", hidden: false, categoryName: null,
     }],
-    calendar: [{ paymentId: "c", status: "missing", date: addDays(now, 5), repeatSource: "c" }],
+    calendar: [{ paymentId: "c", status: "missing", date: addDays(now, 5), repeatSource: "c", plan: null }],
     priceRises: [],
   };
   client.setQueryData(["settings"], { settings: { hide_amounts: "0", base_currency: "RUB" } });
@@ -123,6 +123,36 @@ it("не показывает объяснения по неполным кур�
   client.setQueryData(report, sample);
   client.setQueryData(["settings"], { settings: { hide_amounts: "1", base_currency: "RUB" } });
   expect(render()).not.toMatch(/55,49|Музыка|858,31|127,89|habit-highlights|habit-change|habit-pace|habit-repeat/);
+});
+
+it("показывает подорожание вместе с серией, переходом к новому платежу и проверкой повтора", () => {
+  const { client, sample, report, render } = spendingView();
+  const subscription = sample.subscriptions[0];
+  client.setQueryData(report, { ...sample, priceRises: [{
+    payee: subscription.payee, transactionId: "c", date: subscription.lastDate, period: "month",
+    oldAmount: 10_000, newAmount: subscription.amount, currencySymbol: "₽", minorUnits: 2,
+  }] });
+  const html = render();
+  expect(html.match(/Музыка/g)).toHaveLength(1);
+  expect(html).toContain('data-report-source="habit-series-c"');
+  expect(html).toContain('data-report-source="habit-rise-c"');
+  expect(html).toContain("Платёж с новой ценой");
+  expect(html).toContain('data-testid="habit-repeat-missing"');
+  expect(html).toContain("Запланировать повтор");
+});
+
+it("связанное неактивное расписание можно открыть без предложения создать дубликат", () => {
+  const { client, sample, report, render } = spendingView();
+  for (const active of [false, true]) {
+    client.setQueryData(report, { ...sample, calendar: [{
+      ...sample.calendar[0], repeatSource: null, plan: { id: "old", active, nextAt: null },
+    }] });
+    const html = render();
+    expect(html).toContain("Нет в календаре");
+    expect(html).toContain(active ? "расписание завершено" : "расписание выключено");
+    expect(html).toContain("Проверить расписание");
+    expect(html).not.toContain("Запланировать повтор");
+  }
 });
 
 it("не подставляет прежнюю нехватку при ошибке нового прогноза", async () => {

@@ -2,6 +2,109 @@ use super::*;
 use crate::reminders::{self, ReminderInput};
 
 #[test]
+fn sharp_price_rise_keeps_its_history_and_matches_the_new_price_only_in_habits() {
+    let (db, card) = setup();
+    let c = db.conn();
+    let mut ids = Vec::new();
+    for month in 8..=11 {
+        let price = if month == 11 { 19_500 } else { 10_000 };
+        ids.push(record(
+            c,
+            &card,
+            &format!("2026-{month:02}-08"),
+            "Подписки",
+            price,
+            "Музыка",
+        ));
+    }
+    let today = "2026-11-21";
+    assert!(subscriptions::list(c, today).unwrap().items.is_empty());
+    reminders::create(
+        c,
+        &ReminderInput {
+            start_at: "2026-12-08T10:00".into(),
+            title: "Музыка".into(),
+            amount: Some(19_500),
+            account_id: Some(card),
+            txn_type: Some("expense".into()),
+            repeat: "once".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let writes = c.total_changes();
+    let r = report(c, "month", "2026-11-01", "2026-11-30", today, 1, None).unwrap();
+    assert_eq!(r.price_rises.len(), 1);
+    assert_eq!(r.subscriptions.len(), 1);
+    assert_eq!(r.subscriptions[0].payment_ids, ids);
+    assert_eq!(r.subscriptions[0].amount, 19_500);
+    assert_eq!(r.calendar.len(), 1);
+    assert_eq!(r.calendar[0].status, RepeatStatus::Scheduled);
+    assert!(r.calendar[0].repeat_source.is_none());
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
+fn disabled_and_finished_schedules_retain_link_without_covering_the_next_charge() {
+    for disabled in [true, false] {
+        let (mut db, card) = setup();
+        let c = db.conn_mut();
+        for day in ["2026-08-08", "2026-09-08"] {
+            record(c, &card, day, "Подписки", 10_000, "Музыка");
+        }
+        let source = record(c, &card, "2026-10-08", "Подписки", 10_000, "Музыка");
+        let input = ReminderInput {
+            start_at: if disabled {
+                "2026-11-08T10:00"
+            } else {
+                "2026-10-09T10:00"
+            }
+            .into(),
+            title: "Музыка".into(),
+            amount: Some(10_000),
+            account_id: Some(card),
+            category_id: Some(category(c, "Подписки")),
+            txn_type: Some("expense".into()),
+            repeat: "monthly".into(),
+            count: (!disabled).then_some(1),
+            ..Default::default()
+        };
+        let id = reminders::create_repeat_plan(
+            c,
+            &source,
+            &input,
+            time::parse_date("2026-10-08").unwrap(),
+        )
+        .unwrap();
+        if disabled {
+            reminders::set_active(c, &id, false).unwrap();
+        }
+        let writes = c.total_changes();
+        let r = report(
+            c,
+            "month",
+            "2026-11-01",
+            "2026-11-30",
+            "2026-11-01",
+            1,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.calendar.len(), 1);
+        let row = &r.calendar[0];
+        assert_eq!(row.payment_id, source);
+        assert_eq!(row.date, "2026-11-08");
+        assert_eq!(row.status, RepeatStatus::Missing);
+        assert!(row.repeat_source.is_none());
+        let link = row.plan.as_ref().unwrap();
+        assert_eq!(link.id, id);
+        assert_eq!(link.active, !disabled);
+        assert!(link.next_at.is_none());
+        assert_eq!(c.total_changes(), writes);
+    }
+}
+
+#[test]
 fn change_preserves_kopecks_and_drills_into_exact_ledger_rows() {
     let (db, card) = setup();
     let c = db.conn();

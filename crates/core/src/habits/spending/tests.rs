@@ -750,8 +750,40 @@ fn recognized_payment_rise_is_not_shown_twice_or_when_hidden() {
     }
     let r = november(c);
     assert_eq!(r.price_rises.len(), 1);
-    assert_eq!(r.subscriptions.len(), 1);
-    assert_eq!(r.subscriptions[0].payee, "Кино");
+    assert_eq!(r.subscriptions.len(), 2);
+    let music = r
+        .subscriptions
+        .iter()
+        .find(|s| s.payee == "Музыка")
+        .unwrap();
+    assert_eq!(music.payment_ids.len(), 4);
+    assert_eq!(
+        music.payment_ids.last(),
+        Some(&r.price_rises[0].transaction_id)
+    );
+    assert_eq!(music.amount, 11_000);
+    let current = report(
+        c,
+        "month",
+        "2026-11-01",
+        "2026-11-30",
+        "2026-11-20",
+        2,
+        None,
+    )
+    .unwrap();
+    assert_eq!(current.calendar.len(), 2);
+    assert!(current
+        .calendar
+        .iter()
+        .all(|item| item.status == RepeatStatus::Missing
+            && item.date == "2026-12-08"
+            && item.repeat_source.is_some()));
+    assert!(current
+        .calendar
+        .iter()
+        .any(|item| item.payment_id == r.price_rises[0].transaction_id));
+    assert!(current.merchants.is_empty());
     subscriptions::set_series_hidden(c, "музыка", "RUB", true).unwrap();
     subscriptions::set_series_hidden(c, "кино", "RUB", true).unwrap();
     let hidden = november(c);

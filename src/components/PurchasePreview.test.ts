@@ -98,15 +98,14 @@ it("сравнивает целые иены до и после покупки",
 });
 
 it("отделяет превышение ориентира от дефицита и не обещает деньги до поступления", () => {
-  const dailyImpact = { remainingBefore: 164, remainingAfter: 0, excessBefore: 0, excessAfter: 36,
-    tomorrowBefore: 325, tomorrowAfter: 225, pendingGap: 0 };
+  const dailyImpact = { remainingBefore: 164, remainingAfter: 0, excessBefore: 0, excessAfter: 36, pendingGap: 0 };
   const html = result({ ...preview, amount: 200, dailyImpact });
   expect(html).toContain("платежи хватит");
   expect(html).toContain("Сверх ориентира сегодня");
   expect(html).toContain("36 ¥");
-  expect(html).toContain("225 ¥");
+  expect(html).not.toContain("с завтрашнего дня");
   expect(html).not.toContain("Максимальный дефицит");
-  const lastDay = result({ ...preview, dailyImpact: { ...dailyImpact, pendingGap: 10, tomorrowBefore: null, tomorrowAfter: null } });
+  const lastDay = result({ ...preview, dailyImpact: { ...dailyImpact, pendingGap: 10 } });
   expect(lastDay).toContain("может не хватить 10 ¥");
   expect(lastDay).not.toMatch(/платежи хватит|с завтрашнего дня/);
 });
