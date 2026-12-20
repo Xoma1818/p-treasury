@@ -359,7 +359,8 @@ fn future_purchase_can_wait_for_todays_receipts_and_other_cards_keep_their_curre
     currencies::set_rate(c, DAY, "EUR", "RUB", "100").unwrap();
     acc(c, "Запас", "cash", 100_000);
     planned(c, "expense", DAY, &euro, 120);
-    gift(c, &euro, DAY, 50);
+    // Сумма напоминания в базовой валюте. По курсу 100 ₽ за евро это 50 евроцентов.
+    gift(c, &euro, DAY, 5_000);
     let changes = c.total_changes();
     let risk = check();
     assert_eq!(risk.after.pending_gap, 0);
