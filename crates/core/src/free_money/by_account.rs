@@ -241,7 +241,54 @@ pub(super) struct Schedule {
     days: BTreeMap<String, Day>,
 }
 
+pub(super) struct DayBalance {
+    pub date: String,
+    pub closing: i64,
+    pub free: i64,
+    /// Сегодня не тратим ещё не поступившие деньги. Будущая покупка
+    /// возможна после зачислений, запланированных на этот день.
+    pub spendable: i64,
+}
+
 impl Schedule {
+    pub(super) fn balances(
+        &self,
+        free: &FreeMoney,
+        mut balance: i128,
+        mut reserve: i128,
+    ) -> Result<Vec<DayBalance>> {
+        let today = crate::time::parse_date(&free.today)?;
+        let mut result = Vec::new();
+        for offset in 0..free.days {
+            let date = (today + chrono::Duration::days(offset)).to_string();
+            let opening = balance;
+            if let Some(day) = self.days.get(&date) {
+                balance += day.delta;
+                reserve += day.reserve_change;
+            }
+            if reserve < 0 {
+                return invalid("Проверьте взнос. Позже в резерве не хватит денег на снятие.");
+            }
+            let available = exact(balance - reserve)?;
+            let spendable = if offset == 0 {
+                exact(opening - self.due_today(&date) - reserve)?.min(available)
+            } else {
+                available
+            };
+            result.push(DayBalance {
+                date,
+                closing: exact(balance)?,
+                free: available,
+                spendable,
+            });
+        }
+        Ok(result)
+    }
+
+    pub(super) fn change_reserve(&mut self, date: &str, change: i128) {
+        self.days.entry(date.into()).or_default().reserve_change += change;
+    }
+
     /// Поступления за сегодня ещё не получены. Сохраняем деньги на все
     /// списания, в том числе со счёта отправителя пробного перевода.
     fn due_today(&self, today: &str) -> i128 {
@@ -282,25 +329,22 @@ impl Schedule {
         reserve: i128,
         spent: i64,
     ) -> Result<DailyPlan> {
-        let today = crate::time::parse_date(&free.today)?;
-        let mut balance = i128::from(free.liquid) + i128::from(spent) - reserve;
+        let balances = self.balances(free, i128::from(free.liquid), reserve)?;
         // Пока поступления за сегодня только ожидаются, оставляем деньги
         // на сегодняшние платежи. Завтра учитываем уже весь итог дня.
         let due = self.due_today(&free.today);
-        let mut limit = (balance - due).max(0);
+        let before_inflows = exact(i128::from(free.liquid) - reserve - due)?;
+        let mut limit = (i128::from(before_inflows) + i128::from(spent)).max(0);
         let mut limiting_date = free.today.clone();
         let mut free_by_day = Vec::new();
-        for offset in 0..free.days {
-            let date = (today + chrono::Duration::days(offset)).to_string();
-            if let Some(day) = self.days.get(&date) {
-                balance += day.delta - day.reserve_change;
-            }
-            free_by_day.push(exact(balance - i128::from(spent))?);
+        for (offset, day) in balances.into_iter().enumerate() {
+            free_by_day.push(day.free);
             // Проверяем также дни без движений, особенно накануне прихода.
-            let available = balance.max(0) / i128::from(offset + 1);
+            let available =
+                (i128::from(day.free) + i128::from(spent)).max(0) / (offset + 1) as i128;
             if available < limit {
                 limit = available;
-                limiting_date = date;
+                limiting_date = day.date;
             }
         }
         let amount = exact(limit)?;
@@ -311,7 +355,7 @@ impl Schedule {
             limiting_date,
             rows: Vec::new(),
             free_by_day,
-            before_inflows: exact(i128::from(free.liquid) - reserve - due)?,
+            before_inflows,
         })
     }
 

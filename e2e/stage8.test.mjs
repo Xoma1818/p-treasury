@@ -1,6 +1,6 @@
 // Этап 8 треда 27: опции разделов, которым нужна миграция 0022+.
 import { test, after, before } from "node:test";
-import { start, stop, openSection, onboard, fill, choose, click, save, waitText, waitCount, money, newDebt, showAllHomeCards } from "./app.mjs";
+import { start, stop, openSection, onboard, fill, choose, click, clickControl, save, waitText, waitCount, money, newDebt, showAllHomeCards } from "./app.mjs";
 
 let browser;
 before(async () => {
@@ -25,7 +25,7 @@ async function editAccount(name) {
 
 test("Р19–Р21: группа «Семья» с итогом, счёт не в бюджете, значок и цвет, порядок", async () => {
   await openSection(browser, "Счета");
-  await (await browser.$('[data-testid="account-groups-open"]')).click();
+  await clickControl(browser, await browser.$('[data-testid="account-groups-open"]'), "Группы счетов");
   await fill(browser, "groupName", "Семья");
   await click(browser, "Добавить", '//*[@role="dialog"]');
   await waitCount(browser, '[data-testid="group-item"]', 1);
@@ -35,7 +35,7 @@ test("Р19–Р21: группа «Семья» с итогом, счёт не в
   await choose(browser, "accountGroup", "Семья");
   await (await browser.$('[name="inBudget"]')).click();
   await (await browser.$(".look-details summary")).click();
-  await (await browser.$('[data-testid="icon-pick"] [data-icon="wallet"]')).click();
+  await clickControl(browser, await browser.$('[data-testid="icon-pick"] [data-icon="wallet"]'), "Значок «Кошелёк»");
   await (await browser.$('[data-testid="color-pick"] [data-color="mint"]')).click();
   await save(browser);
 
@@ -57,7 +57,7 @@ test("Р19–Р21: группа «Семья» с итогом, счёт не в
   );
 
   // Удаление группы оставляет счета без группы.
-  await (await browser.$('[data-testid="account-groups-open"]')).click();
+  await clickControl(browser, await browser.$('[data-testid="account-groups-open"]'), "Группы счетов");
   await click(browser, "Удалить", '//*[@data-testid="group-item"]');
   await waitCount(browser, '[data-testid="group-item"]', 0);
   await click(browser, "Готово", '//*[@role="dialog"]');

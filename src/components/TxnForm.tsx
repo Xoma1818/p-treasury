@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { newTxnDate, preferredAccount, rememberTxnDate, savedForm } from "../lib/txnFormPrefs";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { api, type Template, type TxnExtra, type TxnInput, type TxnType } from "../lib/api";
 import { monthTitle, shiftMonth, today } from "../lib/dates";
@@ -18,12 +19,13 @@ import { NotesBlock } from "./Notes";
 import { TemplateButtons, useTemplates } from "./Templates";
 import { ErrorText, Modal } from "./Modal";
 import { SimilarTxns } from "./SimilarTxns";
-import { savedTxnOpen } from "../lib/txnOpen";
+import { captureTxnFocus, savedTxnOpen } from "../lib/txnOpen";
 import { Hint } from "./Hint";
 import { RefundDialog } from "./RefundDialog";
 import { TagInput } from "./TagInput";
 import { TxnHistory } from "./TxnHistory";
 import { canPlanRepeat, RepeatPlanDialog, useRepeatPlan } from "./TxnRepeatPlan";
+import "./txnPanel.css";
 
 const TABS: [TxnType, string][] = [
   ["expense", "Расход"],
@@ -34,21 +36,32 @@ const TABS: [TxnType, string][] = [
 /** Диалог «Новая операция» / «Операция» (Ctrl+N открывает расход). */
 export function TxnForm() {
   const state = useUi((s) => s.txnForm);
-  const close = useUi((s) => s.openTxnForm);
   if (!state) return null;
+  // Сверка и расшифровки могут жить в собственных порталах. Новая форма
+  // последняя и в порядке отрисовки, и для обработчиков Escape и Tab.
+  return createPortal(<div className="layout txn-layer"><TxnSession state={state} /></div>, document.body);
+}
+
+function TxnSession({ state }: { state: NonNullable<TxnFormState> }) {
+  const [returnFocus] = useState(captureTxnFocus);
+  const close = useUi((s) => s.openTxnForm);
   const closeCurrent = () => {
     if (useUi.getState().txnForm === state) close(null);
   };
   // 0.29: возврат открывается своим окном, а не формой операции.
-  if (state.mode === "refund") return <RefundDialog key={`refund-${state.purchase.id}`} purchaseId={state.purchase.id} receiptPurchase={state.purchase.splitId ? state.purchase : undefined} choosePart={state.choosePart} onClose={closeCurrent} />;
+  if (state.mode === "refund") return <RefundDialog key={`refund-${state.purchase.id}`} purchaseId={state.purchase.id} receiptPurchase={state.purchase.splitId ? state.purchase : undefined} choosePart={state.choosePart} onClose={closeCurrent} returnFocus={returnFocus} />;
   if (state.mode === "edit" && state.txn.refund && state.txn.refundOf) {
-    return <RefundDialog key={state.txn.id} purchaseId={state.txn.refundOf} refund={state.txn} onClose={closeCurrent} />;
+    return <RefundDialog key={state.txn.id} purchaseId={state.txn.refundOf} refund={state.txn} onClose={closeCurrent} returnFocus={returnFocus} />;
   }
   const key = state.mode === "edit" ? state.txn.id : `new-${state.type}`;
-  return <TxnFormInner key={key} state={state} onClose={closeCurrent} />;
+  return <TxnFormInner key={key} state={state} onClose={closeCurrent} returnFocus={returnFocus} />;
 }
 
-function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | { mode: "refund" }>; onClose: () => void }) {
+function TxnFormInner({ state, onClose, returnFocus }: {
+  state: Exclude<TxnFormState, null | { mode: "refund" }>;
+  onClose: () => void;
+  returnFocus: () => HTMLElement | null;
+}) {
   const write = useFormWrite();
   const privacy = useFormAmounts(state);
   const openTxnForm = useUi((s) => s.openTxnForm);
@@ -452,7 +465,7 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
       !!friends);
   return (
     <>
-    <Modal title={title} onClose={cancel} side={side} guardUnsaved dismissDisabled={write.busy}>
+    <Modal title={title} onClose={cancel} side={side} returnFocus={returnFocus} guardUnsaved dismissDisabled={write.busy}>
       <form
         className="form txn-editor"
         ref={write.form}
@@ -462,12 +475,15 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
           submit();
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && e.ctrlKey) {
+          if (e.key !== "Enter" || e.nativeEvent.isComposing || e.defaultPrevented) return;
+          if (e.repeat) e.preventDefault();
+          else if (e.ctrlKey) {
             e.preventDefault();
             submit();
           }
         }}
       >
+        <div className="txn-fields">
         <fieldset disabled={write.busy} style={{ display: "contents" }}>
         <FormAmountsToggle privacy={privacy} />
         {isAdjustment ? (
@@ -782,7 +798,6 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
         {splitId && !receiptLoaded.current && !receipt.error && <p className="hint" role="status">Загружаем чек…</p>}
         <ErrorText error={receipt.error ? String(receipt.error) : null} />
         <ErrorText error={saveTemplate.error} />
-        <ErrorText error={save.error ?? remove.error} />
         {reminder && <p className="hint" data-testid="reminder-save-impact">
           {reminder.allowSeparate
             ? "Сохранение добавит отдельную запись и завершит напоминание."
@@ -794,6 +809,8 @@ function TxnFormInner({ state, onClose }: { state: Exclude<TxnFormState, null | 
           </p>
         )}
         </fieldset>
+        </div>
+        <ErrorText error={save.error ?? remove.error} />
         <PendingStatus busy={write.busy}>{write.operation === "delete" ? "Удаляем операцию…" : write.operation === "template" ? "Сохраняем шаблон…" : "Сохраняем операцию…"}</PendingStatus>
         <div className="actions">
           {editing && !editing.debtId && (

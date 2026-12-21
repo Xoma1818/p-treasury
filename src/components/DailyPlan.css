@@ -58,6 +58,9 @@
 .daily-pair dt, .daily-rows li > div:first-child { flex: 1 1 14rem; min-width: 0; }
 .daily-rows { list-style: none; padding: 0; }
 .daily-value { display: grid; justify-items: end; gap: 4px; margin-inline-start: auto; }
+.daily-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 4px 12px; }
+.daily-row-actions .link { min-height: 28px; }
+.daily-row-actions [aria-busy="true"] { cursor: progress; }
 .pulse-home .daily-panel {
   max-width: 82%;
   width: fit-content;

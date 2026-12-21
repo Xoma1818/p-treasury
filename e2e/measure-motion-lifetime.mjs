@@ -17,11 +17,15 @@ if (existsSync(fixture + "-wal") && statSync(fixture + "-wal").size) throw Error
 const hours = Number(process.env.PTREASURY_MOTION_HOURS ?? 0);
 if (!Number.isFinite(hours) || hours < 0 || !Number.isFinite(hours * 3600000)) throw Error("Длительность замера задаётся в часах.");
 const soak = hours > 0;
+const paired = process.env.PTREASURY_MOTION_PAIRED === "1";
 const inputMode = process.env.PTREASURY_MOTION_INPUT ?? (soak ? "dom" : "webdriver");
 if (!["webdriver", "dom"].includes(inputMode)) throw Error("PTREASURY_MOTION_INPUT: webdriver или dom.");
 const minCycleMs = Number(process.env.PTREASURY_MOTION_INTERVAL_MS ?? (soak ? 2000 : 0));
 if (!Number.isSafeInteger(minCycleMs) || minCycleMs < 0 || minCycleMs > 2147483647) throw Error("Недопустимый интервал между циклами в миллисекундах.");
 const checkpointMs = 10 * 60 * 1000;
+if (paired && (!soak || inputMode !== "dom" || !minCycleMs || !Number.isInteger(hours * 3))) {
+  throw Error("Парный замер требует режим dom, ненулевой интервал и целое число пар по 10 минут.");
+}
 class InterruptedCoverage extends Error {}
 const temp = realpathSync(tmpdir());
 let report;
@@ -88,6 +92,20 @@ async function snapshot(point, collect = false) {
   return sample;
 }
 
+// Вместо переходов и ожидания четырёх состояний выполняем восемь команд
+// чтения той же страницы. Одинаковый таймер сохраняет заданную частоту циклов.
+async function homeCycle() {
+  const start = performance.now();
+  for (let i = 0; i < 8; ++i) {
+    const home = await browser.execute(() => document.querySelector("main h1")?.textContent.trim() === "Главная" &&
+      !document.querySelector('[role="dialog"]'));
+    assert.ok(home, "Во время контрольного замера изменилась Главная");
+  }
+  const elapsed = performance.now() - start;
+  series.cycle.push(elapsed);
+  await pause(Math.max(0, minCycleMs - elapsed));
+}
+
 async function cycle(record) {
   const times = [performance.now()];
   const section = name => inputMode === "webdriver"
@@ -133,7 +151,7 @@ function intervalTimings() {
 async function runSoak(version, initial) {
   const binarySha256 = createHash("sha256").update(readFileSync(APP_BIN)).digest("hex");
   const maxInactiveMs = Math.min(checkpointMs / 2, Math.max(60000, 3 * minCycleMs));
-  writeRecord("configuration", { version, binarySha256, hours, checkpointMs, inputMode, minCycleMs, maxInactiveMs,
+  writeRecord("configuration", { version, binarySha256, hours, checkpointMs, inputMode, minCycleMs, maxInactiveMs, paired,
     transactions: initial.total, accounts: initial.accounts.length, warmups: 1 });
   const baseline = await snapshot("baseline-after-gc", true);
   writeRecord("baseline", { elapsedMs: 0, cycles: 0, sample: baseline });
@@ -141,6 +159,8 @@ async function runSoak(version, initial) {
   assert.ok(!baseline.ui.hidden && baseline.ui.dialogs === 0, "Для замера нужна открытая Главная");
   const started = performance.now();
   const deadline = started + hours * 3600000;
+  const midpoint = started + hours * 1800000;
+  let control = paired;
   let nextCheckpoint = started + checkpointMs;
   let longestCycleWallMs = 0;
   let lastActive = started;
@@ -164,7 +184,8 @@ async function runSoak(version, initial) {
     const sameHome = sample.ui.screen === baseline.ui.screen && sample.ui.theme === baseline.ui.theme &&
       sample.ui.dialogs === 0 && !sample.ui.hidden;
     const financialStatePreserved = isDeepStrictEqual(actual, initial);
-    writeRecord("checkpoint", { final, elapsedMs: Math.round(performance.now() - started), cycles: completedCycles,
+    writeRecord("checkpoint", { final, phase: control ? "control" : "transitions",
+      elapsedMs: Math.round(performance.now() - started), cycles: completedCycles,
       longestCycleWallMs: Math.round(longestCycleWallMs), sameHome, financialStatePreserved,
       timingsSincePreviousMs: intervalTimings(), sample });
     assert.ok(sameHome, "Изменились экран, видимость окна или тема в контрольной точке");
@@ -174,13 +195,15 @@ async function runSoak(version, initial) {
   while (performance.now() < deadline) {
     if (interrupted) throw Error("Замер остановлен оператором");
     const began = performance.now();
-    await cycle(true);
+    if (control) await homeCycle();
+    else await cycle(true);
     completedCycles++;
     checkContinuity();
     const now = performance.now();
     longestCycleWallMs = Math.max(longestCycleWallMs, now - began);
     if (now >= nextCheckpoint && nextCheckpoint < deadline) {
       await checkpoint(false);
+      if (control && nextCheckpoint + 1 >= midpoint) control = false;
       nextCheckpoint += checkpointMs;
       longestCycleWallMs = 0;
     }

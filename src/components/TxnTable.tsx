@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, Ellipsis, ListMinus, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, CopyPlus, Ellipsis, ListMinus, RotateCcw } from "lucide-react";
 import { api, type BankLeg, type Txn } from "../lib/api";
 import type { JournalFilter } from "../lib/journalFilters";
 import { useAction } from "../lib/useAction";
@@ -7,7 +7,7 @@ import { operationInclusion } from "../lib/operationInclusion";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
 import { formatDate } from "../lib/dates";
 import { receiptTitle, rowIds, type TxnRow } from "../lib/receipt";
-import { COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, withAccountingDays, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
+import { canRepeatToday, COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, repeatToday, withAccountingDays, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
 import { isRowSelected, type SelState } from "../lib/selection";
 import { useUi } from "../lib/store";
 import { BaseMoney, Money } from "./Money";
@@ -135,16 +135,7 @@ export function TxnTable({
       text: ruleName(t) + "…",
       onClick: () => setSpendingRule(t),
     });
-    if (t.type !== "adjustment" && !t.refund && !t.splitId && !t.unpairedOwnTransfer)
-      items.push({
-        text: "Повторить сегодня",
-        onClick: () =>
-          open({
-            mode: "new",
-            type: t.type,
-            prefill: { amount: t.amount, accountId: t.accountId, toAccountId: t.toAccountId, categoryId: t.categoryId, payee: t.payee, note: t.note, tags: t.tags },
-          }),
-      });
+    if (canRepeatToday(t)) items.push({ text: "Повторить сегодня", onClick: () => open(repeatToday(t)) });
     if (canPlanRepeat(t)) items.push({
       text: <RepeatMenuLabel id={t.id} />,
       onClick: () => { repeatRow.current = row; setRepeatSource(t); },
@@ -206,6 +197,11 @@ export function TxnTable({
       : !bankView && t.unpairedOwnTransfer ? "В режиме «Без переводов» свои переводы исключены из итогов."
       : !bankView && (t.type === "adjustment" || (t.type === "transfer" && t.debtId)) ? "В обычном учёте Kazna это движение остатка."
       : "Даты и остатки на счетах сохраняются.";
+    const actions = <button type="button" className="icon-btn txn-actions-menu" aria-label="Действия с операцией"
+      aria-haspopup="menu" title="Действия с операцией · Shift+F10" data-testid="txn-actions" onClick={e => {
+        const row = e.currentTarget.closest("tr");
+        if (row) openContextMenu(e, menuFor(t, row, r.kind === "receipt"));
+      }}><Ellipsis size={16} aria-hidden /></button>;
     const main = (
       <tr
         key={r.key}
@@ -220,10 +216,16 @@ export function TxnTable({
         onClick={(e) => {
           // С Ctrl или Shift щелчок выделяет строку, без клавиш — открывает операцию.
           if (selection && (e.ctrlKey || e.metaKey || e.shiftKey)) return selection.onToggle(r.key, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
+          e.currentTarget.focus({ preventScroll: true });
           open({ mode: "edit", txn: t, wholeReceipt: r.kind === "receipt" });
         }}
         onKeyDown={(e) => {
-          if (e.key !== "Enter" || e.target !== e.currentTarget) return;
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            openContextMenu(e, menuFor(t, e.currentTarget, r.kind === "receipt"));
+            return;
+          }
+          if (e.key !== "Enter") return;
           // В WebView2 непогашенный Enter продолжает ввод уже в открывшейся форме.
           e.preventDefault();
           if (!e.repeat && !e.nativeEvent.isComposing) open({ mode: "edit", txn: t, wholeReceipt: r.kind === "receipt" });
@@ -236,7 +238,8 @@ export function TxnTable({
           contextRow.current = e.currentTarget;
           openContextMenu(e, menuFor(t, e.currentTarget, r.kind === "receipt"));
         }}
-        tabIndex={movable || compact === "overview" ? 0 : -1}
+        tabIndex={0}
+        aria-keyshortcuts="Enter Shift+F10"
         className={["clickable", movable && "draggable", selected && "selected", r.kind === "receipt" && "receipt"].filter(Boolean).join(" ")}
         data-testid="txn-row"
         data-txn-id={t.id}
@@ -309,6 +312,7 @@ export function TxnTable({
                         #{g}
                       </span>
                     ))}
+                    {!analytics && actions}
                   </div>
                   {overviewPayee && r.kind === "txn" && <div className="sub">{describe(t)}</div>}
                   {!compact && r.kind === "txn" && subLine(t, cols) && <div className="sub">{subLine(t, cols)}</div>}
@@ -349,11 +353,13 @@ export function TxnTable({
           }
         })}
         {analytics && inclusion && <td className="txn-menu-cell">
-          <button type="button" className="icon-btn txn-actions-menu" aria-label="Действия с операцией"
-            title="Действия с операцией" data-testid="txn-actions" onClick={e => {
-              const row = e.currentTarget.closest("tr");
-              if (row) openContextMenu(e, menuFor(t, row, r.kind === "receipt"));
-            }}><Ellipsis size={16} aria-hidden /></button>
+          {canRepeatToday(t) && <button type="button" className="icon-btn txn-repeat-today" data-testid="txn-repeat-today"
+            title="Повторить сегодня" aria-label="Повторить сегодня" aria-haspopup="dialog"
+            onClick={event => {
+              event.stopPropagation();
+              if (!useUi.getState().txnForm) open(repeatToday(t));
+            }}><CopyPlus size={16} aria-hidden /></button>}
+          {actions}
         </td>}
         {analytics && inclusion && <td className="txn-inclusion-cell">
           <button type="button" className="icon-btn txn-inclusion" data-testid="txn-analytics-toggle"
@@ -375,7 +381,11 @@ export function TxnTable({
     return [
       main,
       ...r.parts.map((p) => (
-        <tr key={`${r.key}-${p.id}`} className={selected ? "receipt-part clickable selected" : "receipt-part clickable"} data-testid="receipt-part" onClick={() => open({ mode: "edit", txn: p })}>
+        <tr key={`${r.key}-${p.id}`} className={selected ? "receipt-part clickable selected" : "receipt-part clickable"} data-testid="receipt-part"
+          tabIndex={-1} onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            open({ mode: "edit", txn: p });
+          }}>
           {selection && <td className="sel" />}
           {cols.map((c) =>
             c === "what" ? (

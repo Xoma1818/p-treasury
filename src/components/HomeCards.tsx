@@ -1,8 +1,8 @@
 import { ArrowDown, ArrowUp, Columns2, GripVertical, MoveHorizontal, Plus } from "lucide-react";
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  HOME_BLOCKS, moveBlock, pulseRows, resetLayout, restorePulseWidth, setCardWidth,
-  toggleBlock, toggleHalf, withOverspendSlot, type HomeBlock, type HomeLayout,
+  cardWidth, HOME_BLOCKS, moveBlock, pulseRows, resetLayout, restorePulseWidth, setCardWidth,
+  toggleBlock, withOverspendSlot, type CardWidth, type HomeBlock, type HomeLayout,
 } from "../lib/homeLayout";
 import { homeBlock } from "../lib/directDrag";
 import { useHorizontalDrag } from "../lib/useHorizontalDrag";
@@ -64,7 +64,7 @@ export function HomeLayoutTools({ layout, edit, saveButton, variant, preview, sa
         <h2>{preview ? "Предпросмотр Главной" : variant === "mine" ? "Раскладка Главной" : variantLabels[variant]}</h2>
         <p className="hint">{preview
           ? sameLayout ? "Обе раскладки совпадают." : "«Сохранить» применит выбранный вариант к этому бюджету."
-          : "Перетащите карточку на нужное место. Потяните за ↔ под ней влево для половины строки или вправо для всей строки. Можно использовать клавиши со стрелками."}</p>
+          : "Перетащите карточку или сдвиньте её стрелками. Выберите долю строки под карточкой. В узком окне карточки станут шире, ваш выбор сохранится."}</p>
       </div>
       <div className="home-layout-actions">
         {preview && (
@@ -122,7 +122,8 @@ export function HomeLayoutTools({ layout, edit, saveButton, variant, preview, sa
   );
 }
 
-const widthLabels = { auto: "по макету", half: "половина строки", full: "вся строка" };
+const widthLabels = { auto: "по макету", third: "треть строки", half: "половина строки", twoThirds: "две трети строки", full: "вся строка" };
+const fractions = [["third", "⅓"], ["half", "½"], ["twoThirds", "⅔"], ["full", "1"]] as const;
 
 function WidthHandle({ title, width, disabled, resize, move }: {
   title: string; width: keyof typeof widthLabels; disabled: boolean;
@@ -167,7 +168,7 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
   const grouped = layout.groupedMain && visible.includes("accounts") && visible.includes("recent");
   const grid = withOverspendSlot(visible, layout.composition);
   const { pair, trio, fitted } = pulseRows(layout, grid);
-  const width = (block: HomeBlock): keyof typeof widthLabels => fitted(block) ? "auto" : isHalf(block) ? "half" : "full";
+  const width = (block: HomeBlock): keyof typeof widthLabels => fitted(block) ? "auto" : cardWidth(layout, block);
 
   // После распаковки прежней пары карточек React заменяет их родительский узел.
   // Вернём фокус действию, с которого пользователь изменил раскладку.
@@ -201,10 +202,16 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
   function renderBlock(block: HomeBlock, child = false) {
     const title = HOME_BLOCKS[block];
     const body = <CrashGuard card={title}>{childrenByBlock[block]}</CrashGuard>;
-    const className = [child ? "home-group-child" : "home-block", !child && isHalf(block) && "half", edit && "home-card-editing"].filter(Boolean).join(" ");
+    const className = [child ? "home-group-child" : "home-block", !child && isHalf(block) && "half",
+      layout.thirds?.[block] && cardWidth(layout, block), edit && "home-card-editing"].filter(Boolean).join(" ");
     if (!edit) return <div key={block} className={className} data-block={block}>{body}</div>;
 
     const index = visible.indexOf(block);
+    const resize = (target: CardWidth, control: string) => {
+      keepFocus(block, control);
+      edit.update(setCardWidth(layout, block, target), `«${title}» — ${widthLabels[target]}.`);
+    };
+    const currentWidth = width(block);
     return (
       <div key={block} className={className} data-block={block} data-testid="home-block" tabIndex={-1}
         {...(!edit.busy ? homeBlock.source(block) : {})}
@@ -223,10 +230,7 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
               onClick={() => { keepFocus(block, '[title="Ниже"]'); move(block, moveBlock(layout, block, 1, visible)); }}><ArrowDown size={15} aria-hidden="true" /></button>
             <button type="button" className="link" data-testid="home-half" disabled={edit.busy}
               title="Изменить ширину карточки в широком окне"
-              onClick={() => {
-                keepFocus(block, '[data-testid="home-half"]');
-                edit.update(toggleHalf(layout, block), `«${title}» — ${isHalf(block) ? "вся строка" : "половина строки"}.`);
-              }}>
+              onClick={() => resize(isHalf(block) ? "full" : "half", '[data-testid="home-half"]')}>
               {isHalf(block) ? "Во всю ширину" : "Половина"}
             </button>
             {layout.manualWidths?.includes(block) && <button type="button" className="link" data-testid="home-auto"
@@ -241,15 +245,31 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
           </div>
         </div>
         <div className="home-block-body" inert>{body}</div>
-        <WidthHandle title={title} width={width(block)} disabled={edit.busy}
+        <div className="home-fractions" role="group" aria-label={`Ширина карточки «${title}»`}>
+          {fractions.map(([id, label], i) => <button key={id} type="button" disabled={edit.busy}
+            tabIndex={(currentWidth === "auto" ? i === 0 : currentWidth === id) ? 0 : -1}
+            aria-pressed={currentWidth === id} aria-label={widthLabels[id]} title={widthLabels[id]}
+            data-width={id} onClick={() => resize(id, `[data-width="${id}"]`)}
+            onKeyDown={event => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              const next = event.key === "ArrowLeft" ? i - 1 : event.key === "ArrowRight" ? i + 1
+                : event.key === "Home" ? 0 : event.key === "End" ? fractions.length - 1 : null;
+              if (next === null) return;
+              event.preventDefault();
+              const target = fractions[next]?.[0];
+              if (target) {
+                const selector = `[data-width="${target}"]`;
+                event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
+                resize(target, selector);
+              }
+            }}>{label}</button>)}
+        </div>
+        <WidthHandle title={title} width={currentWidth} disabled={edit.busy}
           move={delta => {
             keepFocus(block, ".home-resize");
             move(block, moveBlock(layout, block, delta, visible));
           }}
-          resize={half => {
-            keepFocus(block, ".home-resize");
-            edit.update(setCardWidth(layout, block, half), `«${title}» — ${half ? "половина строки" : "вся строка"}.`);
-          }} />
+          resize={half => resize(half ? "half" : "full", ".home-resize")} />
       </div>
     );
   }
@@ -262,6 +282,7 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
         </p>
       )}
       <div className="home-grid" inert={preview ? true : undefined} data-preview={preview}
+        data-thirds={visible.some(block => layout.thirds?.[block]) || undefined}
         data-pulse-pair={pair || undefined} data-pulse-trio={trio || undefined}>
         {!(pair && trio) && toolbar}
         {grid.map((block, index) => {

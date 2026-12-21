@@ -1,5 +1,6 @@
 // Типизированный доступ к командам ядра. UI не пишет SQL и не знает о базе.
 import { invoke } from "./reconciledEdit";
+import { bankPreviewApi } from "./bankPreview";
 import { rememberSavedSetting } from "./settingsDirectory";
 import type { UiPalette } from "./look";
 import type { Theme } from "./theme";
@@ -2257,6 +2258,10 @@ export interface NetWorthHistory {
 export const isTauri = () => "__TAURI_INTERNALS__" in window;
 
 export const api = {
+  ...bankPreviewApi,
+  observeFreeMoney: (expected: Pick<FreeMoney, "today" | "until" | "baseCurrency" | "free" | "liquid" | "paymentsTotal" | "inflowTotal" | "reservedTotal">) =>
+    invoke<import("./freeView").Comparison | null>("observe_free_money", { expected }),
+  simulateDays: (input: import("./simulation").SimulationInput) => invoke<import("./simulation").Simulation>("simulate_days", { input }),
   appInfo: () => invoke<AppInfo>("app_info"),
   storageFootprint: () => invoke<StorageFootprint>("storage_footprint"),
   syncAppearanceIcon: (palette: UiPalette, theme: Exclude<Theme, "system">) =>

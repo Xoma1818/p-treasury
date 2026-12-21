@@ -172,6 +172,7 @@ fn tracked(table: &str) -> bool {
     !(table == "settings"
         || table == "budget_alerts"
         || table == "txn_history"
+        || table == "home_free_view"
         || table.starts_with("notes_fts")
         || table.starts_with("sqlite_"))
 }

@@ -384,6 +384,15 @@ pub(crate) struct ScheduledCredit {
 }
 
 impl ScheduledItem {
+    /// Стоимость отдельного расхода можно заменить в дневном сценарии.
+    /// Переводы, остатки при открытии и погашение долга сюда не относятся.
+    pub(crate) fn can_replace_payment(&self) -> bool {
+        self.amount < 0
+            && self.credit.is_none()
+            && (self.kind == "reminder"
+                || (matches!(self.kind, "planned" | "cleared") && self.category_id.is_some()))
+    }
+
     pub(crate) fn opening(account: &accounts::Account) -> Self {
         Self {
             date: account.opening_date.clone(),

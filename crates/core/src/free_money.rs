@@ -16,6 +16,7 @@ mod choice;
 mod purchase;
 pub(crate) mod salary;
 pub(crate) mod series;
+pub mod simulation;
 pub use by_account::{AccountForecast, DailyPlan, TransferTrial};
 pub use choice::PurchaseOptions;
 pub use purchase::{account_forecast, preview_card_purchase, preview_purchase, PurchasePreview};
@@ -97,6 +98,7 @@ enum Horizon {
     Salary,
 }
 
+#[derive(Clone)]
 struct Plan<'a> {
     today: &'a str,
     last: String,
@@ -279,6 +281,7 @@ mod tests {
     use crate::transactions::{self, TxnInput};
 
     mod choice_tests;
+    mod simulation_tests;
 
     fn acc(c: &rusqlite::Connection, name: &str, kind: &str, balance: i64) -> String {
         create(

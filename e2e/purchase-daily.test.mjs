@@ -50,6 +50,14 @@ test("Дневной план раскрывает операции, а прим
   await press(browser, detail + " summary");
   await waitText(browser, detail, /Перевод между своими счетами/);
   await capture(browser, "daily-spent");
+  const direct = detail + ` button[data-txn-id="${purchase}"][aria-haspopup="dialog"]`;
+  await press(browser, direct);
+  await waitCount(browser, '[role="dialog"]', 2);
+  await browser.$('[role="dialog"][data-side] form.txn-editor').waitForDisplayed();
+  await browser.keys("Escape");
+  await waitCount(browser, '[role="dialog"]', 1);
+  await browser.waitUntil(async () => await browser.$(direct).isFocused());
+  await waitText(browser, detail, /Перевод между своими счетами/);
   await press(browser, byTest("daily-row") + `[data-txn-id="${purchase}"] button`);
   await waitText(browser, "main h1", /Операции/);
   await waitCount(browser, byTest("txn-row"), 1);

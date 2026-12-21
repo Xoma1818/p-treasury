@@ -1,10 +1,53 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LAYOUT, LEGACY_LAYOUT, overviewLayout, pulseLayout, pulseRows, restorePulseWidth, DEFAULT_SHOWN,
-  moveBlock, parseLayout, placeBefore, resetLayout, setCardWidth, toggleBlock, toggleHalf, toSetting, withOverspendSlot,
+  cardWidth, moveBlock, parseLayout, placeBefore, resetLayout, setCardWidth, toggleBlock, toggleHalf, toSetting, withOverspendSlot,
 } from "./homeLayout";
 
 describe("Главная по макету", () => {
+  it("сохраняет треть и две трети независимо от порядка, прежней половины и второй строки", () => {
+    const before = toSetting(DEFAULT_LAYOUT);
+    const layout = setCardWidth(setCardWidth(DEFAULT_LAYOUT, "free", "third"), "accounts", "twoThirds");
+    const saved = parseLayout(toSetting(layout));
+    expect(saved).toEqual(layout);
+    expect(saved.half).toBeUndefined();
+    expect(cardWidth(saved, "free")).toBe("third");
+    expect(cardWidth(moveBlock(saved, "accounts", 1), "accounts")).toBe("twoThirds");
+    expect(pulseRows(saved, saved.order)).toMatchObject({ pair: false, trio: true });
+    expect(setCardWidth(saved, "free", "third")).toBe(saved);
+    const modified = setCardWidth(saved, "accounts", "full");
+    expect(modified.thirds).toEqual({ free: 1 });
+    expect(cardWidth(modified, "accounts")).toBe("full");
+    expect(restorePulseWidth(restorePulseWidth(modified, "free"), "accounts")).toEqual(DEFAULT_LAYOUT);
+    expect(toSetting(DEFAULT_LAYOUT)).toBe(before);
+  });
+
+  it("не теряет долю выключенного модуля при предпросмотре и сбросе", () => {
+    const draft = setCardWidth(setCardWidth(LEGACY_LAYOUT, "invest", "twoThirds"), "recent", "third");
+    const active = draft.order.filter(b => b !== "invest");
+    for (const change of [pulseLayout, overviewLayout, resetLayout]) {
+      const saved = parseLayout(toSetting(change(draft, active)));
+      expect(saved.thirds).toEqual({ invest: 2 });
+      expect(saved.order.indexOf("invest")).toBe(draft.order.indexOf("invest"));
+    }
+    expect(draft.groupedMain).toBeUndefined();
+    expect(draft.thirds).toEqual({ invest: 2, recent: 1 });
+    expect(resetLayout(draft)).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("отбрасывает неизвестные размеры и устраняет конфликт с половиной строки", () => {
+    const saved = parseLayout(JSON.stringify({
+      ...JSON.parse(toSetting(DEFAULT_LAYOUT)),
+      thirds: { free: 1, accounts: "2", tiles: 3, days: 0, gone: 1 },
+    }));
+    expect(saved.thirds).toEqual({ free: 1 });
+    expect(saved.manualWidths).toEqual(["free"]);
+    expect(saved.half).toEqual(["accounts"]);
+    expect(parseLayout(toSetting(saved))).toEqual(saved);
+    expect(restorePulseWidth(saved, "free")).toEqual(DEFAULT_LAYOUT);
+    expect(parseLayout(JSON.stringify({ v: 2, order: ["main"], thirds: { accounts: 1 } })).groupedMain).toBe(true);
+  });
+
   it("использует макет для нового бюджета, сохраняя прежнюю Главную для старой пустой настройки", () => {
     const fresh = parseLayout('{"v":3,"preset":"overview"}');
     expect(fresh).toEqual(DEFAULT_LAYOUT);

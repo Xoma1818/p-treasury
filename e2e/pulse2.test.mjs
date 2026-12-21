@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { click, clickControl, openSection, openSettings, start, stop } from "./app.mjs";
+import { click, clickControl, fill, openSection, openSettings, saveHomeEditor, start, stop, waitText } from "./app.mjs";
 
 let browser;
 const field = id => browser.$('[data-testid="' + id + '"]');
@@ -54,6 +54,96 @@ test("ручка ширины работает мышью и клавишами,
   await field("home-customize").waitForDisplayed();
   await browser.$('.home-grid[data-pulse-trio]').waitForExist();
   await browser.waitUntil(async () => await field("home-customize").isFocused());
+});
+
+test("треть и две трети строки можно выбрать с клавиатуры, примерить и сохранить", async () => {
+  await openSection(browser, "Главная");
+  const card = id => `.home-grid > [data-block="${id}"]`;
+  const days = card("days"), recent = card("recent");
+  await press('[data-testid="home-customize"]');
+  await press(days + ' [data-width="third"]');
+  await press(recent + ' [data-width="half"]');
+  await browser.keys("ArrowRight");
+  await browser.$(recent + ' [data-width="twoThirds"][aria-pressed="true"]').waitForExist();
+  assert.ok(await browser.$(recent + ' [data-width="twoThirds"]').isFocused());
+  await press('[data-testid="home-preview-open"]');
+  await browser.$('.home-grid[data-preview="mine"] > [data-block="days"].third').waitForExist();
+  await press('[data-testid="home-preview-pulse"]');
+  await browser.$(".home-grid[data-pulse-trio]").waitForExist();
+  await press('[data-testid="home-preview-mine"]');
+  await saveHomeEditor(browser);
+  await browser.refresh();
+  await browser.$(days + ".third").waitForExist();
+  await browser.$(recent + ".twoThirds").waitForExist();
+  await press('[data-testid="home-customize"]');
+  await press('[data-testid="home-cards-default"]');
+  await saveHomeEditor(browser);
+  await browser.$(".home-grid[data-pulse-trio]").waitForExist();
+});
+
+test("предпросмотр меню показывает реальные сочетания, отмена сохраняет прежний порядок", async () => {
+  await openSettings(browser, "controls");
+  const key = () => browser.execute(() => localStorage.getItem("kazna.navLayout"));
+  const original = await key();
+  const home = '[data-testid="nav-order-home"]';
+  const move = async () => {
+    await press('[data-testid="nav-preview"]');
+    await browser.waitUntil(() => browser.execute(s => document.activeElement?.closest("li")?.matches(s), home));
+    await browser.keys(["Alt", "ArrowDown"]);
+    await waitText(browser, home + " kbd", /Ctrl\+2/);
+    await waitText(browser, '[data-testid="nav-preview-layout"]', /Главная/);
+  };
+  await move();
+  assert.equal(await key(), original);
+  await browser.keys("Escape");
+  await waitText(browser, home + " kbd", /Ctrl\+1/);
+  assert.equal(await key(), original);
+  await browser.waitUntil(async () => await field("nav-preview").isFocused());
+  await move();
+  await press('[data-testid="nav-apply"]');
+  assert.equal(JSON.parse(await key()).order[1], "home");
+  await browser.keys(["Control", "1"]);
+  await browser.$('main[data-section="transactions"]').waitForDisplayed();
+  await openSettings(browser, "controls");
+  await press('[data-testid="nav-reset"]');
+  await waitText(browser, home + " kbd", /Ctrl\+1/);
+});
+
+test("журнал возвращает фокус в строку и к быстрому повтору, ошибка оставляет черновик", async () => {
+  await openSection(browser, "Операции");
+  const repeat = '[data-testid="txn-repeat-today"]';
+  const trigger = browser.$(repeat);
+  await trigger.waitForExist();
+  const before = await browser.execute(button => {
+    const row = button.closest("tr");
+    row.scrollIntoView({ block: "center", behavior: "instant" });
+    row.focus({ preventScroll: true });
+    return { top: scrollY, id: row.dataset.txnId, period: document.querySelector("#txn-results-title").textContent };
+  }, await trigger);
+  const row = browser.$(`tr[data-txn-id="${before.id}"]`);
+  await browser.keys("Enter");
+  await browser.$('[role="dialog"][data-side] form.txn-editor').waitForDisplayed();
+  await browser.keys("Escape");
+  await browser.waitUntil(async () => await row.isFocused());
+  assert.ok(Math.abs(await browser.execute(() => scrollY) - before.top) < 2);
+  await browser.keys(["Shift", "F10"]);
+  await field("context-menu").waitForDisplayed();
+  await browser.keys("Escape");
+  await browser.waitUntil(async () => await row.isFocused());
+  await browser.execute(el => el.focus(), await trigger);
+  await browser.keys("Enter");
+  const editor = '[role="dialog"][aria-label="Новая операция"] .txn-editor';
+  await browser.$(editor).waitForDisplayed();
+  assert.equal(await browser.$(editor + ' [name="date"]').getValue(), await browser.execute(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  }));
+  await fill(browser, "amount", "0");
+  await press(editor + ' button[type="submit"]');
+  await waitText(browser, editor + ' [role="alert"]', /Введите сумму больше нуля/);
+  await click(browser, "Отмена", '//*[@role="dialog"]');
+  await browser.waitUntil(async () => await trigger.isFocused());
+  assert.equal(await browser.$("#txn-results-title").getText(), before.period);
 });
 
 test("смена первой вкладки сохраняется, Главная остаётся доступной в «Ещё»", async () => {

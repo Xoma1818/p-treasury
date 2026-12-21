@@ -31,6 +31,7 @@ pub mod explain;
 pub mod export;
 pub mod forecast;
 pub mod free_money;
+pub mod free_view;
 pub mod goals;
 pub mod guidance;
 pub mod habits;

@@ -3,12 +3,27 @@
 // (uiPrefs); сохранённый вид запоминает и это.
 import { useEffect, useState } from "react";
 import type { Txn } from "./api";
-import { formatDate } from "./dates";
+import { formatDate, today } from "./dates";
+import type { TxnFormState } from "./store";
 import { groupReceipts, type TxnRow } from "./receipt";
 import { pushPref } from "./uiPrefs";
 
 export const TABLE_KEY = "kazna.txnTable";
 const TABLE_EVENT = "kazna:txnTable";
+
+/** Кнопка в строке и меню открывают один черновик. Явное «сегодня» важнее
+ * настройки новой операции «как в прошлой». */
+export function canRepeatToday(t: Txn): boolean {
+  return t.type !== "adjustment" && !t.refund && !t.splitId && !t.unpairedOwnTransfer;
+}
+
+export function repeatToday(t: Txn, date = today()): TxnFormState {
+  if (!canRepeatToday(t)) return null;
+  return { mode: "new", type: t.type, date, prefill: {
+    amount: t.amount, amountCurrency: t.currencyCode, accountId: t.accountId, toAccountId: t.toAccountId,
+    categoryId: t.categoryId, payee: t.payee, note: t.note, tags: t.tags,
+  } };
+}
 
 export const TABLE_COLS = ["date", "what", "payee", "note", "account", "amount"] as const;
 export type Col = (typeof TABLE_COLS)[number];

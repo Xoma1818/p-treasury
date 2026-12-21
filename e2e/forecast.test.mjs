@@ -97,7 +97,7 @@ test("горизонт 5 лет и два сценария на одном гр�
     for (const name of ["Ипотека 2", "Ипотека"]) {
       const edit = await browser.$(`button[aria-label="Изменить сценарий «${name}»"]`);
       if (!(await edit.isExisting())) continue;
-      await edit.click();
+      await clickControl(browser, edit, `Изменить сценарий «${name}»`);
       await click(browser, "Удалить", '//*[@role="dialog"]');
       await browser.waitUntil(async () => !(await browser.$('[role="dialog"]').isExisting()), { timeout: 5000 });
     }

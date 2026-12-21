@@ -525,3 +525,9 @@ fn audit_volume_100k() {
 fn audit_volume_500k() {
     audit_volume(500_000);
 }
+
+#[test]
+#[ignore = "локальная приёмка 0.64.0 на миллионе операций"]
+fn audit_volume_1m() {
+    audit_volume(1_000_000);
+}

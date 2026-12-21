@@ -386,7 +386,7 @@ test("форма расхода: разбить чек на две катего�
   await fill(browser, "partAmount1", "1000");
   await waitText(browser, '[data-testid="receipt-left"]', /Распределено полностью/);
   await openMore(browser);
-  await (await browser.$('[role="dialog"] [name="tags"]')).click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="tags"]'), "Теги чека");
   await (await browser.$('[role="dialog"] [name="tags"]')).setValue("праздник");
   await browser.keys("Enter");
   await waitText(browser, '[data-testid="tag-input"]', /#праздник/);
@@ -406,12 +406,12 @@ test("форма расхода: «Учитывать по месяцам» по
   await click(browser, "+ Расход");
   await fill(browser, "amount", "1000");
   await openMore(browser);
-  await (await browser.$('[role="dialog"] [name="spreadOn"]')).click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="spreadOn"]'), "Учитывать по месяцам");
   // Поле числа перерисовывается при каждом вводе: значение ставим через страницу.
   await setDate(browser, "spreadMonths", "3");
   // 1 000 / 3: копейки уходят в первую часть.
   await waitText(browser, '[data-testid="spread-preview"]', /по 333,33 ₽ в месяц[\s\S]*в первом 333,34/);
-  await (await browser.$('[role="dialog"] [name="tags"]')).click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="tags"]'), "Теги операции");
   await (await browser.$('[role="dialog"] [name="tags"]')).setValue("да");
   await waitText(browser, '[role="dialog"] .tag-hints', /#дача/);
   await browser.keys("Escape");

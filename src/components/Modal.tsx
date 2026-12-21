@@ -45,6 +45,7 @@ export function Modal({
   guardUnsaved,
   dismissDisabled = false,
   focusClose = false,
+  returnFocus,
 }: {
   title: string;
   onClose: () => void;
@@ -54,6 +55,8 @@ export function Modal({
   guardUnsaved?: boolean;
   dismissDisabled?: boolean;
   focusClose?: boolean;
+  /** Для цепочки связанных окон исходная кнопка может пережить несколько форм. */
+  returnFocus?: () => HTMLElement | null;
 }) {
   const [dirty, setDirty] = useState(false);
   const [asking, setAsking] = useState<{ next?: Navigate } | null>(null);
@@ -99,13 +102,20 @@ export function Modal({
       const remaining = document.querySelectorAll<HTMLElement>(DIALOG);
       const top = remaining[remaining.length - 1];
       if (document.activeElement === document.body) {
-        const target = opener?.isConnected && opener !== document.body && !opener.matches(":disabled") &&
-          opener.getClientRects().length && (!top || top.contains(opener)) ? opener : null;
+        const origin = returnFocus ? returnFocus() : opener;
+        const target = origin?.isConnected && origin !== document.body && !origin.matches(":disabled") &&
+          origin.getClientRects().length && (!top || top.contains(origin)) ? origin : null;
         (target ?? top ?? document.querySelector<HTMLElement>('.app-nav [aria-current="page"]'))?.focus({ preventScroll: true });
+        if (target && returnFocus) {
+          // После правки даты строка может переехать за пределы видимой области.
+          const box = target.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          if (!target.contains(hit)) target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        }
       }
       if (!top) fadeBackdrop(!!side);
     });
-  }, [opener, side]);
+  }, [opener, side, returnFocus]);
   // Высота панели меняется при переносе кнопок и увеличении масштаба.
   // Браузер должен прокручивать поле до видимой части диалога.
   useLayoutEffect(() => {

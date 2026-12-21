@@ -3,6 +3,7 @@ mod background;
 mod commands;
 mod files;
 mod quick_window;
+mod simulation;
 mod vault;
 
 use std::path::PathBuf;
@@ -273,7 +274,11 @@ pub fn run() {
             commands::statement_preview,
             commands::complete_statement,
             commands::compare_bank_screen,
+            commands::preview_bank_refunds,
+            commands::confirm_bank_refunds,
             commands::daily_outlook,
+            commands::observe_free_money,
+            simulation::simulate_days,
             commands::weekly_digest,
             commands::account_coverage,
             commands::compare_totals,

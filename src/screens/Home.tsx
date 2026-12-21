@@ -272,7 +272,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
           view={includeOwnTransfers ? "turnover" : undefined} />)}
     </div>
   );
-  const freeBalance = !visible("free") && <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
+  const freeBalance = !visible("free") && <FreeBalance date={date} editing={editing} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
   const balanceNotes = (
     <>
       {totals.data && (totals.data.missingRates.length > 0 || cbrUsed) && (
@@ -403,7 +403,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   );
 
   const blocks: Record<HomeBlock, React.ReactNode> = {
-    free: <PulseFree date={date} showForecast={!visible("accounts")} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />,
+    free: <PulseFree date={date} editing={editing} showForecast={!visible("accounts")} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />,
     actions: <PulseActions date={date} onPayments={() => setExplain("free")} />,
     quick: (
           <div className="card quick-card">

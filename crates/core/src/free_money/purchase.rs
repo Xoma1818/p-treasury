@@ -9,7 +9,7 @@ use super::{
     Horizon, Plan, PurchaseOptions, TransferTrial,
 };
 use crate::error::invalid;
-use crate::forecast::Item;
+use crate::forecast::{Item, ScheduledItem};
 use crate::Result;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -122,23 +122,21 @@ pub fn account_forecast(
     Ok(evaluate(conn, today, None, None, None, trial)?.account_forecast)
 }
 
-fn evaluate(
+pub(super) struct Timeline {
+    pub free: FreeMoney,
+    pub inflows: Vec<Item>,
+    pub total: by_account::Schedule,
+    pub reserved: i128,
+    pub book: by_account::Book,
+}
+
+/// Срок, валюты, резервы и движения общие для Главной, корзины и перевода.
+pub(super) fn before_salary(
     conn: &Connection,
-    today: &str,
-    amount: Option<i64>,
-    base_currency: Option<&str>,
-    options: Option<&PurchaseOptions>,
+    mut plan: Plan<'_>,
     trial: Option<&TransferTrial>,
-) -> Result<PurchasePreview> {
-    let mut plan = Plan::new(conn, today, Horizon::Salary)?;
-    if amount.is_some_and(|value| value <= 0) || (amount.is_none() && options.is_some()) {
-        return invalid("Введите цену покупки больше нуля");
-    }
-    if (amount.is_some() || base_currency.is_some()) && base_currency != Some(plan.base.as_str()) {
-        return invalid("Проверьте основную валюту и введите цену заново");
-    }
-    let price = i128::from(amount.unwrap_or_default());
-    exact(price)?;
+) -> Result<(Timeline, Vec<ScheduledItem>, Option<String>)> {
+    let today = plan.today;
     let (mut schedule, salary) = salary::schedule(conn, &plan)?;
     let (until, salary_title, income) = match salary {
         Some(item) => {
@@ -149,18 +147,22 @@ fn evaluate(
         }
         None => (after_month(conn, today)?, None, None),
     };
-    let purchase_date = options
-        .and_then(|opts| opts.purchase_date.as_deref())
-        .unwrap_or(today);
-    if purchase_date < today
-        || purchase_date >= until.as_str()
-        || !crate::time::parse_date(purchase_date).is_ok_and(|d| d.to_string() == purchase_date)
-    {
-        return invalid("Выберите дату покупки в пределах расчёта");
-    }
-    let mut items = Vec::new();
     schedule.truncate(schedule.partition_point(|i| i.date < until));
-    for entry in &schedule {
+    let timeline = timeline(conn, plan, until, income, &schedule, trial)?;
+    Ok((timeline, schedule, salary_title))
+}
+
+pub(super) fn timeline(
+    conn: &Connection,
+    mut plan: Plan<'_>,
+    until: String,
+    income: Option<Item>,
+    schedule: &[ScheduledItem],
+    trial: Option<&TransferTrial>,
+) -> Result<Timeline> {
+    let today = plan.today;
+    let mut items = Vec::new();
+    for entry in schedule {
         if let Some(item) = entry.convert(conn, &plan.base, today, &mut plan.missing)? {
             items.push(item);
         }
@@ -185,6 +187,50 @@ fn evaluate(
         .get(today)
         .copied()
         .unwrap_or_default();
+    let book = by_account::calculate(conn, &before, summary.snapshots, schedule, trial)?;
+    Ok(Timeline {
+        free: before,
+        inflows,
+        total,
+        reserved,
+        book,
+    })
+}
+
+fn evaluate(
+    conn: &Connection,
+    today: &str,
+    amount: Option<i64>,
+    base_currency: Option<&str>,
+    options: Option<&PurchaseOptions>,
+    trial: Option<&TransferTrial>,
+) -> Result<PurchasePreview> {
+    let plan = Plan::new(conn, today, Horizon::Salary)?;
+    if amount.is_some_and(|value| value <= 0) || (amount.is_none() && options.is_some()) {
+        return invalid("Введите цену покупки больше нуля");
+    }
+    if (amount.is_some() || base_currency.is_some()) && base_currency != Some(plan.base.as_str()) {
+        return invalid("Проверьте основную валюту и введите цену заново");
+    }
+    let price = i128::from(amount.unwrap_or_default());
+    exact(price)?;
+    let (basis, schedule, salary_title) = before_salary(conn, plan, trial)?;
+    let Timeline {
+        free: before,
+        inflows,
+        total,
+        reserved,
+        mut book,
+    } = basis;
+    let purchase_date = options
+        .and_then(|opts| opts.purchase_date.as_deref())
+        .unwrap_or(today);
+    if purchase_date < today
+        || purchase_date >= before.until.as_str()
+        || !crate::time::parse_date(purchase_date).is_ok_and(|d| d.to_string() == purchase_date)
+    {
+        return invalid("Выберите дату покупки в пределах расчёта");
+    }
     let baseline = total.project(today, i128::from(before.liquid), reserved)?;
     let after = total.with_purchase(
         today,
@@ -193,7 +239,6 @@ fn evaluate(
         purchase_date,
         price,
     )?;
-    let mut book = by_account::calculate(conn, &before, summary.snapshots, &schedule, trial)?;
     let today_available = (!book.forecast.incomplete()).then_some(baseline.available);
     let daily_plan = total.daily_plan(conn, &before, reserved, &book.forecast)?;
     let daily_impact = daily_plan

@@ -62,7 +62,7 @@ test("Факт бюджета: 1 000 ₽ списаны один раз и ра�
   await fill(browser, "amount", "1000");
   await setDate(browser, "date", "2026-11-14");
   await openMore(browser);
-  await browser.$('[role="dialog"] [name="spreadOn"]').click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="spreadOn"]'), "Учитывать по месяцам");
   await setDate(browser, "spreadMonths", "");
   assert.equal(await browser.$('[name="spreadOn"]').isSelected(), true);
   await click(browser, "Сохранить", '//*[@role="dialog"]');

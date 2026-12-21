@@ -22,14 +22,15 @@ const useCtx = create<CtxState>((set) => ({
   hide: () => set({ menu: null }),
 }));
 
-export function openContextMenu(e: React.MouseEvent, items: CtxItem[]) {
+export function openContextMenu(e: React.MouseEvent | React.KeyboardEvent, items: CtxItem[]) {
   if (items.length === 0) return;
   e.preventDefault();
   e.stopPropagation();
-  if (e.type === "click" && e.detail === 0) {
+  const trigger = e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined;
+  if (!("clientX" in e) || (e.type === "click" && e.detail === 0)) {
     const r = e.currentTarget.getBoundingClientRect();
-    useCtx.getState().show(r.left, r.bottom, items, e.currentTarget instanceof HTMLElement ? e.currentTarget : undefined);
-  } else useCtx.getState().show(e.clientX, e.clientY, items);
+    useCtx.getState().show(r.left, r.bottom, items, trigger);
+  } else useCtx.getState().show(e.clientX, e.clientY, items, trigger);
 }
 
 export function ContextMenuHost() {
@@ -59,7 +60,9 @@ export function ContextMenuHost() {
       if (!(e.target instanceof Node && box.current?.contains(e.target))) hide();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
         hide();
         if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
         return;
@@ -71,12 +74,12 @@ export function ContextMenuHost() {
       btns[(i + (e.key === "ArrowDown" ? 1 : btns.length - 1)) % btns.length]?.focus();
     };
     window.addEventListener("mousedown", dismissOutside);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("scroll", dismissOutside, true);
     window.addEventListener("blur", hide);
     return () => {
       window.removeEventListener("mousedown", dismissOutside);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("scroll", dismissOutside, true);
       window.removeEventListener("blur", hide);
     };
@@ -93,11 +96,14 @@ export function ContextMenuHost() {
     >
       {menu.items.map((it, i) => (
         <button
+          type="button"
           key={i}
           role="menuitem"
           className={it.danger ? "menu-item danger" : "menu-item"}
           onClick={() => {
             hide();
+            // Следующая форма запоминает открывшую меню строку, а не исчезающий пункт.
+            if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
             it.onClick();
           }}
         >

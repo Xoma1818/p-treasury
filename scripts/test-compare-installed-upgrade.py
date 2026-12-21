@@ -49,6 +49,26 @@ class CompareUpgrade(unittest.TestCase):
             candidate.executescript(sql.read_text(encoding="utf-8") + "\nPRAGMA user_version=46;")
             self.db.deserialize(candidate.serialize(), name="candidate")
 
+    def test_free_view_after_restart(self):
+        self.apply_salary_migration()
+        for name in ("original", "saved", "preinstall"):
+            self.db.deserialize(self.db.serialize(name="candidate"), name=name)
+        with closing(sqlite3.connect(":memory:")) as candidate:
+            candidate.deserialize(self.db.serialize(name="candidate"))
+            sql, = (here.parent / "crates/core/migrations").glob("0047_*.sql")
+            candidate.executescript(sql.read_text(encoding="utf-8") + "\nPRAGMA user_version=47;")
+            self.db.deserialize(candidate.serialize(), name="candidate")
+        verify(self.db, 46, 47)
+        self.db.execute("INSERT INTO candidate.home_free_view VALUES(1,?)", ('{"at":{"free":700},"accounts":{}}',))
+        verify(self.db, 46, 47, app_backup=True)
+        self.db.execute("UPDATE candidate.home_free_view SET snapshot='{}'")
+        with self.assertRaises(ValueError):
+            verify(self.db, 46, 47)
+        self.db.execute("DELETE FROM candidate.home_free_view")
+        self.db.execute("UPDATE candidate.transactions SET amount=701")
+        with self.assertRaises(ValueError):
+            verify(self.db, 46, 47)
+
     def test_salary_categories(self):
         for name in ("original", "saved", "preinstall"):
             self.db.deserialize(self.db.serialize(name="candidate"), name=name)
