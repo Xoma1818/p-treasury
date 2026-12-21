@@ -1,7 +1,7 @@
 //! Поступления учитываются со своей даты. С каждого источника можно взять
 //! не больше минимума свободных денег от даты перевода до конца расчёта.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::Serialize;
 
@@ -26,29 +26,65 @@ pub(super) fn credits(schedule: &[ScheduledItem]) -> Credits {
     result
 }
 
-/// Деньги должны дойти до получателя до того, как он сможет отправить
-/// свой перевод. Исключаем и возврат через цепочку карт в тот же день.
-fn dependent_credits<'a>(
-    credits: &'a Credits,
-    date: &str,
-    target: &'a str,
-) -> HashMap<&'a str, i128> {
-    let mut amounts = HashMap::new();
-    let Some(transfers) = credits.get(date) else {
-        return amounts;
-    };
-    let mut seen = HashSet::new();
-    let mut pending = vec![target];
-    while let Some(source) = pending.pop() {
-        if !seen.insert(source) {
-            continue;
+/// Сначала снимаем все ожидаемые входящие переводы. Засчитываем их по
+/// цепочке, только когда у отправителя уже достаточно денег с учётом
+/// обязательств. Непокрытый перевод не появляется у получателя и позже.
+fn reliable_balances(
+    forecast: &AccountForecast,
+    cards: &[Series],
+    credits: &Credits,
+) -> Result<(Vec<Series>, bool)> {
+    let ids: HashMap<_, _> = forecast
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id.as_str(), i))
+        .collect();
+    let mut held = vec![0i128; cards.len()];
+    let mut results: Vec<_> = cards.iter().map(|_| Vec::new()).collect();
+    let mut blocked = false;
+    for (day, row) in cards[0].days.iter().enumerate() {
+        let mut pending = Vec::new();
+        let start = held.clone();
+        if let Some(transfers) = credits.get(&row.date) {
+            for (sender, receivers) in transfers {
+                for (id, amount) in receivers {
+                    if let Some(&j) = ids.get(id.as_str()) {
+                        held[j] += i128::from(*amount);
+                        if let Some(&i) = ids.get(sender.as_str()) {
+                            pending.push((i, j, *amount));
+                        }
+                    }
+                }
+            }
+            // Каждое зачисление освобождается максимум один раз.
+            loop {
+                let before = pending.len();
+                pending.retain(|&(i, j, amount)| {
+                    if i128::from(cards[i].days[day].free) < held[i] {
+                        return true;
+                    }
+                    held[j] -= i128::from(amount);
+                    false
+                });
+                if before == pending.len() {
+                    break;
+                }
+            }
         }
-        for (destination, amount) in transfers.get(source).into_iter().flatten() {
-            *amounts.entry(destination.as_str()).or_default() += i128::from(*amount);
-            pending.push(destination.as_str());
+        for (i, card) in cards.iter().enumerate() {
+            let d = &card.days[day];
+            let free = exact(i128::from(d.free) - held[i])?;
+            blocked |= held[i] > 0;
+            results[i].push(super::DayBalance {
+                date: d.date.clone(),
+                free,
+                closing: exact(i128::from(d.closing) - held[i])?,
+                spendable: exact(i128::from(d.spendable) - start[i])?.min(free),
+            });
         }
     }
-    amounts
+    Ok((results.into_iter().map(Series::new).collect(), blocked))
 }
 
 #[derive(Debug, Serialize)]
@@ -56,6 +92,7 @@ fn dependent_credits<'a>(
 pub struct TransferPlan {
     pub target_account_id: String,
     pub needed: i64,
+    pub blocked_credits: bool,
     pub uncovered: i64,
     pub uncovered_date: Option<String>,
     pub steps: Vec<Step>,
@@ -83,6 +120,16 @@ pub(super) fn plan(
     requested: Option<&str>,
 ) -> Result<Option<TransferPlan>> {
     let accounts = &forecast.accounts;
+    if accounts.is_empty() || forecast.incomplete() {
+        return Ok(None);
+    }
+    let adjusted;
+    let (cards, blocked_credits) = if credits.is_empty() {
+        (cards, false)
+    } else {
+        adjusted = reliable_balances(forecast, cards, credits)?;
+        (adjusted.0.as_slice(), adjusted.1)
+    };
     let index = if let Some(id) = requested {
         let Some(i) = accounts.iter().position(|a| a.id == id && a.open) else {
             return invalid("Выберите открытый счёт для пополнения");
@@ -99,9 +146,6 @@ pub(super) fn plan(
         };
         i
     };
-    if forecast.incomplete() {
-        return Ok(None);
-    }
     let target = &cards[index];
     let sources: Vec<_> = accounts
         .iter()
@@ -127,18 +171,10 @@ pub(super) fn plan(
             continue;
         }
         let start = steps.len();
-        let dependent = dependent_credits(credits, &balance.date, &accounts[index].id);
         for &i in &sources {
             let donor = &cards[i];
             let source = &donor.days[day];
-            // Лимит по будущим обязательствам и реально доступные деньги
-            // до встречного перевода проверяем независимо.
-            let incoming = dependent
-                .get(accounts[i].id.as_str())
-                .copied()
-                .unwrap_or_default();
-            let independent = exact((i128::from(source.free) - incoming).max(0))?;
-            let amount = missing.min(donor.available[day].min(independent) - sent[i]);
+            let amount = missing.min(donor.available[day] - sent[i]);
             if amount <= 0 {
                 continue;
             }
@@ -171,6 +207,7 @@ pub(super) fn plan(
     Ok(Some(TransferPlan {
         target_account_id: accounts[index].id.clone(),
         needed: received + uncovered,
+        blocked_credits,
         uncovered,
         uncovered_date,
         steps,

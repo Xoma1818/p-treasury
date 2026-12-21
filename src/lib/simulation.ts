@@ -48,6 +48,7 @@ export interface Outlook {
 
 export interface TransferPlan {
   targetAccountId: string;
+  blockedCredits: boolean;
   needed: number;
   uncovered: number;
   uncoveredDate: string | null;

@@ -180,6 +180,24 @@ fn transfer_cannot_fund_its_sender_through_a_direct_or_indirect_same_day_credit(
         assert_eq!(indirect.uncovered, 130_000);
     }
     assert_eq!(c.total_changes(), writes);
+
+    // Если дефицит на другой карте, та же цепочка также не может её пополнить.
+    let target = acc(c, "Платежи", "debit", 0);
+    request.target_account_id = Some(target.clone());
+    request.purchases = vec![charge(&target, THIRD, 150_000)];
+    let other = simulate(c, TODAY, &request).unwrap().transfers.unwrap();
+    assert!(other.blocked_credits);
+    assert_eq!(other.uncovered, 130_000);
+    assert_eq!(other.steps.len(), 1);
+    assert_eq!(other.steps[0].amount, 20_000);
+    c.execute(
+        "UPDATE accounts SET opening_balance=150000 WHERE id=?1",
+        [a],
+    )
+    .unwrap();
+    let funded = simulate(c, TODAY, &request).unwrap().transfers.unwrap();
+    assert!(!funded.blocked_credits);
+    assert_eq!(funded.uncovered, 0);
 }
 
 #[test]

@@ -153,7 +153,7 @@ fn movements(
     id: &str,
     from: &str,
     to: &str,
-    old: Option<&Account>,
+    seen: &BTreeSet<&str>,
 ) -> Result<(Totals, BTreeSet<String>)> {
     let mut stmt = conn.prepare_cached(
         "SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги'
@@ -174,7 +174,7 @@ fn movements(
         let kind: String = row.get(1)?;
         let value = i128::from(row.get::<_, i64>(2)?);
         let txn: String = row.get(3)?;
-        if !old.is_some_and(|a| a.day.contains(&txn)) {
+        if !seen.contains(txn.as_str()) {
             add(&mut since, kind, value)?;
         }
         if row.get_ref(0)?.as_str().ok() == Some(to) {
@@ -192,6 +192,11 @@ fn snapshot(
 ) -> Result<Snapshot> {
     let at = Expected::from(&plan.before);
     let mut accounts = BTreeMap::new();
+    let seen: BTreeSet<_> = previous
+        .into_iter()
+        .flat_map(|s| s.accounts.values())
+        .flat_map(|a| a.day.iter().map(String::as_str))
+        .collect();
     let mut rates = currencies::PeriodRates::new(&at.base_currency);
     for line in &plan.account_forecast.accounts {
         if line.outside_period {
@@ -201,7 +206,7 @@ fn snapshot(
         let from = previous
             .filter(|_| old.is_some())
             .map_or(&at.today, |s| &s.at.today);
-        let (mut since, day) = movements(conn, &line.id, from, &at.today, old)?;
+        let (mut since, day) = movements(conn, &line.id, from, &at.today, &seen)?;
         let opening: i64 = conn.query_row(
             "SELECT CASE WHEN opening_date<=?2 THEN opening_balance ELSE 0 END FROM accounts WHERE id=?1",
             params![line.id,at.today], |r|r.get(0))?;

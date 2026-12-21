@@ -49,14 +49,33 @@
   outline-offset: 3px;
 }
 
-.purchase-form .actions { flex-wrap: wrap; }
+.modal.wide:has(> .purchase-form)::after { display: none; }
+.modal > .purchase-form > .actions:last-child {
+  flex-wrap: wrap;
+  padding-block: 9px;
+  background: var(--card);
+  border-top: 1px solid var(--border);
+}
+.modal:not([data-flow-actions]) > .purchase-form > .actions:last-child {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+}
 .purchase-form [role="status"]:empty { display: none; }
 
 /* Не складываем поля абзаца и интервалы формы на невысоком экране. */
 @media (max-height: 500px) {
+  /* На низком экране отдаём полям свободное место под окном. */
+  .overlay:has(> .modal > .purchase-form) {
+    --purchase-bottom: 10px;
+    padding-block: 10px var(--purchase-bottom);
+  }
+  body:has(.undo-bar) .overlay:has(> .modal > .purchase-form) { --purchase-bottom: 80px; }
+  .overlay > .modal.wide:has(> .purchase-form) { max-height: calc(100dvh - 10px - var(--purchase-bottom)); }
   .form.purchase-form { gap: 8px; }
   .purchase-form > .sub { margin-block: 0; }
   .purchase-form .purchase-inputs { row-gap: 8px; }
+  .purchase-form .purchase-inputs > .btn { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
 }
 .purchase-result {
   padding: 14px;

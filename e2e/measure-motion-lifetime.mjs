@@ -252,7 +252,8 @@ async function runHundred(version, initial) {
   await browser.waitUntil(() => browser.execute(n => Number(/из (\d+)/.exec(document.querySelector('[data-testid="txn-count"]')?.textContent ?? "")?.[1]) === n, initial.total));
   const sort = await browser.$('.txn-table th button[data-sort="amount"]');
   await sort.click();
-  await ready(() => ["ascending", "descending"].includes(document.querySelector('.txn-table button[data-sort="amount"]')?.parentElement?.ariaSort));
+  await browser.waitUntil(() => browser.execute(() => ["ascending", "descending"].includes(
+    document.querySelector('.txn-table button[data-sort="amount"]')?.parentElement?.ariaSort)), { timeout: 15000 });
   await browser.$('[name="search"]').setValue(first.payee);
   const theme = await browser.execute(() => document.documentElement.dataset.theme);
   const otherTheme = theme === "dark" ? "light" : "dark";

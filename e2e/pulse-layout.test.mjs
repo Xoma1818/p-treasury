@@ -214,14 +214,27 @@ test("11 разделов в обеих темах при масштабе WebVi
     await openSection(browser, "Главная");
     await press(browser, byTest("home-purchase"));
     await browser.$('[name="purchaseDate"]').waitForDisplayed();
-    const closeVisible = await browser.execute(() => {
+    // Без предварительной прокрутки обе кнопки должны целиком помещаться,
+    // а нажатия не должны попадать в нижнюю панель или подложку.
+    await browser.$('.purchase-inputs button[type="submit"]').waitForEnabled();
+    const clipped = await browser.execute(() => {
       const modal = document.querySelector('[role="dialog"]');
-      const close = modal.querySelector(".purchase-form > .actions button").getBoundingClientRect();
       const area = modal.getBoundingClientRect();
-      return close.top >= area.top && close.bottom <= area.bottom;
+      const issues = [];
+      for (const selector of ['.purchase-inputs button[type="submit"]', ".purchase-form > .actions button"]) {
+        const button = modal.querySelector(selector);
+        const rect = button.getBoundingClientRect();
+        const atCenter = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (!rect.width || !rect.height || rect.left < Math.max(area.left, 0) || rect.right > Math.min(area.right, innerWidth)
+          || rect.top < Math.max(area.top, 0) || rect.bottom > Math.min(area.bottom, innerHeight) || !button.contains(atCenter)) {
+          issues.push({ button: button.textContent, rect: rect.toJSON(), modal: area.toJSON(), hit: atCenter?.className });
+        }
+      }
+      return issues;
     });
-    assert.ok(closeVisible, "Кнопка «Закрыть» при 150%");
-    await browser.keys("Escape");
+    assert.deepEqual(clipped, [], "Кнопки «Проверить» и «Закрыть» при 150%");
+    await capture(browser, "small-purchase-scale-150");
+    await browser.$(".purchase-form > .actions button").click();
     await browser.$('[role="dialog"]').waitForExist({ reverse: true });
     for (const [section, selector, perRow] of [
       ["Календарь", ".cal-totals > .tile", 2],

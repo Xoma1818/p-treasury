@@ -131,7 +131,10 @@ export function Modal({
     const resize = new ResizeObserver(measure);
     resize.observe(dialog);
     const watchPanel = () => {
-      const current = dialog.querySelector<HTMLElement>(":scope > .actions:last-child, :scope form > .actions:last-child");
+      // Примерка и корзина имеют свои формы и общую нижнюю панель.
+      const current = dialog.querySelector<HTMLElement>(
+        ":scope > .actions:last-child, :scope form > .actions:last-child, :scope > .purchase-form > .actions:last-child",
+      );
       if (panel === current) return;
       if (panel) resize.unobserve(panel);
       panel = current;

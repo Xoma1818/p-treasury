@@ -35,9 +35,13 @@ fn edits_of_seen_rows_are_distinct_from_new_purchases_on_that_same_day() {
     let mut db = budget();
     let day = "2026-11-02";
     add_item(db.conn(), "seen", day, 10_000, false, false);
+    let other = create(db.conn(), &input("Карта 2", "debit", "RUB", 0)).unwrap();
     visit(&mut db, day);
     db.conn()
-        .execute("UPDATE transactions SET amount=20000 WHERE id='seen'", [])
+        .execute(
+            "UPDATE transactions SET amount=20000,account_id=?1 WHERE id='seen'",
+            [other],
+        )
         .unwrap();
     add_item(db.conn(), "after", day, 777, false, false);
     let change = visit(&mut db, "2026-11-05");

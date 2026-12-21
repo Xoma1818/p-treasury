@@ -16,6 +16,7 @@ export function TransferSuggestion({ result, forecast }: { result: TransferPlan;
   const money = (value: number) => formatMoney(value, label, target.minorUnits, false);
   return <section className="sim-block sim-transfers" data-testid="transfer-suggestion">
     <strong>Пополнение «{target.name}» · {money(result.needed)}</strong>
+    {result.blockedCredits && <p className="hint">Часть будущих переводов не учли. На счёте отправителя может не хватить денег. Если пополните его, проверьте план ещё раз.</p>}
     {result.steps.length > 0 && <ol className="sim-steps">
       {result.steps.map(step => <li key={step.date + step.sourceAccountId}>
         <b>{formatDate(step.date)} · {account(step.sourceAccountId).name} → {target.name} · {money(step.amount)}</b>
