@@ -461,7 +461,9 @@ export async function click(browser, text, scope = "") {
   for (const t of ["Курсовая разница", "Подписки", "Итоги года", "По тегу", "Чистые активы"]) menus[t] = "more-tabs-toggle";
   if (menus[text] && !(await browser.$(`${scope}//button[normalize-space()="${text}"]`).isExisting())) {
     const toggle = await browser.$(`[data-testid="${menus[text]}"]`);
-    if ((await toggle.isExisting()) && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    if ((await toggle.isExisting()) && (await toggle.getAttribute("aria-expanded")) !== "true") {
+      await clickControl(browser, toggle, `Меню для «${text}»`);
+    }
   }
   const el = await browser.$(`${scope}//button[normalize-space()="${text}"]`);
   await clickControl(browser, el, text);

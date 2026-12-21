@@ -242,9 +242,9 @@ test("выделение: флажки, Shift-диапазон, полоса «�
   await waitText(browser, '[data-testid="txn-flow-net"]', money("−3 080 ₽"));
   assert.equal(await browser.$('[data-testid="sel-bar"]').isExisting(), false);
   const boxes = await browser.$$('[data-testid="txn-select"]');
-  await boxes[0].click();
+  await clickControl(browser, boxes[0], "Выбрать первую операцию");
   await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 1: расходы 1[\s ]540 ₽/);
-  await boxes[1].click();
+  await clickControl(browser, boxes[1], "Выбрать вторую операцию после появления панели");
   await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 2: расходы 3[\s ]080 ₽, доходы 0 ₽, итог −3[\s ]080 ₽/);
   for (const b of ["Категория", "Получатель", "Счёт", "Тег", "Удалить"]) {
     assert.ok(await browser.$(`//*[@data-testid="sel-bar"]//button[normalize-space()="${b}"]`).isExisting(), `кнопка «${b}»`);
@@ -260,7 +260,7 @@ test("выделение: флажки, Shift-диапазон, полоса «�
   await browser.pause(300);
   const rows = await browser.$$('[data-testid="txn-row"]');
   assert.ok(rows.length >= 4, `строк ${rows.length}`);
-  await (await browser.$$('[data-testid="txn-select"]'))[0].click();
+  await clickControl(browser, await browser.$('[data-testid="txn-select"]'), "Начало диапазона");
   await browser.execute(() => {
     const cb = document.querySelectorAll('[data-testid="txn-select"]')[3];
     cb.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
