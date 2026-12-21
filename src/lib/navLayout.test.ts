@@ -75,7 +75,9 @@ describe("Г4: своё меню", () => {
     const draft = moveSection(nav, "notes", 0);
     const active = (id: string) => id !== "forecast";
     expect(navSections(draft, active)[0].id).toBe("notes");
-    expect(splitNavigation(draft, active).more[0].id).toBe("notes");
+    // Временно заменяет скрытый календарь. После включения снова первая в «Ещё».
+    expect(splitNavigation(draft, active).tabs[2].id).toBe("notes");
+    expect(splitNavigation({ ...draft, hidden: [] }, active).more[0].id).toBe("notes");
     expect(parseNav(JSON.stringify(draft))).toEqual(draft);
     expect(draft.tabs).toBe(nav.tabs);
     expect(draft.hidden).toEqual(["calendar"]);

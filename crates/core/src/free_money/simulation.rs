@@ -222,6 +222,7 @@ fn payment(item: &ScheduledItem) -> Result<Payment> {
 struct Basis {
     original: Timeline,
     changed: Option<Timeline>,
+    credits: transfers::Credits,
     salary_date: Option<String>,
     shifted_date: Option<String>,
     payments: Vec<Payment>,
@@ -237,11 +238,12 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
         if edit_schedule || input.savings.is_some() {
             return invalid("Для изменений платежей и доходов откройте сценарий по дням");
         }
-        let (original, _, salary) = purchase::before_salary(conn, plan, None)?;
+        let (original, schedule, salary) = purchase::before_salary(conn, plan, None)?;
         let salary_date = salary.map(|_| original.free.until.clone());
         return Ok(Basis {
             original,
             changed: None,
+            credits: transfers::credits(&schedule),
             salary_date,
             shifted_date: None,
             payments: vec![],
@@ -253,7 +255,7 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
     let end = time::parse_date(plan.today)? + Duration::days(LOOK_AHEAD_DAYS + 31);
     plan.last = end.to_string();
     let until = (end + Duration::days(1)).to_string();
-    let (mut schedule, payday) = salary::with_payday(conn, &plan)?;
+    let (mut schedule, payday) = salary::with_payday(conn, &plan, true)?;
     let salary_date = payday
         .first()
         .map(|&i| schedule[i].date.clone())
@@ -309,6 +311,7 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
     Ok(Basis {
         original,
         changed,
+        credits: transfers::credits(&schedule),
         salary_date,
         shifted_date,
         payments,
@@ -420,6 +423,7 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     let Basis {
         original,
         changed,
+        credits,
         salary_date,
         shifted_date,
         payments,
@@ -480,7 +484,12 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     let daily_impact = daily_plan
         .map(|day| day.impact(today, today, now, pending))
         .transpose()?;
-    let transfers = transfers::plan(&forecast, &cards, input.target_account_id.as_deref())?;
+    let transfers = transfers::plan(
+        &forecast,
+        &cards,
+        &credits,
+        input.target_account_id.as_deref(),
+    )?;
     if let Some(tx) = tx {
         tx.commit()?;
     }

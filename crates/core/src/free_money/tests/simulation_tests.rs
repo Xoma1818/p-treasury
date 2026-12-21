@@ -104,6 +104,85 @@ fn separate_purchases_fit_but_together_block_rent_even_before_a_later_income() {
 }
 
 #[test]
+fn delayed_salary_moves_only_the_pending_part_today_and_preserves_the_next_payday() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 0);
+    cleared(c, "income", TODAY, &card, 120_000);
+    planned(c, "income", TODAY, &card, 40_000);
+    planned(c, "income", PAYDAY, &card, 90_000);
+    let writes = c.total_changes();
+    let mut request = input(Mode::Scenario);
+    request.delay_days = 5;
+    let sim = simulate(c, TODAY, &request).unwrap();
+    assert_eq!(sim.salary_date.as_deref(), Some(TODAY));
+    assert_eq!(sim.shifted_date.as_deref(), Some("2026-11-06"));
+    assert_eq!(sim.before.days[0].free, 160_000);
+    assert_eq!(sim.after.days[0].free, 120_000);
+    assert_eq!(sim.after.days[4].free, 210_000);
+    assert_eq!(sim.after.days[5].free, 250_000);
+    assert_eq!(sim.after.days.last().unwrap().free, 250_000);
+    let basket = simulate(c, TODAY, &input(Mode::Basket)).unwrap();
+    assert_eq!(basket.forecast.until, PAYDAY);
+    assert_eq!(basket.before.days[0].free, 160_000);
+    assert_eq!(basket.before.days[0].available, 120_000);
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
+fn transfer_cannot_fund_its_sender_through_a_direct_or_indirect_same_day_credit() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    let a = acc(c, "А", "debit", 0);
+    let b = acc(c, "Б", "debit", 0);
+    let transfer = |from: &str, to: &str, amount| {
+        let id = transactions::create(
+            c,
+            &TxnInput {
+                kind: "transfer".into(),
+                date: SECOND.into(),
+                account_id: from.into(),
+                amount,
+                category_id: None,
+                to_account_id: Some(to.into()),
+                to_amount: Some(amount),
+                payee: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE transactions SET status = 'planned' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    };
+    transfer(&a, &b, 150_000);
+    let mut request = input(Mode::Basket);
+    request.target_account_id = Some(a.clone());
+    let writes = c.total_changes();
+    let direct = simulate(c, TODAY, &request).unwrap().transfers.unwrap();
+    assert!(direct.steps.is_empty());
+    assert_eq!((direct.uncovered, direct.target_free), (150_000, -150_000));
+    assert_eq!(c.total_changes(), writes);
+
+    // Собственный остаток третьей карты доступен, поступление А → Б → В нет.
+    let third = acc(c, "В", "debit", 20_000);
+    transfer(&b, &third, 150_000);
+    let writes = c.total_changes();
+    for mode in [Mode::Basket, Mode::Scenario] {
+        request.mode = mode;
+        let indirect = simulate(c, TODAY, &request).unwrap().transfers.unwrap();
+        assert_eq!(indirect.steps.len(), 1);
+        assert_eq!(indirect.steps[0].source_account_id, third);
+        assert_eq!(indirect.steps[0].amount, 20_000);
+        assert_eq!(indirect.uncovered, 130_000);
+    }
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
 fn restricted_balance_never_funds_a_transfer_and_late_money_cannot_cover_an_earlier_gap() {
     let db = Storage::open_in_memory().unwrap();
     let c = db.conn();
@@ -135,7 +214,9 @@ fn restricted_balance_never_funds_a_transfer_and_late_money_cannot_cover_an_earl
     assert_eq!(c.total_changes(), writes);
 
     reserve(c, &first, THIRD, 5_000);
-    income(c, &second, THIRD, 100_000);
+    // Зачисление в день пополнения резерва покрыло бы его вовремя.
+    // Здесь проверяем поступление на следующий день после резервирования.
+    income(c, &second, "2026-11-04", 100_000);
     let writes = c.total_changes();
     let plan = simulate(c, TODAY, &request).unwrap().transfers.unwrap();
     assert_eq!((plan.uncovered, plan.target_free), (5_000, -5_000));

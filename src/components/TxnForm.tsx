@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { newTxnDate, preferredAccount, rememberTxnDate, savedForm } from "../lib/txnFormPrefs";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { api, type Template, type TxnExtra, type TxnInput, type TxnType } from "../lib/api";
@@ -44,6 +44,12 @@ export function TxnForm() {
 
 function TxnSession({ state }: { state: NonNullable<TxnFormState> }) {
   const [returnFocus] = useState(captureTxnFocus);
+  // Переход в другой раздел размонтирует родительское окно вместе с черновиком.
+  // Определяем его после закрытия меню и сохраняем ограничение для цепочки похожих операций.
+  const [canNavigate, setCanNavigate] = useState(false);
+  useLayoutEffect(() => {
+    setCanNavigate(!document.querySelector('[role="dialog"][aria-modal="true"]:not(.txn-layer *)'));
+  }, []);
   const close = useUi((s) => s.openTxnForm);
   const closeCurrent = () => {
     if (useUi.getState().txnForm === state) close(null);
@@ -54,13 +60,14 @@ function TxnSession({ state }: { state: NonNullable<TxnFormState> }) {
     return <RefundDialog key={state.txn.id} purchaseId={state.txn.refundOf} refund={state.txn} onClose={closeCurrent} returnFocus={returnFocus} />;
   }
   const key = state.mode === "edit" ? state.txn.id : `new-${state.type}`;
-  return <TxnFormInner key={key} state={state} onClose={closeCurrent} returnFocus={returnFocus} />;
+  return <TxnFormInner key={key} state={state} onClose={closeCurrent} returnFocus={returnFocus} canNavigate={canNavigate} />;
 }
 
-function TxnFormInner({ state, onClose, returnFocus }: {
+function TxnFormInner({ state, onClose, returnFocus, canNavigate }: {
   state: Exclude<TxnFormState, null | { mode: "refund" }>;
   onClose: () => void;
   returnFocus: () => HTMLElement | null;
+  canNavigate: boolean;
 }) {
   const write = useFormWrite();
   const privacy = useFormAmounts(state);
@@ -794,7 +801,7 @@ function TxnFormInner({ state, onClose, returnFocus }: {
               </button>
             </div>
           ))}
-        {side && editing && !splitId && <SimilarTxns txn={editing} dirty={dirty} />}
+        {side && editing && !splitId && <SimilarTxns txn={editing} dirty={dirty} canNavigate={canNavigate} />}
         {splitId && !receiptLoaded.current && !receipt.error && <p className="hint" role="status">Загружаем чек…</p>}
         <ErrorText error={receipt.error ? String(receipt.error) : null} />
         <ErrorText error={saveTemplate.error} />
@@ -819,7 +826,7 @@ function TxnFormInner({ state, onClose, returnFocus }: {
               {splitId ? "Удалить чек" : "Удалить"}
             </button>
           )}
-          {editing?.debtId && (
+          {editing?.debtId && canNavigate && (
             <button type="button" className="btn" data-testid="txn-open-debt" disabled={write.busy} onClick={() => (onClose(), openDebt(editing.debtId!))}>
               Открыть долг
             </button>

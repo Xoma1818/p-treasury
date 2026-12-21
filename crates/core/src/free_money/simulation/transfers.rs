@@ -1,10 +1,55 @@
 //! Поступления учитываются со своей даты. С каждого источника можно взять
 //! не больше минимума свободных денег от даты перевода до конца расчёта.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::Serialize;
 
 use super::{exact, AccountForecast, Series};
-use crate::{error::invalid, Result};
+use crate::{error::invalid, forecast::ScheduledItem, Result};
+
+// Дата → отправитель → получатели и суммы в валюте каждого получателя.
+pub(super) type Credits = HashMap<String, HashMap<String, Vec<(String, i64)>>>;
+
+pub(super) fn credits(schedule: &[ScheduledItem]) -> Credits {
+    let mut result = Credits::new();
+    for item in schedule {
+        if let (Some(source), Some(credit)) = (&item.account_id, &item.credit) {
+            result
+                .entry(item.date.clone())
+                .or_default()
+                .entry(source.clone())
+                .or_default()
+                .push((credit.account_id.clone(), credit.amount));
+        }
+    }
+    result
+}
+
+/// Деньги должны дойти до получателя до того, как он сможет отправить
+/// свой перевод. Исключаем и возврат через цепочку карт в тот же день.
+fn dependent_credits<'a>(
+    credits: &'a Credits,
+    date: &str,
+    target: &'a str,
+) -> HashMap<&'a str, i128> {
+    let mut amounts = HashMap::new();
+    let Some(transfers) = credits.get(date) else {
+        return amounts;
+    };
+    let mut seen = HashSet::new();
+    let mut pending = vec![target];
+    while let Some(source) = pending.pop() {
+        if !seen.insert(source) {
+            continue;
+        }
+        for (destination, amount) in transfers.get(source).into_iter().flatten() {
+            *amounts.entry(destination.as_str()).or_default() += i128::from(*amount);
+            pending.push(destination.as_str());
+        }
+    }
+    amounts
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +79,7 @@ pub struct Step {
 pub(super) fn plan(
     forecast: &AccountForecast,
     cards: &[Series],
+    credits: &Credits,
     requested: Option<&str>,
 ) -> Result<Option<TransferPlan>> {
     let accounts = &forecast.accounts;
@@ -81,16 +127,24 @@ pub(super) fn plan(
             continue;
         }
         let start = steps.len();
+        let dependent = dependent_credits(credits, &balance.date, &accounts[index].id);
         for &i in &sources {
             let donor = &cards[i];
-            let amount = missing.min(donor.available[day] - sent[i]);
+            let source = &donor.days[day];
+            // Лимит по будущим обязательствам и реально доступные деньги
+            // до встречного перевода проверяем независимо.
+            let incoming = dependent
+                .get(accounts[i].id.as_str())
+                .copied()
+                .unwrap_or_default();
+            let independent = exact((i128::from(source.free) - incoming).max(0))?;
+            let amount = missing.min(donor.available[day].min(independent) - sent[i]);
             if amount <= 0 {
                 continue;
             }
             sent[i] += amount;
             received += amount;
             missing -= amount;
-            let source = &donor.days[day];
             steps.push(Step {
                 date: balance.date.clone(),
                 source_account_id: accounts[i].id.clone(),

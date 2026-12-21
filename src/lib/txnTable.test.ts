@@ -16,7 +16,8 @@ describe("Г8: таблица операций", () => {
   });
 
   it("кнопка повтора и меню одинаково исключают возвраты, части чеков, сверку и односторонний перевод", () => {
-    for (const data of [{ refund: true }, { splitId: "s" }, { type: "adjustment" as const }, { unpairedOwnTransfer: true }]) {
+    for (const data of [{ refund: true }, { splitId: "s" }, { type: "adjustment" as const }, { unpairedOwnTransfer: true },
+      { type: "transfer" as const, debtId: "loan" }, { type: "expense" as const, debtId: "loan" }]) {
       const source = t("a", data);
       expect(canRepeatToday(source)).toBe(false);
       expect(repeatToday(source, "2026-12-20")).toBeNull();

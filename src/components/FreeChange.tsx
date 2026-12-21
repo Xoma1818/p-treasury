@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronRight, History } from "lucide-react";
-import { api, type FreeMoney } from "../lib/api";
+import { api } from "../lib/api";
 import { addDays, formatDate } from "../lib/dates";
-import { expectedView, type Comparison } from "../lib/freeView";
+import { expectedView, type Comparison, type VisiblePlan } from "../lib/freeView";
 import { currentBudgetGeneration, watchBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
 import { useSettings } from "../lib/queries";
 import { BaseMoney } from "./Money";
 import "./freeChange.css";
 
-export function FreeChange({ free, busy, editing }: { free: FreeMoney; busy: boolean; editing?: boolean }) {
-  const generation = useSyncExternalStore(watchBudgetGeneration, currentBudgetGeneration);
+export function FreeChange({ free, busy, editing }: { free: VisiblePlan; busy: boolean; editing?: boolean }) {
+  const generation = useSyncExternalStore(watchBudgetGeneration, currentBudgetGeneration, currentBudgetGeneration);
   const visible = useSettings().data?.hide_amounts === "0";
   if (editing || !visible || generation === null || free.missingRates.length) return null;
   return <ObservedChange key={generation} free={free} busy={busy} generation={generation}/>;
 }
 
-function ObservedChange({ free, busy, generation }: { free: FreeMoney; busy: boolean; generation: number }) {
+function ObservedChange({ free, busy, generation }: { free: VisiblePlan; busy: boolean; generation: number }) {
   const root = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState<{ key: string; result: Comparison | null }>();
   const [retry, setRetry] = useState(0);

@@ -14,7 +14,7 @@ const TABLE_EVENT = "kazna:txnTable";
 /** Кнопка в строке и меню открывают один черновик. Явное «сегодня» важнее
  * настройки новой операции «как в прошлой». */
 export function canRepeatToday(t: Txn): boolean {
-  return t.type !== "adjustment" && !t.refund && !t.splitId && !t.unpairedOwnTransfer;
+  return t.type !== "adjustment" && !t.refund && !t.splitId && !t.unpairedOwnTransfer && !t.debtId;
 }
 
 export function repeatToday(t: Txn, date = today()): TxnFormState {

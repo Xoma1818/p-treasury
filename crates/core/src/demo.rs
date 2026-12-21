@@ -534,6 +534,7 @@ pub fn clear(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
     // Порядок важен: сначала то, что ссылается на остальное.
     for table in [
+        "home_free_view",
         "reminder_occurrences",
         "reminders",
         "budget_alerts",
@@ -666,7 +667,22 @@ mod tests {
         settings::set(db.conn(), "vault_synced_at", "2026-10-20T01:00:00Z").unwrap();
         crate::month_review::close(db.conn(), "2026-09", "2026-10-20", Some("Учебный месяц"))
             .unwrap();
+        let expected = crate::free_view::Expected::from(
+            &crate::free_money::preview_purchase(db.conn(), day, None, None)
+                .unwrap()
+                .before,
+        );
+        assert!(crate::free_view::observe(db.conn_mut(), day, &expected)
+            .unwrap()
+            .is_some());
         clear(db.conn_mut()).unwrap();
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM home_free_view", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         assert_eq!(
             db.conn()
                 .query_row("SELECT count(*) FROM month_reviews", [], |r| r

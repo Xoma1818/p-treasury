@@ -6,6 +6,56 @@ import { test } from "node:test";
 import { click, fill, money, openSection, setDate, waitCount, waitText } from "./app.mjs";
 import { byTest, capture, localDate, moneyBudget, press } from "./money-budget.mjs";
 
+test("панель и похожие операции сохраняют введённый остаток незакрытой сверки", async t => {
+  const { ids, invoke, day, home, ledger, record } = await moneyBudget(t, { Карта: 200_000 });
+  const accountId = ids.Карта;
+  const categoryId = (await invoke("list_categories", { includeArchived: false })).find(c => c.kind === "expense").id;
+  const purchase = { type: "expense", accountId, categoryId, payee: "Учебное кафе" };
+  const first = await record({ ...purchase, date: day(-2), amount: 25_000 });
+  await record({ ...purchase, date: day(-1), amount: 17_000 });
+  await invoke("create_debt", { input: {
+    direction: "borrowed", counterparty: "Учебный долг", principal: 120_000, currencyCode: "RUB",
+    rateBp: 0, repaymentType: "annuity", termMonths: 3, issueDate: day(-5), firstPaymentDate: day(4),
+    maturityDate: null, accountId, note: null,
+  } });
+  const before = await ledger();
+  const debt = before.items.find(txn => txn.debtId);
+  assert.ok(debt, "У займа есть операция на выбранном счёте");
+  const browser = await home();
+  await openSection(browser, "Счета");
+  await press(browser, byTest("accounts-reconcile"));
+  await fill(browser, "statementBalance", "2715,42");
+  await waitText(browser, ".statement-math summary", /Разобрать расхождение/);
+  await press(browser, ".statement-math summary");
+  await click(browser, "Посмотреть операции", '//*[@role="dialog"]');
+  const open = async id => {
+    const source = `.statement-movements button[data-txn-id="${id}"]`;
+    await press(browser, source);
+    await waitCount(browser, '[role="dialog"]', 2);
+    return async () => {
+      await browser.keys("Escape");
+      await waitCount(browser, '[role="dialog"]', 1);
+      await browser.waitUntil(async () => await browser.$(source).isFocused());
+      assert.equal(await browser.$('[name="statementBalance"]').getValue(), "2715,42");
+    };
+  };
+  const similar = byTest("similar-txns");
+  const closeFirst = await open(first);
+  await browser.$(similar + " li button").waitForExist();
+  assert.equal(await browser.$(similar + " h3 button").isExisting(), false);
+  await browser.keys(["Control", "1"]);
+  await press(browser, similar + " li button");
+  await browser.waitUntil(async () => await browser.$('.txn-editor [name="date"]').getValue() === day(-1));
+  await browser.$(similar + " li button").waitForExist();
+  assert.equal(await browser.$(similar + " h3 button").isExisting(), false);
+  await closeFirst();
+  const closeDebt = await open(debt.id);
+  await browser.$(byTest("txn-debt-hint")).waitForExist();
+  assert.equal(await browser.$(byTest("txn-open-debt")).isExisting(), false);
+  await closeDebt();
+  assert.deepEqual(await ledger(), before);
+});
+
 test("Два возврата из выписки, переход к чеку, отмена предпросмотра и общее подтверждение", async t => {
   const { ids, invoke, day, home, ledger } = await moneyBudget(t, { Карта: 200_000, Резерв: 50_000 });
   const path = join(await mkdtemp(join(tmpdir(), "kazna-refunds-")), "покупки.csv");

@@ -1,9 +1,9 @@
-//! Последний показ свободной суммы на Главной. Снимок хранит только агрегаты.
-//! Дневные суммы позволяют отделить поздние правки без копирования всего журнала.
+//! Последний показ свободной суммы на Главной. Помимо агрегатов сохраняем
+//! идентификаторы операций только за день просмотра, чтобы узнать уже виденные.
 use crate::{currencies, error::invalid, free_money, settings, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +44,7 @@ struct Account {
     balance: i64,
     converted: i64,
     opening: i64,
-    day: Totals,
+    day: BTreeSet<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -148,7 +148,13 @@ impl Breakdown {
 // Читаем обе стороны перевода по индексам счёта и даты. Это движение денег,
 // поэтому отметки аналитики, разбивка по категориям и дата покупки при возврате
 // не меняют фактическое списание или зачисление.
-fn movements(conn: &Connection, id: &str, from: &str, to: &str) -> Result<(Totals, Totals)> {
+fn movements(
+    conn: &Connection,
+    id: &str,
+    from: &str,
+    to: &str,
+    old: Option<&Account>,
+) -> Result<(Totals, BTreeSet<String>)> {
     let mut stmt = conn.prepare_cached(
         "SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги'
                            WHEN refund THEN 'Возвраты'
@@ -156,21 +162,24 @@ fn movements(conn: &Connection, id: &str, from: &str, to: &str) -> Result<(Total
                            WHEN type='adjustment' THEN 'Корректировки'
                            WHEN type='income' THEN 'Поступления'
                            ELSE 'Покупки' END,
-                CASE WHEN type IN ('income','adjustment') THEN amount ELSE -amount END
+                CASE WHEN type IN ('income','adjustment') THEN amount ELSE -amount END, id
          FROM transactions WHERE account_id=?1 AND status='cleared' AND date BETWEEN ?2 AND ?3
          UNION ALL
-         SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги' ELSE 'Переводы' END, to_amount
+         SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги' ELSE 'Переводы' END, to_amount, id
          FROM transactions WHERE to_account_id=?1 AND type='transfer' AND status='cleared'
          AND date BETWEEN ?2 AND ?3")?;
     let mut rows = stmt.query(params![id, from, to])?;
-    let (mut since, mut day) = (Totals::new(), Totals::new());
+    let (mut since, mut day) = (Totals::new(), BTreeSet::new());
     while let Some(row) = rows.next()? {
         let kind: String = row.get(1)?;
         let value = i128::from(row.get::<_, i64>(2)?);
-        if row.get_ref(0)?.as_str().ok() == Some(to) {
-            add(&mut day, kind.clone(), value)?;
+        let txn: String = row.get(3)?;
+        if !old.is_some_and(|a| a.day.contains(&txn)) {
+            add(&mut since, kind, value)?;
         }
-        add(&mut since, kind, value)?;
+        if row.get_ref(0)?.as_str().ok() == Some(to) {
+            day.insert(txn);
+        }
     }
     Ok((since, day))
 }
@@ -192,7 +201,7 @@ fn snapshot(
         let from = previous
             .filter(|_| old.is_some())
             .map_or(&at.today, |s| &s.at.today);
-        let (mut since, day) = movements(conn, &line.id, from, &at.today)?;
+        let (mut since, day) = movements(conn, &line.id, from, &at.today, old)?;
         let opening: i64 = conn.query_row(
             "SELECT CASE WHEN opening_date<=?2 THEN opening_balance ELSE 0 END FROM accounts WHERE id=?1",
             params![line.id,at.today], |r|r.get(0))?;
@@ -210,9 +219,6 @@ fn snapshot(
             // в валюте счёта и конвертируем нарастающий итог, сохраняя копейки.
             let mut last = convert(old.balance)?;
             parts.line("Изменение курсов", name, last - i128::from(old.converted))?;
-            for (key, value) in &old.day {
-                add(&mut since, key.clone(), -i128::from(*value))?;
-            }
             add(
                 &mut since,
                 "Начальные остатки".into(),

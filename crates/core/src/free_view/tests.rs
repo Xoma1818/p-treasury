@@ -31,6 +31,27 @@ fn visit(db: &mut Storage, day: &str) -> Comparison {
 }
 
 #[test]
+fn edits_of_seen_rows_are_distinct_from_new_purchases_on_that_same_day() {
+    let mut db = budget();
+    let day = "2026-11-02";
+    add_item(db.conn(), "seen", day, 10_000, false, false);
+    visit(&mut db, day);
+    db.conn()
+        .execute("UPDATE transactions SET amount=20000 WHERE id='seen'", [])
+        .unwrap();
+    add_item(db.conn(), "after", day, 777, false, false);
+    let change = visit(&mut db, "2026-11-05");
+    let lines: BTreeMap<_, _> = change
+        .changes
+        .into_iter()
+        .map(|line| (line.title, line.amount))
+        .collect();
+    assert_eq!(lines["Покупки"], -777);
+    assert_eq!(lines["Поздние правки"], -10_000);
+    assert_eq!(change.delta, Some(-10_777));
+}
+
+#[test]
 fn separates_historical_corrections_and_released_payments() {
     let mut db = budget();
     let first = visit(&mut db, "2026-11-02");

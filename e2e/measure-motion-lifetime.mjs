@@ -42,7 +42,24 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const invoke = (cmd, args = {}) => browser.executeAsync((cmd, args, done) => {
   window.__TAURI_INTERNALS__.invoke(cmd, args).then(value => done({ value }), e => done({ error: String(e) }));
 }, cmd, args).then(result => { if (result.error) throw Error(result.error); return result.value; });
-const ready = fn => browser.waitUntil(() => browser.execute(fn), { timeout: 15000, interval: 25 });
+// Ожидание ведёт сам WebView. У драйвера всегда одна команда на одно
+// состояние, даже если на чтение журнала ушло несколько кадров.
+async function ready(screen) {
+  const found = await browser.executeAsync((name, done) => {
+    const until = performance.now() + 15000;
+    function check() {
+      const visible = name === "journal" ? /Показано \d+ из \d+/.test(document.querySelector('[data-testid="txn-count"]')?.textContent ?? "")
+        : name === "form" ? Boolean(document.querySelector('[role="dialog"] input[name="amount"]')?.getClientRects().length)
+        : name === "cancel" ? !document.querySelector('[role="dialog"]')
+        : document.querySelector("main h1")?.textContent.trim() === "Главная" &&
+          Boolean(document.querySelector('[data-testid="total-balance"]')?.textContent.trim());
+      if (visible || performance.now() >= until) done(visible);
+      else setTimeout(check, 25);
+    }
+    check();
+  }, screen);
+  assert.ok(found, "Не дождались состояния " + screen);
+}
 const series = { journal: [], form: [], cancel: [], home: [], cycle: [] };
 const samples = [];
 let cdpRoute;
@@ -112,22 +129,21 @@ async function cycle(record) {
     ? browser.$(`nav button[aria-label="${name}"]`).click()
     : browser.execute(name => { document.querySelector(`nav button[aria-label="${name}"]`).click(); }, name);
   await section("Операции");
-  await ready(() => /Показано \d+ из \d+/.test(document.querySelector('[data-testid="txn-count"]')?.textContent ?? ""));
+  await ready("journal");
   times.push(performance.now());
   if (inputMode === "webdriver") await browser.$('//main//button[normalize-space()="+ Операция"]').click();
   else await browser.execute(() => { [...document.querySelectorAll("main button")].find(el => el.textContent.trim() === "+ Операция").click(); });
   if (inputMode === "webdriver") await browser.$('[role="dialog"] input[name="amount"]').waitForDisplayed();
-  else await ready(() => Boolean(document.querySelector('[role="dialog"] input[name="amount"]')?.getClientRects().length));
+  else await ready("form");
   times.push(performance.now());
   if (inputMode === "webdriver") await browser.keys("Escape");
   else await browser.execute(() => {
     document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
   });
-  await ready(() => !document.querySelector('[role="dialog"]'));
+  await ready("cancel");
   times.push(performance.now());
   await section("Главная");
-  await ready(() => document.querySelector("main h1")?.textContent.trim() === "Главная" &&
-    Boolean(document.querySelector('[data-testid="total-balance"]')?.textContent.trim()));
+  await ready("home");
   times.push(performance.now());
   if (record) {
     for (const [i, key] of ["journal","form","cancel","home"].entries()) series[key].push(times[i + 1] - times[i]);
@@ -186,6 +202,7 @@ async function runSoak(version, initial) {
     const financialStatePreserved = isDeepStrictEqual(actual, initial);
     writeRecord("checkpoint", { final, phase: control ? "control" : "transitions",
       elapsedMs: Math.round(performance.now() - started), cycles: completedCycles,
+      cycleCommands: paired ? 8 * completedCycles : undefined,
       longestCycleWallMs: Math.round(longestCycleWallMs), sameHome, financialStatePreserved,
       timingsSincePreviousMs: intervalTimings(), sample });
     assert.ok(sameHome, "Изменились экран, видимость окна или тема в контрольной точке");

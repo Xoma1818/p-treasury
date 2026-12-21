@@ -54,7 +54,8 @@ it("переход с Главной восстанавливает сверку
 function render(hide?: boolean) {
   vi.stubGlobal("document", { activeElement: null });
   vi.stubGlobal("HTMLElement", class {});
-  const client = new QueryClient();
+  // Отрисовываем уже загруженный ответ, без фонового запроса в Tauri.
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   if (hide !== undefined) client.setQueryData(["settings"], {
     settings: { base_currency: "RUB", hide_amounts: hide ? "1" : "0" },
   });
