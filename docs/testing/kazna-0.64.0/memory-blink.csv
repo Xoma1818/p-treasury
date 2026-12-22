@@ -1,0 +1,7 @@
+variant,cycles,webview_private_mib,renderer_private_mib,browser_private_mib,gpu_private_mib,js_used_mib,nodes,listeners,app_private_mib,blink_committed_bytes,blink_allocated_objects_bytes,normal_pages,pages_at_most_1kib,of_which_with_shift_or_rect
+before,1,387.87,88.1,39.13,227.77,6.51,1917,722,13.56,25690192,5038936,167,9,0
+before,37,418.2,139.69,41.39,203.79,7.56,1944,722,17.22,63504544,5507864,449,186,49
+before,119,453.32,165.64,44.73,208.78,7.9,1931,720,27.79,84410448,5192472,612,387,152
+after,1,370.83,89.68,38.7,208.93,6.4,1918,722,13.51,28049488,5075728,187,22,0
+after,37,413.27,136.16,41.09,201.88,7,1945,722,16.63,65601696,6038376,458,144,5
+after,119,426.02,136.67,43.95,210.14,7.29,1932,720,30.59,62455968,5473512,442,171,9
