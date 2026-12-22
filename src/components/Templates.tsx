@@ -1,3 +1,4 @@
+import { refreshBudgetQueries } from "../lib/queryPolicy";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, type Template } from "../lib/api";
@@ -29,7 +30,7 @@ export function useTemplatePick(items: Template[]) {
   const apply = useMutation({
     mutationKey: applyKey,
     mutationFn: (id: string) => api.applyTemplate(id, today()),
-    onSuccess: () => client.invalidateQueries(),
+    onSuccess: () => refreshBudgetQueries(client),
   });
   const noteUse = useMutation({ mutationFn: api.templateUsed });
   const pick = (t: Template) => {

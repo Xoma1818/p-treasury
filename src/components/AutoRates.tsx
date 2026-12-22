@@ -1,3 +1,4 @@
+import { refreshBudgetQueries } from "../lib/queryPolicy";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "../lib/api";
@@ -24,7 +25,7 @@ export function AutoRates() {
     const check = () =>
       api
         .autoCbrRates(today())
-        .then((r) => r && qc.invalidateQueries())
+        .then((r) => r && refreshBudgetQueries(qc))
         .catch(() => {});
     check();
     const timer = setInterval(check, CHECK_EVERY_MS);

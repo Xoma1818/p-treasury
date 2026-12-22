@@ -1,3 +1,4 @@
+import { refreshBudgetQueries } from "./queryPolicy";
 import { useMutation, useQueryClient, type NetworkMode } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
@@ -27,7 +28,7 @@ export function useAction<A extends unknown[], P extends Promise<unknown>>(
     mutationFn: (args: A) => fn(...args) as Promise<Awaited<P>>,
     onMutate: () => { setError(null); setDone(false); },
     onSuccess: async (result) => {
-      await qc.invalidateQueries();
+      await refreshBudgetQueries(qc);
       setDone(true);
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setDone(false), DONE_MS);

@@ -1,3 +1,4 @@
+import { refreshBudgetQueries } from "../lib/queryPolicy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
@@ -26,9 +27,9 @@ export function MissedReminders() {
       listen("reminders-due", () => qc.invalidateQueries({ queryKey: ["reminders"] })),
       listen("tray-add-transaction", () => openTxnForm({ mode: "new", type: "expense" })),
       // Операция записана в окне быстрого ввода.
-      listen("data-changed", () => qc.invalidateQueries()),
+      listen("data-changed", () => refreshBudgetQueries(qc)),
       // Импорт из папки добавил операции.
-      listen("auto-import", () => qc.invalidateQueries()),
+      listen("auto-import", () => refreshBudgetQueries(qc)),
       // Фон прислал предупреждение о бюджете: полосы и карточки обновятся.
       listen("budget-alerts", () => {
         qc.invalidateQueries({ queryKey: ["budget"] });

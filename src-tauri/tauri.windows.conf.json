@@ -1,4 +1,9 @@
 {
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
   "bundle": {
     "resources": {
       "icons/icon.ico": "kazna-fold.ico"

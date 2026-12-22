@@ -1,3 +1,4 @@
+import { refreshBudgetQueries } from "../lib/queryPolicy";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Eye, EyeOff, X } from "lucide-react";
@@ -61,7 +62,7 @@ function BudgetHistory({ budget }: { budget: number }) {
       }
     } finally {
       try {
-        if (currentBudgetGeneration() === budget) await qc.invalidateQueries();
+        if (currentBudgetGeneration() === budget) await refreshBudgetQueries(qc);
       } finally {
         locked.current = false;
         setPending(null);

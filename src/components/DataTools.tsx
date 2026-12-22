@@ -1,3 +1,4 @@
+import { refreshBudgetQueries } from "../lib/queryPolicy";
 import { useQueryClient } from "@tanstack/react-query";
 import { FileUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -440,7 +441,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
       setLoaded({ ...saved, skippedErrors: skipErrors ? preview.errors : 0, duplicates: previousRows, paired });
       setLoadedAccount(preview.bank && statementAccounts.length === 1 ? statementAccounts[0].accountId : activeMapping ? accountId : null);
       setPreview(null);
-      await qc.invalidateQueries();
+      await refreshBudgetQueries(qc);
     } catch (e) {
       setError(String(e));
     } finally {

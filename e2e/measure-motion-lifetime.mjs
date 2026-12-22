@@ -2,6 +2,7 @@
 // Запуск: node e2e/measure-motion-lifetime.mjs. Полный отчёт JSON печатается в stdout.
 // Контроль: PTREASURY_MOTION_INPUT=dom и при необходимости PTREASURY_MOTION_INTERVAL_MS
 // в миллисекундах. По умолчанию мышь и клавиатура WebDriver без ссылок на элементы.
+// --quick: только 100 переходов, сверка и замеры после сборки мусора каждые 25 циклов.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -17,6 +18,8 @@ if (existsSync(fixture + "-wal") && statSync(fixture + "-wal").size) throw Error
 const hours = Number(process.env.PTREASURY_MOTION_HOURS ?? 0);
 if (!Number.isFinite(hours) || hours < 0 || !Number.isFinite(hours * 3600000)) throw Error("Длительность замера задаётся в часах.");
 const soak = hours > 0;
+const quick = process.argv.includes("--quick");
+if (quick && soak) throw Error("Для короткой проверки уберите PTREASURY_MOTION_HOURS.");
 const paired = process.env.PTREASURY_MOTION_PAIRED === "1";
 const transitionsFirst = process.env.PTREASURY_MOTION_TRANSITIONS_FIRST === "1";
 const inputMode = process.env.PTREASURY_MOTION_INPUT ?? (soak ? "dom" : "pointer");
@@ -274,17 +277,29 @@ async function runSoak(version, initial) {
 }
 
 async function runHundred(version, initial) {
-  const first = (await invoke("list_transactions", { filter: { limit: 50 } })).items.find(r => r.payee?.trim());
-  assert.ok(first?.payee, "Для фильтра нужна учебная операция с получателем");
-  await snapshot("baseline-after-gc", true);
+  const first = !quick && (await invoke("list_transactions", { filter: { limit: 50 } })).items.find(r => r.payee?.trim());
+  if (!quick) assert.ok(first?.payee, "Для фильтра нужна учебная операция с получателем");
+  const baseline = await snapshot("baseline-after-gc", true);
   for (let i = 1; i <= 100; i++) {
     await cycle(true);
     if (i % 25 === 0) {
       await pause(400);
-      await snapshot("cycle-" + i);
+      const sample = await snapshot("cycle-" + i + (quick ? "-after-gc" : ""), quick);
+      if (quick) {
+        assert.equal(sample.ui.screen, "Главная");
+        assert.equal(sample.ui.theme, baseline.ui.theme);
+        assert.ok(!sample.ui.hidden && !sample.ui.dialogs);
+      }
       assert.deepEqual(await state(), initial);
       console.log("cycles", i);
     }
+  }
+  if (quick) {
+    console.log(JSON.stringify({ version, quick, inputMode, minCycleMs, cycles: 100, warmups: 1,
+      binarySha256: createHash("sha256").update(readFileSync(APP_BIN)).digest("hex"),
+      transactions: initial.total, accounts: initial.accounts.length, balancesAndCountPreserved: true,
+      timesMsIncludingDriver: intervalTimings(), samples }));
+    return;
   }
   // Сравнить один экран при одинаковых теме и данных, до сортировки или фильтра.
   await snapshot("cycle-100-after-gc", true);
@@ -334,7 +349,7 @@ try {
   process.env.TEMP = scratch;
   process.env.TMP = scratch;
   copyFileSync(fixture, join(run, "budget.db"));
-  ({browser} = await start(run, { verboseDriver: !soak, env: { WEBVIEW2_USER_DATA_FOLDER: join(run,"webview"), PTREASURY_VAULT_DIR: join(run,"vault") } }));
+  ({browser} = await start(run, { verboseDriver: !soak && !quick, env: { WEBVIEW2_USER_DATA_FOLDER: join(run,"webview"), PTREASURY_VAULT_DIR: join(run,"vault") } }));
   const { version } = await invoke("app_info");
   const initial = await state();
   await browser.execute(() => {
