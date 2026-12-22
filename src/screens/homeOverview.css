@@ -103,7 +103,7 @@
   min-width: 0;
 }
 
-.home-overspend-slot:empty {
+.home-overspend-slot:not(:has(> div > *)) {
   display: none;
 }
 

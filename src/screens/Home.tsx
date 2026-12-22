@@ -102,7 +102,9 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const openButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
-  const [overspendSlot, setOverspendSlot] = useState<HTMLDivElement | null>(null);
+  // Портал уже заполнен к первому показу сетки. Иначе при каждом возврате
+  // предупреждения сначала попадают в «Проверьте», затем сдвигают баланс.
+  const [overspendSlot] = useState(() => document.createElement("div"));
   const [explain, setExplain] = useState<ExplainKind | null>(null);
   const settings = useSettings().data;
   const includeOwnTransfers = settings?.home_show_transfer_turnover === "1";
@@ -672,7 +674,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         </div>
       )}
 
-      <HomeCardGrid layout={layout} childrenByBlock={blocks} overspendRef={setOverspendSlot}
+      <HomeCardGrid layout={layout} childrenByBlock={blocks} overspendSlot={overspendSlot}
         toolbar={pulse && !editing && actions}
         edit={draft?.preview ? null : edit} preview={draft?.preview ? draft.variant : undefined} />
       {purchase && !replacing && <PurchaseDialog date={date} onClose={() => setPurchase(false)} />}

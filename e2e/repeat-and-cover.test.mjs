@@ -461,6 +461,30 @@ test("После покрытия одной из двух категорий ф
   await w.refresh();
   const card = '//*[@data-testid="home-overspend"]';
   const rows = card + '//*[@data-testid="warning-row"]';
+  await browser.$(card).waitForDisplayed();
+  await openSection(browser, "Операции");
+  // На повторном открытии оба перерасхода известны. Их временный вывод
+  // в «Проверьте» и последующий перенос сдвигали карточку баланса.
+  await browser.execute(() => {
+    let removed = 0;
+    const observer = new MutationObserver(records => {
+      for (const change of records) {
+        for (const node of change.removedNodes) {
+          if (node.nodeType === 1 && node.matches('[data-testid="budget-warnings"]')) removed++;
+        }
+      }
+    });
+    observer.observe(document.querySelector("main"), { childList: true, subtree: true });
+    window.finishWarningCheck = () => { observer.disconnect(); return removed; };
+  });
+  await openSection(browser, "Главная");
+  await browser.$(card).waitForDisplayed();
+  const removedLists = await browser.execute(() => {
+    const count = window.finishWarningCheck();
+    delete window.finishWarningCheck;
+    return count;
+  });
+  assert.equal(removedLists, 0, "Предупреждения должны сразу появиться в карточке перерасхода");
   const food = browser.$(rows + '[contains(., "Питание")]//*[@data-testid="warning-cover"]');
   const transport = browser.$(rows + '[contains(., "Транспорт")]//*[@data-testid="warning-cover"]');
   await food.waitForDisplayed();

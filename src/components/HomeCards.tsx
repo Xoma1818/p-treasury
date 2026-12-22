@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Columns2, GripVertical, MoveHorizontal, Plus } from "lucide-react";
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   cardWidth, HOME_BLOCKS, moveBlock, pulseRows, resetLayout, restorePulseWidth, setCardWidth,
   toggleBlock, withOverspendSlot, type CardWidth, type HomeBlock, type HomeLayout,
@@ -154,10 +154,10 @@ function WidthHandle({ title, width, disabled, resize, move }: {
   );
 }
 
-export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, preview, toolbar }: {
+export function HomeCardGrid({ layout, childrenByBlock, overspendSlot, edit, preview, toolbar }: {
   layout: HomeLayout;
   childrenByBlock: Record<HomeBlock, ReactNode>;
-  overspendRef: (slot: HTMLDivElement | null) => void;
+  overspendSlot: HTMLDivElement;
   edit: EditCards | null;
   preview?: HomeVariant;
   toolbar?: ReactNode;
@@ -167,6 +167,11 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
   const isHalf = (block: HomeBlock) => !!layout.half?.includes(block);
   const grouped = layout.groupedMain && visible.includes("accounts") && visible.includes("recent");
   const grid = withOverspendSlot(visible, layout.composition);
+  const mountOverspend = useCallback((container: HTMLDivElement | null) => {
+    if (!container) return;
+    container.append(overspendSlot);
+    return () => overspendSlot.remove();
+  }, [overspendSlot]);
   const { pair, trio, fitted } = pulseRows(layout, grid);
   const width = (block: HomeBlock): keyof typeof widthLabels => fitted(block) ? "auto" : cardWidth(layout, block);
 
@@ -286,7 +291,7 @@ export function HomeCardGrid({ layout, childrenByBlock, overspendRef, edit, prev
         data-pulse-pair={pair || undefined} data-pulse-trio={trio || undefined}>
         {!(pair && trio) && toolbar}
         {grid.map((block, index) => {
-          if (block === "overspend") return <div key={block} className="home-overspend-slot" ref={overspendRef} inert={edit ? true : undefined} />;
+          if (block === "overspend") return <div key={block} className="home-overspend-slot" ref={mountOverspend} inert={edit ? true : undefined} />;
           if (grouped && block === "recent") return null;
           if (grouped && block === "accounts") return (
             <div key="main" className={isHalf(block) ? "home-block half" : "home-block"} data-block="main">
