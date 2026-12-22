@@ -1,0 +1,4 @@
+variant,cycles,webview_private_mib,renderer_private_mib,browser_private_mib,gpu_private_mib,js_used_mib,nodes,listeners,app_private_mib,blink_committed_bytes,blink_allocated_objects_bytes,normal_pages,pages_at_most_1kib,of_which_with_shift_or_rect,pages_with_long_animation_frame,pages_with_long_task,pages_with_either_timing,tiles_shifts_cumulative
+exe,1,383.08,90.78,39.16,220.45,6.39,1918,722,14.12,27656272,5055352,182,23,1,1,0,1,0
+exe,37,411.53,148.21,41.11,189.06,6.96,1613,708,78.3,70778960,5058816,514,324,53,46,41,87,0
+exe,119,457.26,185.29,46.02,191.43,7.34,1600,709,24.2,109707344,5196392,808,582,120,120,100,220,0
