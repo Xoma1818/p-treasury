@@ -1,0 +1,71 @@
+<svg width="1120" height="544" viewBox="0 0 1120 544" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="heading description" xml:lang="ru">
+  <title id="heading">Частная память WebView2 за четыре часа, МиБ</title>
+  <desc id="description">25 точек после сборки мусора. К концу двух часов на Главной память снизилась с 359 до 275 МиБ. После двух часов переходов выросла до 528 МиБ. Во второй час переходов рост составил 68,3 МиБ.</desc>
+  <style>
+    text {font-family:"Segoe UI",Arial,sans-serif; font-variant-numeric:tabular-nums; fill:#f4faf9}
+    .title {font-size:29px;font-weight:600}
+    .axis {font-size:17px;fill:#b8cbcd}
+    .green,.amber {font-weight:600;font-size:19px}
+    .green {fill:#79e5ce}
+    .amber {fill:#ffb58d}
+    .value {font-weight:600;font-size:20px}
+  </style>
+  <rect x="0" y="0" width="1120" height="544" rx="20" fill="#10232c"/>
+  <g>
+    <text class="title" x="40" y="52" text-anchor="start">Частная память WebView2, МиБ</text>
+    <text class="axis" x="1078" y="51" text-anchor="end">Kazna 0.64.0  ·  Windows 11</text>
+    <rect x="84" y="88" width="480" height="368" rx="8" fill="#17353b"/>
+    <rect x="564" y="88" width="480" height="368" rx="8" fill="#2c3036"/>
+    <text class="green" x="324" y="121" text-anchor="middle">Главная  ·  3 592 цикла</text>
+    <text class="amber" x="804" y="121" text-anchor="middle">Переходы  ·  3 590 циклов</text>
+    <path d="M84 456 H1044" stroke="#51636b" stroke-width="1"/>
+    <text class="axis" x="66" y="462" text-anchor="end">200</text>
+    <path d="M84 381 H1044" stroke="#51636b" stroke-width="1"/>
+    <text class="axis" x="66" y="387" text-anchor="end">300</text>
+    <path d="M84 306 H1044" stroke="#51636b" stroke-width="1"/>
+    <text class="axis" x="66" y="312" text-anchor="end">400</text>
+    <path d="M84 231 H1044" stroke="#51636b" stroke-width="1"/>
+    <text class="axis" x="66" y="237" text-anchor="end">500</text>
+    <path d="M84 156 H1044" stroke="#51636b" stroke-width="1"/>
+    <text class="axis" x="66" y="162" text-anchor="end">600</text>
+    <path d="M564 139 V456" stroke="#a3babd" stroke-dasharray="4 5"/>
+    <text class="axis" x="84" y="487" text-anchor="middle">Старт</text>
+    <text class="axis" x="324" y="487" text-anchor="middle">1 ч</text>
+    <text class="axis" x="564" y="487" text-anchor="middle">2 ч</text>
+    <text class="axis" x="804" y="487" text-anchor="middle">3 ч</text>
+    <text class="axis" x="1044" y="487" text-anchor="middle">4 ч</text>
+    <polyline stroke="#79e5ce" fill="none" stroke-width="4" stroke-linejoin="round" points="84,336.72 124,398.91 164,398.77 204,398.69 244,398.51 284,398.22 324,401.01 364,400.85 404,400.78 444,400.59 484,400.38 524,399.75 564,399.4"/>
+    <polyline stroke="#ffb58d" fill="none" stroke-width="4" stroke-linejoin="round" points="564,399.4 604,315.66 644,303.57 684,291.51 724,283.66 764,268.21 804,261.2 844,248.2 884,244.04 924,229.38 964,222.96 1004,218.75 1044,210"/>
+    <circle cx="84" cy="336.72" r="6" fill="#f4faf9" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="124" cy="398.91" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="164" cy="398.77" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="204" cy="398.69" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="244" cy="398.51" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="284" cy="398.22" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="324" cy="401.01" r="6" fill="#f4faf9" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="364" cy="400.85" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="404" cy="400.78" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="444" cy="400.59" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="484" cy="400.38" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="524" cy="399.75" r="3.6" fill="#79e5ce" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="564" cy="399.4" r="6" fill="#f4faf9" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="604" cy="315.66" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="644" cy="303.57" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="684" cy="291.51" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="724" cy="283.66" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="764" cy="268.21" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="804" cy="261.2" r="6" fill="#f4faf9" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="844" cy="248.2" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="884" cy="244.04" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="924" cy="229.38" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="964" cy="222.96" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="1004" cy="218.75" r="3.6" fill="#ffb58d" stroke="#10232c" stroke-width="1.5"/>
+    <circle cx="1044" cy="210" r="6" fill="#f4faf9" stroke="#10232c" stroke-width="1.5"/>
+    <text class="value" x="84" y="319.72" text-anchor="middle">359,0</text>
+    <text class="value" x="324" y="382.01" text-anchor="middle">273,3</text>
+    <text class="value" x="564" y="430.4" text-anchor="middle">275,5</text>
+    <text class="value" x="804" y="243.2" text-anchor="middle">459,7</text>
+    <text class="value" x="1044" y="193" text-anchor="middle">528,0</text>
+    <text class="axis" x="564" y="524" text-anchor="middle">После сборки мусора каждые 10 минут  ·  98 604 учебные операции  ·  3 счёта</text>
+  </g>
+</svg>
