@@ -1,7 +1,7 @@
 // Отдельный замер Windows: PTREASURY_VOLUME_DIR содержит вымышленную budget.db за десять лет.
 // Запуск: node e2e/measure-motion-lifetime.mjs. Полный отчёт JSON печатается в stdout.
 // Контроль: PTREASURY_MOTION_INPUT=dom и при необходимости PTREASURY_MOTION_INTERVAL_MS
-// в миллисекундах. Обычный вариант использует настоящие команды мыши и клавиатуры WebDriver.
+// в миллисекундах. По умолчанию мышь и клавиатура WebDriver без ссылок на элементы.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
@@ -18,14 +18,16 @@ const hours = Number(process.env.PTREASURY_MOTION_HOURS ?? 0);
 if (!Number.isFinite(hours) || hours < 0 || !Number.isFinite(hours * 3600000)) throw Error("Длительность замера задаётся в часах.");
 const soak = hours > 0;
 const paired = process.env.PTREASURY_MOTION_PAIRED === "1";
-const inputMode = process.env.PTREASURY_MOTION_INPUT ?? (soak ? "dom" : "webdriver");
-if (!["webdriver", "dom"].includes(inputMode)) throw Error("PTREASURY_MOTION_INPUT: webdriver или dom.");
+const transitionsFirst = process.env.PTREASURY_MOTION_TRANSITIONS_FIRST === "1";
+const inputMode = process.env.PTREASURY_MOTION_INPUT ?? (soak ? "dom" : "pointer");
+if (!["webdriver", "pointer", "dom"].includes(inputMode)) throw Error("PTREASURY_MOTION_INPUT: webdriver, pointer или dom.");
 const minCycleMs = Number(process.env.PTREASURY_MOTION_INTERVAL_MS ?? (soak ? 2000 : 0));
 if (!Number.isSafeInteger(minCycleMs) || minCycleMs < 0 || minCycleMs > 2147483647) throw Error("Недопустимый интервал между циклами в миллисекундах.");
 const checkpointMs = 10 * 60 * 1000;
 if (paired && (!soak || inputMode !== "dom" || !minCycleMs || !Number.isInteger(hours * 3))) {
   throw Error("Парный замер требует режим dom, ненулевой интервал и целое число пар по 10 минут.");
 }
+if (transitionsFirst && !paired) throw Error("Для изменения порядка фаз включите парный замер.");
 class InterruptedCoverage extends Error {}
 const temp = realpathSync(tmpdir());
 let report;
@@ -97,6 +99,15 @@ async function snapshot(point, collect = false) {
   // Сборка мусора выполняется только у специально помеченных парных замеров.
   const collected = collect && (await devtools("HeapProfiler.collectGarbage")) !== null;
   const ui = await browser.execute(() => ({
+    // У Tauri 2.12 в этом реестре остаются даже снятые подписки.
+    // Если структура изменится, не выдаём отсутствие диагностики за ноль.
+    dragListeners: (() => {
+      const events = window.__internal_unstable_listeners_object_id__;
+      if (!events) return null;
+      return Object.fromEntries(["enter", "over", "drop", "leave"].map(kind => [
+        kind, Object.getOwnPropertyNames(events["tauri://drag-" + kind] ?? {}).length,
+      ]));
+    })(),
     screen: document.querySelector("main h1")?.textContent.trim(), theme: document.documentElement.dataset.theme,
     elements: document.querySelectorAll("*").length, dialogs: document.querySelectorAll('[role="dialog"]').length,
     running: document.getAnimations().filter(a => a.playState === "running").length,
@@ -105,38 +116,69 @@ async function snapshot(point, collect = false) {
   }));
   const sample = { point, collected, ui, dom: await devtools("Memory.getDOMCounters"), heap: await devtools("Runtime.getHeapUsage"),
     processTree: testWindowMemory(browser) };
+  if (ui.dragListeners !== null) {
+    assert.deepEqual(ui.dragListeners, { enter: 1, over: 1, drop: 1, leave: 1 },
+      "После первого открытия журнала ожидается одна подписка на каждое событие переноса файла");
+  }
+  const tree = sample.processTree;
+  assert.equal(Object.values(tree.webviewPrivateBytesByType).reduce((a, b) => a + b, 0), tree.webviewPrivateBytes);
+  if (collect) assert.ok(collected && sample.dom && sample.heap, "Нет данных для сравнения памяти после сборки мусора");
   if (!soak) samples.push(sample);
   return sample;
 }
 
-// Вместо переходов и ожидания четырёх состояний выполняем восемь команд
-// чтения той же страницы. Одинаковый таймер сохраняет заданную частоту циклов.
+// Как и при переходах, чередуем четыре команды и четыре ожидания.
 async function homeCycle() {
   const start = performance.now();
-  for (let i = 0; i < 8; ++i) {
+  for (let i = 0; i < 4; ++i) {
     const home = await browser.execute(() => document.querySelector("main h1")?.textContent.trim() === "Главная" &&
       !document.querySelector('[role="dialog"]'));
     assert.ok(home, "Во время контрольного замера изменилась Главная");
+    await ready("home");
   }
   const elapsed = performance.now() - start;
   series.cycle.push(elapsed);
   await pause(Math.max(0, minCycleMs - elapsed));
 }
 
+// В снимке кучи WebDriver держал дерево каждой ранее найденной кнопки через
+// DevTools console. Передаём координаты и нажимаем мышью. Режим webdriver
+// оставлен для отдельного сравнения с прежним способом.
+async function clickPoint(section) {
+  const point = await browser.executeAsync((name, done) => {
+    const until = performance.now() + 5000;
+    function find() {
+      const button = name ? document.querySelector(`nav button[aria-label="${name}"]`)
+        : [...document.querySelectorAll("main button")].find(el => el.textContent.trim() === "+ Операция");
+      if (button && !button.disabled) {
+        const r = button.getBoundingClientRect();
+        const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+        if (button.contains(document.elementFromPoint(x, y))) return done({ x, y });
+      }
+      if (performance.now() >= until) return done(null);
+      setTimeout(find, 30);
+    }
+    find();
+  }, section);
+  assert.ok(point, "Недоступна кнопка " + (section || "+ Операция"));
+  await browser.action("pointer").move({ ...point, duration: 0 }).down().up().perform();
+}
+
 async function cycle(record) {
   const times = [performance.now()];
-  const section = name => inputMode === "webdriver"
+  const section = name => inputMode === "pointer" ? clickPoint(name) : inputMode === "webdriver"
     ? browser.$(`nav button[aria-label="${name}"]`).click()
     : browser.execute(name => { document.querySelector(`nav button[aria-label="${name}"]`).click(); }, name);
   await section("Операции");
   await ready("journal");
   times.push(performance.now());
-  if (inputMode === "webdriver") await browser.$('//main//button[normalize-space()="+ Операция"]').click();
+  if (inputMode === "pointer") await clickPoint(null);
+  else if (inputMode === "webdriver") await browser.$('//main//button[normalize-space()="+ Операция"]').click();
   else await browser.execute(() => { [...document.querySelectorAll("main button")].find(el => el.textContent.trim() === "+ Операция").click(); });
   if (inputMode === "webdriver") await browser.$('[role="dialog"] input[name="amount"]').waitForDisplayed();
   else await ready("form");
   times.push(performance.now());
-  if (inputMode === "webdriver") await browser.keys("Escape");
+  if (inputMode !== "dom") await browser.keys("Escape");
   else await browser.execute(() => {
     document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
   });
@@ -167,7 +209,7 @@ function intervalTimings() {
 async function runSoak(version, initial) {
   const binarySha256 = createHash("sha256").update(readFileSync(APP_BIN)).digest("hex");
   const maxInactiveMs = Math.min(checkpointMs / 2, Math.max(60000, 3 * minCycleMs));
-  writeRecord("configuration", { version, binarySha256, hours, checkpointMs, inputMode, minCycleMs, maxInactiveMs, paired,
+  writeRecord("configuration", { version, binarySha256, hours, checkpointMs, inputMode, minCycleMs, maxInactiveMs, paired, transitionsFirst,
     transactions: initial.total, accounts: initial.accounts.length, warmups: 1 });
   const baseline = await snapshot("baseline-after-gc", true);
   writeRecord("baseline", { elapsedMs: 0, cycles: 0, sample: baseline });
@@ -176,7 +218,7 @@ async function runSoak(version, initial) {
   const started = performance.now();
   const deadline = started + hours * 3600000;
   const midpoint = started + hours * 1800000;
-  let control = paired;
+  let control = paired && !transitionsFirst;
   let nextCheckpoint = started + checkpointMs;
   let longestCycleWallMs = 0;
   let lastActive = started;
@@ -220,7 +262,7 @@ async function runSoak(version, initial) {
     longestCycleWallMs = Math.max(longestCycleWallMs, now - began);
     if (now >= nextCheckpoint && nextCheckpoint < deadline) {
       await checkpoint(false);
-      if (control && nextCheckpoint + 1 >= midpoint) control = false;
+      if (paired && nextCheckpoint + 1 >= midpoint) control = transitionsFirst;
       nextCheckpoint += checkpointMs;
       longestCycleWallMs = 0;
     }

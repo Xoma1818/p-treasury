@@ -219,37 +219,43 @@ fn payments_since(
            AND t.date BETWEEN ?1 AND ?2
          ORDER BY t.date",
     )?;
-    let rows = stmt.query_map(params![since, today], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
-            r.get::<_, u32>(6)?,
-            r.get::<_, String>(7)?,
-        ))
-    })?;
+    let mut rows = stmt.query(params![since, today])?;
+    let recent = today_d - Duration::days(LOOKBACK_DAYS);
+    let mut rejected = HashSet::new();
     let mut groups: HashMap<(String, String), Vec<Payment>> = HashMap::new();
-    for row in rows {
-        let (date, amount, payee, category, currency, symbol, minor, id) = row?;
-        let Ok(date) = time::parse_date(&date) else {
+    while let Some(row) = rows.next()? {
+        let payee: String = row.get(2)?;
+        let key = (payee.to_lowercase(), row.get::<_, String>(4)?);
+        if rejected.contains(&key) {
+            continue;
+        }
+        let Ok(date) = time::parse_date(&row.get::<_, String>(0)?) else {
             continue;
         };
-        groups
-            .entry((payee.to_lowercase(), currency.clone()))
-            .or_default()
-            .push(Payment {
-                id,
-                date,
-                amount,
-                payee,
-                category,
-                currency,
-                symbol,
-                minor,
-            });
+        // Два платежа за день исключают серию в detect. Для последнего
+        // платежа это также нулевой интервал, подорожания быть не может.
+        // Более давние дубли не мешают серии за последние 400 дней.
+        if date >= recent
+            && groups
+                .get(&key)
+                .and_then(|pays| pays.last())
+                .is_some_and(|p| p.date == date)
+        {
+            groups.remove(&key);
+            rejected.insert(key);
+            continue;
+        }
+        let currency = key.1.clone();
+        groups.entry(key).or_default().push(Payment {
+            id: row.get(7)?,
+            date,
+            amount: row.get(1)?,
+            payee,
+            category: row.get(3)?,
+            currency,
+            symbol: row.get(5)?,
+            minor: row.get(6)?,
+        });
     }
     Ok(groups)
 }
@@ -631,6 +637,36 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn duplicate_days_only_disqualify_the_recent_series_in_that_currency() {
+        let db = Storage::open_in_memory().unwrap();
+        let c = db.conn();
+        seed_category(c);
+        let rub = card(c, "RUB");
+        let eur = card(c, "EUR");
+        // Старый дубль попадает в расширенный поиск годовых подписок,
+        // но не в 400 дней поиска месячной серии.
+        for _ in 0..2 {
+            spend(c, &rub, "2025-01-01", 100, "Кино");
+        }
+        for date in ["2026-03-01", "2026-04-01", "2026-05-01"] {
+            spend(c, &rub, date, 100, "Кино");
+            spend(c, &eur, date, 100, "Кино");
+        }
+        spend(c, &eur, "2026-03-01", 100, " КИНО ");
+        let subscriptions = list(c, "2026-05-01").unwrap().items;
+        assert_eq!(subscriptions.len(), 1);
+        assert_eq!(subscriptions[0].currency_code, "RUB");
+        let today = "2026-06-01";
+        spend(c, &rub, today, 125, "Кино");
+        spend(c, &eur, today, 125, "Кино");
+        let rises = price_rises(c, today, today, 5).unwrap();
+        assert_eq!(rises.len(), 1);
+        assert_eq!((rises[0].old_amount, rises[0].new_amount), (100, 125));
+        spend(c, &rub, today, 130, "кино");
+        assert!(price_rises(c, today, today, 5).unwrap().is_empty());
     }
 
     #[test]

@@ -1,36 +1,37 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { queueImportImpact } from "../lib/importImpactQueue";
 import { api, type BankImportDecision, type ImportChanges, type ImportImpact, type ImportImpactRequest } from "../lib/api";
 import { BaseMoney, Money } from "./Money";
 
-type Result = { request: ImportImpactRequest; data: ImportImpact } | { request: ImportImpactRequest; error: string };
+type Result = { request: ImportImpactRequest; data: ImportImpact } |
+  { request: ImportImpactRequest; error: string; retry: () => void };
 
-/** В одном диалоге одновременно работаем только с одним снимком базы.
- * Устаревший ответ не показываем даже на один кадр. */
+/** Устаревший ответ не показываем даже на один кадр. */
 export function useImportImpact(request: ImportImpactRequest | null) {
-  const running = useRef(Promise.resolve());
   const [last, setLast] = useState<Result | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!request) {
       setLast(null);
       return;
     }
     let valid = true;
-    const timeout = window.setTimeout(() => {
-      running.current = running.current.then(async () => {
-        if (!valid) return;
-        try {
-          const data = await api.importImpact(request);
-          if (valid) setLast({ request, data });
-        } catch (e) {
-          if (valid) setLast({ request, error: String(e) });
-        }
-      });
+    const timeout = window.setTimeout(async () => {
+      try {
+        const data = await queueImportImpact(() => valid, () => api.importImpact(request));
+        if (valid && data) setLast({ request, data });
+      } catch (e) {
+        if (valid) setLast({ request, error: String(e), retry: () => {
+          setLast(null);
+          setAttempt(n => n + 1);
+        } });
+      }
     }, 180);
     return () => {
       valid = false;
       window.clearTimeout(timeout);
     };
-  }, [request]);
+  }, [request, attempt]);
   return !request ? null : last?.request === request ? last : "pending";
 }
 
@@ -88,8 +89,14 @@ export function ImportImpactPanel({ result, unresolved }: {
   if (result === "pending" || "error" in result) return (
     <div className="import-impact import-impact-status" role="status" tabIndex={result === "pending" ? undefined : 0}>
       {result === "pending"
-        ? <p className="hint">Считаем изменения на копии бюджета…</p>
-        : <p className="hint warn">Не удалось рассчитать изменения. {result.error}</p>}
+        ? <>
+          <strong>Считаем изменения на копии бюджета…</strong>
+          <p className="hint">Для большого бюджета Kazna использует временный файл. После расчёта копия удалится. Операции пока не загружены.</p>
+        </>
+        : <>
+          <p className="hint warn">Не удалось рассчитать изменения. {result.error}</p>
+          <div><button type="button" className="btn small" onClick={result.retry}>Повторить расчёт</button></div>
+        </>}
     </div>
   );
 

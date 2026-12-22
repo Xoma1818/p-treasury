@@ -6,7 +6,7 @@ function Invoke-KaznaSettingsUpdate {
     param([string]$Exe, [string]$Installer, [string]$Scratch, [string]$Evidence,
           [Parameter(Mandatory)][ValidateSet('0.55.0','0.57.0','0.58.0','0.63.0')][string]$SourceVersion,
           [Parameter(Mandatory)][ValidateSet('44','45','46')][int]$SourceSchema,
-          [ValidateSet('45','46','47')][int]$TargetSchema = 45)
+          [ValidateSet('45','46','47','48')][int]$TargetSchema = 45)
     $ErrorActionPreference = 'Stop'
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
         $env:RUNNER_ARCH -ne 'ARM64' -or !$IsWindows -or $env:KAZNA_INSTALLER_QA -ne '1' -or

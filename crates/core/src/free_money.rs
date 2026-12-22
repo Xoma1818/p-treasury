@@ -106,7 +106,7 @@ struct Plan<'a> {
     skip: HashSet<String>,
     missing: Vec<String>,
     horizon: Horizon,
-    accounts: Vec<accounts::Account>,
+    accounts: Vec<forecast::LiquidAccount>,
 }
 
 impl<'a> Plan<'a> {

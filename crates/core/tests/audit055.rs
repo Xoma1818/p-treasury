@@ -83,7 +83,7 @@ fn migrating_a_budget_keeps_its_new_backup_among_older_schema_numbers() {
     let key = card(&db, "Моя карта", 10_000);
     drop(db);
     let upgraded = Storage::open(&path, &options).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 47);
+    assert_eq!(upgraded.schema_version().unwrap(), 48);
     assert_eq!(
         accounts::balance(upgraded.conn(), &key, None).unwrap(),
         10_000

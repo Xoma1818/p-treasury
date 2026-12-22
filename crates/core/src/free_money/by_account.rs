@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{purchase::exact, FreeMoney};
 use crate::error::invalid;
-use crate::forecast::ScheduledItem;
-use crate::{accounts::Account, currencies, reconciliation, Result};
+use crate::forecast::{LiquidAccount, ScheduledItem};
+use crate::{currencies, reconciliation, Result};
 
 pub(super) struct Snapshot {
-    pub account: Account,
+    pub account: LiquidAccount,
     pub balance: i64,
     pub reserved: i128,
     pub future: BTreeMap<String, i128>,

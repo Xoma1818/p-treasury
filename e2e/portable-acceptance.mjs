@@ -53,7 +53,7 @@ try {
   assert.equal(info.portable, true);
   assert.equal(info.besideApp, true);
   assert.equal(info.version, seed ? sourceVersion : candidateVersion);
-  const expected = candidateVersion === "0.64.0" ? 47 : ["0.62.0", "0.62.1", "0.63.0"].includes(candidateVersion) ? 46 : 45;
+  const expected = candidateVersion === "0.64.0" ? 48 : ["0.62.0", "0.62.1", "0.63.0"].includes(candidateVersion) ? 46 : 45;
   assert.equal(info.schemaVersion, seed ? sourceSchema : expected);
   assert.equal(info.supportedSchemaVersion, info.schemaVersion);
   assert.equal(info.onboardingDone, !seed);

@@ -49,6 +49,25 @@ class CompareUpgrade(unittest.TestCase):
             candidate.executescript(sql.read_text(encoding="utf-8") + "\nPRAGMA user_version=46;")
             self.db.deserialize(candidate.serialize(), name="candidate")
 
+    def test_report_upgrade(self):
+        baseline = self.db.serialize(name="original")
+        for source in (44, 45, 46):
+            with self.subTest(source=source), closing(sqlite3.connect(":memory:")) as candidate:
+                # original, saved and preinstall must represent the same source version.
+                candidate.deserialize(baseline)
+                for n in range(45, 49):
+                    if n == source + 1:
+                        for name in ("original", "saved", "preinstall"):
+                            self.db.deserialize(candidate.serialize(), name=name)
+                    sql, = (here.parent / "crates/core/migrations").glob(f"{n:04d}_*.sql")
+                    candidate.executescript(sql.read_text(encoding="utf-8") + f"\nPRAGMA user_version={n};")
+                self.db.deserialize(candidate.serialize(), name="candidate")
+                verify(self.db, source, 48, app_backup=True)
+                self.db.execute("UPDATE candidate.transactions SET amount=701")
+                with self.assertRaises(ValueError):
+                    verify(self.db, source, 48)
+                self.db.rollback()
+
     def test_free_view_after_restart(self):
         self.apply_salary_migration()
         for name in ("original", "saved", "preinstall"):
