@@ -1,7 +1,7 @@
-// Снимки 0.16 «Быстрые победы» на примере данных, 1280 и 1920, тёмная и светлая темы:
-// node e2e/screenshots-quickwins.mjs <папка> (под xvfb-run -s "-screen 0 1920x1080x24").
+// Снимки на примере данных, 1280 и 1920, тёмная и светлая темы.
+// node e2e/screenshots-quickwins.mjs <папка>
 // Имена файлов — русские слова латиницей: 01-glavnaya-proverte-1280-temnaya.png и т. п.
-import { start, stop, resizeAppWindow, selectTheme, setDate, openSection } from "./app.mjs";
+import { start, stop, resizeAppWindow, selectTheme, setDate, openSection, click } from "./app.mjs";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -22,18 +22,6 @@ const section = async (title) => {
   await openSection(browser, title);
   await pause(800);
 };
-const button = (text, scope = "document") =>
-  js(
-    (t, s) => {
-      const root = s === "document" ? document : document.querySelector(s);
-      const b = [...root.querySelectorAll("button")].find((x) => x.textContent.trim() === t);
-      if (!b) throw new Error(`нет кнопки «${t}»`);
-      b.scrollIntoView({ block: "center" });
-      b.click();
-    },
-    text,
-    scope,
-  );
 const scrollTo = (sel, block = "start") => js((s, b) => document.querySelector(s)?.scrollIntoView({ block: b }), sel, block);
 const setValue = (sel, v) =>
   js(
@@ -57,14 +45,10 @@ const selectByText = (sel, text) =>
     sel,
     text,
   );
-const escape = async () => {
-  await browser.keys("Escape");
-  await pause(300);
-};
 
 try {
   await browser.$("//h1[normalize-space()='Основная валюта']").waitForDisplayed({ timeout: 15000 });
-  await button("Посмотреть на примере");
+  await click(browser, "Посмотреть на примере");
   await browser.$('//main//h1[normalize-space()="Главная"]').waitForDisplayed({ timeout: 15000 });
   for (const [size, w, h] of SIZES) {
     await resizeAppWindow(browser, w, h);
@@ -97,7 +81,7 @@ try {
 
       // Операции: выделение и полоса сумм.
       await section("Операции");
-      await button("Показать все операции");
+      await click(browser, "Показать все операции");
       await setDate(browser, "dateFrom", iso(daysAgo(10)));
       await pause(800);
       await js(() => {
@@ -106,7 +90,7 @@ try {
       });
       await pause(800);
       await shot("operacii-vydelenie-i-polosa-summ");
-      await escape();
+      await browser.keys("Escape");
       // Раскрытый чек «Ашан, 3 категории» и значки тегов.
       await js(() => document.querySelector('tr[data-receipt] button[aria-label="Раскрыть чек"]')?.click());
       await scrollTo('tr[data-receipt]', "center");
@@ -116,11 +100,11 @@ try {
 
       // Форма расхода: разбивка чека, затем «по месяцам» и теги («+ Расход» есть на Главной).
       await section("Главная");
-      await button("+ Расход");
+      await click(browser, "+ Расход");
       await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
       await setValue('[role="dialog"] [name="amount"]', "3000");
       await setValue('[role="dialog"] [name="payee"]', "Перекрёсток");
-      await button("Разбить по категориям", '[role="dialog"]');
+      await click(browser, "Разбить по категориям", '//*[@role="dialog"]');
       await pause(300);
       await selectByText('[role="dialog"] [name="partCategory0"]', "Магазины");
       await setValue('[role="dialog"] [name="partAmount0"]', "2200");
@@ -128,8 +112,8 @@ try {
       await setValue('[role="dialog"] [name="partAmount1"]', "500");
       await pause();
       await shot("forma-razbivka-cheka");
-      await escape();
-      await button("+ Расход");
+      await section("Главная");
+      await click(browser, "+ Расход");
       await browser.$('[role="dialog"]').waitForDisplayed({ timeout: 5000 });
       await setValue('[role="dialog"] [name="amount"]', "12000");
       await setValue('[role="dialog"] [name="payee"]', "Ингосстрах");
@@ -141,11 +125,8 @@ try {
       await js(() => document.querySelector('[role="dialog"] [name="tags"]').focus());
       await (await tags()).setValue("дача");
       await browser.keys("Enter");
-      await pause(300);
-      await pause(500);
+      await pause(800);
       await shot("forma-po-mesyacam-i-tegi");
-      await escape();
-      await escape();
 
       // Категории → Теги.
       await section("Категории");
@@ -155,7 +136,7 @@ try {
 
       // Отчёты «По тегу» и «Чистые активы» с подсказкой.
       await section("Отчёты");
-      await button("По тегу", '[role="tablist"]');
+      await click(browser, "По тегу");
       await selectByText('[name="periodKind"]', "Произвольный");
       await setDate(browser, "reportFrom", iso(daysAgo(90)));
       await setDate(browser, "reportTo", iso(now));
@@ -166,7 +147,7 @@ try {
       await js(() => document.querySelector('[data-testid="tag-report"] [data-testid="hint"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })));
       await pause(700);
       await shot("otchety-po-tegu");
-      await button("Чистые активы", '[role="tablist"]');
+      await click(browser, "Чистые активы");
       await browser.$('[data-testid="networth-last"]').waitForDisplayed({ timeout: 5000 });
       await scrollTo('[data-testid="networth-report"]', "center");
       // Наведение на предпоследний месяц через страницу: при большом окне координаты WebDriver сбиваются.
