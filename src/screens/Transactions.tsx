@@ -44,8 +44,13 @@ function journalPeriod(from?: string, to?: string) {
 }
 
 export function Transactions() {
-  const { txnFilter, viewJump, openTxnForm, reportOrigin, returnToReport, dailyOrigin, returnToDay,
-    balanceOrigin, returnToBalance, bankOrigin, returnToBank } = useUi();
+  const txnFilter = useUi(s => s.txnFilter);
+  const viewJump = useUi(s => s.viewJump);
+  const reportOrigin = useUi(s => s.reportOrigin);
+  const dailyOrigin = useUi(s => s.dailyOrigin);
+  const balanceOrigin = useUi(s => s.balanceOrigin);
+  const bankOrigin = useUi(s => s.bankOrigin);
+  const { openTxnForm, returnToReport, returnToDay, returnToBalance, returnToBank } = useUi.getState();
   const reviewOpen = useUi((s) => s.operationReview);
   const [from, to] = monthBounds(today());
   const [f, setF] = useState<JournalFilter>(() => readJournalFilter(txnFilter ?? { dateFrom: from, dateTo: to }));
@@ -84,7 +89,8 @@ export function Transactions() {
   }, [viewJump]);
 
   useEffect(() => {
-    const t = setTimeout(() => setF((cur) => ({ ...cur, search: search || undefined })), 250);
+    const value = search || undefined;
+    const t = setTimeout(() => setF(cur => cur.search === value ? cur : { ...cur, search: value }), 250);
     return () => clearTimeout(t);
   }, [search]);
 
@@ -168,13 +174,13 @@ export function Transactions() {
     if (items && !page.isPlaceholderData) setSel((cur) => (cur.ids.size && !selectAllRef.current ? keepExisting(cur, new Set(items.map((t) => t.id))) : cur));
   }, [items, page.isPlaceholderData]);
   const total = page.data?.total ?? 0;
-  const txnFormOpen = useUi((s) => s.txnForm !== null);
-  useEffect(() => {
-    if (txnFormOpen) cancelSelection();
-  }, [txnFormOpen, cancelSelection]);
+  // Прерываем фоновую загрузку Ctrl+A без подписки всей таблицы на форму.
+  useEffect(() => useUi.subscribe((next, prev) => {
+    if (next.txnForm && !prev.txnForm && selectionRequest.current) cancelSelection();
+  }), [cancelSelection]);
   useEffect(() => {
     const onKey = async (e: KeyboardEvent) => {
-      if (txnFormOpen || isTyping(e.target) || document.querySelector(".overlay, .palette")) return;
+      if (useUi.getState().txnForm || isTyping(e.target) || document.querySelector(".overlay, .palette")) return;
       if (e.code === "KeyA" && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         if (!total || finding || page.isError || selectionRequest.current) return;
@@ -206,7 +212,7 @@ export function Transactions() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeFilter, filterKey, total, txnFormOpen, sel.ids.size, finding, page.isError, cancelSelection]);
+  }, [activeFilter, filterKey, total, sel.ids.size, finding, page.isError, cancelSelection]);
   const onToggle = (key: string, mods: { shift: boolean; ctrl: boolean }) => {
     if (finding || page.isError) return;
     cancelSelection();

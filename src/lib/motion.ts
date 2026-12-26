@@ -1,7 +1,18 @@
 import { useUi } from "./store";
 
+// matches обновляется самим WebView при смене системных настроек.
+const systemMotion = new WeakMap<Document, MediaQueryList>();
+export function reducedMotionQuery() {
+  let query = systemMotion.get(document);
+  if (!query) {
+    query = matchMedia("(prefers-reduced-motion: reduce)");
+    systemMotion.set(document, query);
+  }
+  return query;
+}
+
 export function motionReduced() {
-  return document.documentElement.dataset.motion === "reduce" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return document.documentElement.dataset.motion === "reduce" || reducedMotionQuery().matches;
 }
 
 // Вводный эффект карточек и календаря включён только при первом открытии раздела.
@@ -35,7 +46,6 @@ export function moveRailMarker(previous: HTMLElement | null, current: HTMLElemen
     list.scrollBy({ left: dx, top: dy, behavior: "instant" });
     return;
   }
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   if (motionReduced() || !from || previous?.closest("ul") !== list ||
       from.top < clip.top || from.bottom > clip.bottom || from.left < clip.left || from.right > clip.right) return;
   const to = current.getBoundingClientRect();
@@ -45,7 +55,7 @@ export function moveRailMarker(previous: HTMLElement | null, current: HTMLElemen
   ], { duration: 280, easing: "cubic-bezier(.22,.8,.28,1)" });
   const listeners = new AbortController();
   const stop = () => animation.cancel();
-  reduced.addEventListener("change", stop, { signal: listeners.signal });
+  reducedMotionQuery().addEventListener("change", stop, { signal: listeners.signal });
   list.addEventListener("scroll", stop, { signal: listeners.signal, passive: true });
   window.addEventListener("resize", stop, { signal: listeners.signal });
   void animation.finished.then(() => listeners.abort(), () => listeners.abort());

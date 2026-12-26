@@ -73,7 +73,12 @@ export function App() {
   useEffect(watchDragThreshold, []);
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
   const info = useAppInfo();
-  const { section, visit, go, openTxnForm, help, setHelp, palette, setPalette } = useUi();
+  // Форму слушает TxnForm. Открытие и отмена не должны заново строить экран под ней.
+  const section = useUi(s => s.section);
+  const visit = useUi(s => s.visit);
+  const help = useUi(s => s.help);
+  const palette = useUi(s => s.palette);
+  const { go, openTxnForm, setHelp, setPalette } = useUi.getState();
   const settingsSnapshot = useSettingsSnapshot().data;
   const togglePrivacy = useAmountPrivacyToggle();
   const privacyFailed = useStore(amountPrivacy.state, s => s.failed);
@@ -136,7 +141,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, openTxnForm, setHelp, setPalette, togglePrivacy, keyMap]);
+  }, [go, openTxnForm, setHelp, setPalette, togglePrivacy, keyMap, sectionOn]);
 
   if (!isTauri()) {
     return <div className="wizard"><div className="card wizard-card">Kazna работает как приложение для ПК. Откройте его через установленную программу.</div></div>;

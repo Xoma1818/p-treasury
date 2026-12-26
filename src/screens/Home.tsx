@@ -95,7 +95,8 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const syncVault = useAction(api.vaultSync);
   const accountList = useAccounts();
   const accounts = accountList.data ?? [];
-  const { showTransactions, go, openSettings, homeEditorRequested, clearHomeEditorRequest } = useUi();
+  const homeEditorRequested = useUi(s => s.homeEditorRequested);
+  const { showTransactions, go, openSettings, clearHomeEditorRequest } = useUi.getState();
   const [draft, setDraft] = useState<HomeDraft | null>(null);
   const editing = draft !== null;
   const [announcement, setAnnouncement] = useState("");

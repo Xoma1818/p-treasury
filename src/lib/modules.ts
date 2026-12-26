@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { HomeBlock } from "./homeLayout";
 import { useSettings } from "./queries";
 import type { SectionId } from "./sections";
@@ -28,9 +29,12 @@ export function parseModulesOff(raw: string | undefined): ModuleId[] {
 }
 
 export function useModules() {
-  const off = parseModulesOff(useSettings().data?.ui_modules);
-  const on = (m: ModuleId) => !off.includes(m);
-  const sectionOn = (s: SectionId) => !off.some((m) => MODULES[m].sections.includes(s));
-  const blockOn = (b: HomeBlock) => !off.some((m) => MODULES[m].blocks.includes(b));
-  return { off, on, sectionOn, blockOn };
+  const raw = useSettings().data?.ui_modules;
+  return useMemo(() => {
+    const off = parseModulesOff(raw);
+    const on = (m: ModuleId) => !off.includes(m);
+    const sectionOn = (s: SectionId) => !off.some((m) => MODULES[m].sections.includes(s));
+    const blockOn = (b: HomeBlock) => !off.some((m) => MODULES[m].blocks.includes(b));
+    return { off, on, sectionOn, blockOn };
+  }, [raw]);
 }

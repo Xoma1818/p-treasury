@@ -576,6 +576,47 @@ for (const pulse of [false, true]) {
   });
 }
 
+test("Ctrl+6 меняет назначение сразу после отключения раздела в настройках", async () => {
+  await openSettings(browser, "controls");
+  const box = '[name="module-forecast"]';
+  const toggle = async enabled => {
+    await clickControl(browser, await browser.$(box), "Переключить «Взгляд вперёд»");
+    await browser.waitUntil(async () => (await browser.$(box).isSelected()) === enabled, { timeout: 5000 });
+  };
+  assert.equal(await browser.$(box).isSelected(), true);
+  try {
+    await toggle(false);
+    await browser.keys(["Control", "6"]);
+    await browser.$('main[data-section="accounts"]').waitForDisplayed({ timeout: 5000 });
+  } finally {
+    await openSettings(browser, "controls");
+    if (!(await browser.$(box).isSelected())) await toggle(true);
+  }
+  await browser.keys(["Control", "6"]);
+  await browser.$('main[data-section="forecast"]').waitForDisplayed({ timeout: 5000 });
+});
+
+test("таблица операций: маска переключается сразу у всех строк открытого журнала", async () => {
+  await openSection(browser, "Операции");
+  await tap('//*[@data-testid="period"]//button[normalize-space()="Прошлый"]');
+  const cells = '[data-testid="txn-row"] td.num';
+  await waitText(browser, cells, /₽/);
+  const values = () => browser.execute(sel => [...document.querySelectorAll(sel)].map(td => td.textContent.trim()), cells);
+  const before = await values();
+  assert.ok(before.length > 1);
+  try {
+    await browser.keys(["Control", "h"]);
+    await browser.waitUntil(async () => {
+      const current = await values();
+      return current.length === before.length && current.every(value => value.includes("•••") && !/\d/.test(value));
+    }, { timeout: 5000 });
+  } finally {
+    if ((await values())[0]?.includes("•••")) await browser.keys(["Control", "h"]);
+  }
+  await waitText(browser, cells, /₽/);
+  assert.deepEqual(await values(), before);
+});
+
 test("таблица операций: столбец «Получатель», порядок по сумме, группы по категориям, как было (0.32)", async () => {
   await openSection(browser, "Операции");
   await tap('//*[@data-testid="period"]//button[normalize-space()="Прошлый"]');
@@ -587,7 +628,8 @@ test("таблица операций: столбец «Получатель», 
   try {
     await tap('[data-testid="table-view"]');
     await tap('[data-testid="table-menu"] [data-col="payee"]');
-    await waitContent(browser, ".txn-table thead", /Получатель/);
+    await waitContent(browser, ".txn-table .txn-head", /Получатель/);
+    assert.ok(await browser.$('.txn-head th[scope="col"] [data-sort="amount"]').isExisting());
     // Сумма по убыванию — нажатием на заголовок; порядок делает ядро для всего списка.
     await browser.keys("Escape");
     await tap('.txn-table th [data-sort="amount"]');
@@ -608,7 +650,7 @@ test("таблица операций: столбец «Получатель», 
     await browser.keys("Escape");
   }
   await browser.$('[data-testid="txn-group"]').waitForExist({ reverse: true, timeout: 5000 });
-  assert.equal(await browser.execute(() => document.querySelector(".txn-table thead")?.textContent.includes("Получатель")), false);
+  assert.equal(await browser.execute(() => document.querySelector(".txn-table .txn-head")?.textContent.includes("Получатель")), false);
   await openSection(browser, "Настройки");
 });
 

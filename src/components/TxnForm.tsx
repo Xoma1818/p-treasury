@@ -48,8 +48,9 @@ function TxnSession({ state }: { state: NonNullable<TxnFormState> }) {
   // Определяем его после закрытия меню и сохраняем ограничение для цепочки похожих операций.
   const [canNavigate, setCanNavigate] = useState(false);
   useLayoutEffect(() => {
+    if (state.mode !== "edit") return;
     setCanNavigate(!document.querySelector('[role="dialog"][aria-modal="true"]:not(.txn-layer *)'));
-  }, []);
+  }, [state.mode]);
   const close = useUi((s) => s.openTxnForm);
   const closeCurrent = () => {
     if (useUi.getState().txnForm === state) close(null);
@@ -166,13 +167,15 @@ function TxnFormInner({ state, onClose, returnFocus, canNavigate }: {
 
   useEffect(() => {
     if (type === "transfer" || payee.trim().length < 2) {
-      setHints([]);
+      setHints(prev => prev.length ? [] : prev);
       return;
     }
     const q = payee;
+    let active = true;
     const t = setTimeout(
       () =>
         api.payeeHints(type, q).then((list) => {
+          if (!active) return;
           setHints(list);
           // Имя набрано целиком быстрее, чем пришли подсказки: подставляем так же, как при выборе из списка.
           const exact = list.find((h) => h.payee.toLowerCase() === q.trim().toLowerCase());
@@ -180,7 +183,10 @@ function TxnFormInner({ state, onClose, returnFocus, canNavigate }: {
         }),
       150,
     );
-    return () => clearTimeout(t);
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
     // applyHint и editing не меняются за время жизни формы.
   }, [payee, type]);
 

@@ -1032,6 +1032,7 @@ tr:hover .row-actions .link, .row-actions .link:focus-visible { color: var(--acc
 .keys-table td.num { text-align: right; white-space: nowrap; }
 
 /* Г8: заголовки, группы и меню «Таблица» в «Операциях». */
+.txn-table .txn-head { display: table-header-group; }
 .table th { padding: 6px 8px; font-size: 12px; font-weight: 500; color: var(--muted); text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .table th.num { text-align: right; }
 .th-sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; border-radius: 4px; }

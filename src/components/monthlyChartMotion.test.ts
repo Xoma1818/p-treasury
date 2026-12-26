@@ -4,7 +4,7 @@ import { animateMonthlySeries, type ChartHistory } from "./monthlyChartMotion";
 function plot() {
   const media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("document", { documentElement: { dataset: {} } });
-  vi.stubGlobal("matchMedia", () => media);
+  vi.stubGlobal("matchMedia", vi.fn(() => media));
   vi.stubGlobal("CSS", { supports: () => true });
   let path = "M0 8L2 3";
   const animation = { cancel: vi.fn(), playState: "running" };
@@ -51,6 +51,7 @@ it("продолжает быструю смену ряда с видимого 
   expect(animation.cancel).toHaveBeenCalledTimes(2);
   change("M0 6L2 1");
   expect(shape.animate).toHaveBeenCalledTimes(2);
+  expect(matchMedia).toHaveBeenCalledOnce();
 });
 
 it("не анимирует смену периода при уменьшении движения в Kazna", () => {

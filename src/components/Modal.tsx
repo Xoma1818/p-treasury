@@ -120,7 +120,9 @@ export function Modal({
   // Браузер должен прокручивать поле до видимой части диалога.
   useLayoutEffect(() => {
     const dialog = box.current;
-    if (!dialog) return;
+    // У редактора операций прокручиваются только поля. Кнопки стоят
+    // отдельно в flex-контейнере и не перекрывают область прокрутки.
+    if (!dialog || dialog.querySelector(":scope > .txn-editor")) return;
     let panel: HTMLElement | null = null;
     const measure = () => {
       const height = panel?.offsetHeight ?? 0;
