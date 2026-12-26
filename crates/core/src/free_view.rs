@@ -1,12 +1,15 @@
 //! Последний показ свободной суммы на Главной. Помимо агрегатов сохраняем
-//! идентификаторы операций только за день просмотра, чтобы узнать уже виденные.
+//! отметку истории и идентификаторы за день просмотра. Подробности и суммы
+//! операций читаем при сравнении, не копируем журнал в снимок.
 use crate::{currencies, error::invalid, free_money, settings, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod movements;
 #[cfg(test)]
 mod tests;
+use movements::{Checkpoint, Late, Operation, Rows};
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +56,8 @@ struct Snapshot {
     accounts: BTreeMap<String, Account>,
     planned: Totals,
     reserves: Totals,
+    // У снимков 0.64 нет границы истории. Старые итоги остаются пригодными.
+    checkpoint: Option<Checkpoint>,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,6 +70,7 @@ pub struct Comparison {
     delta: Option<i64>,
     changes: Vec<Change>,
     reset: bool,
+    limited: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -78,6 +84,8 @@ struct Change {
 struct Detail {
     name: String,
     amount: i64,
+    operations: Vec<Operation>,
+    remainder: Option<i64>,
 }
 
 fn exact(n: i128) -> Result<i64> {
@@ -94,14 +102,28 @@ fn add(values: &mut Totals, key: String, delta: i128) -> Result<()> {
 }
 
 #[derive(Default)]
-struct Breakdown(BTreeMap<String, Totals>);
+struct Breakdown(BTreeMap<String, BTreeMap<String, Detail>>);
 
 impl Breakdown {
     fn line(&mut self, title: &str, name: &str, delta: i128) -> Result<()> {
         if delta != 0 {
-            add(self.0.entry(title.into()).or_default(), name.into(), delta)?;
+            let detail = self.detail(title, name);
+            detail.amount = exact(i128::from(detail.amount) + delta)?;
         }
         Ok(())
+    }
+
+    fn detail(&mut self, title: &str, name: &str) -> &mut Detail {
+        self.0
+            .entry(title.into())
+            .or_default()
+            .entry(name.into())
+            .or_insert_with(|| Detail {
+                name: name.into(),
+                amount: 0,
+                operations: vec![],
+                remainder: None,
+            })
     }
 
     fn diff(&mut self, title: &str, previous: &Totals, now: &Totals) -> Result<()> {
@@ -119,9 +141,8 @@ impl Breakdown {
         let mut rest = i128::from(delta);
         for (title, items) in self.0 {
             let details: Vec<_> = items
-                .into_iter()
-                .filter(|(_, amount)| *amount != 0)
-                .map(|(name, amount)| Detail { name, amount })
+                .into_values()
+                .filter(|d| d.amount != 0 || !d.operations.is_empty())
                 .collect();
             if details.is_empty() {
                 continue;
@@ -148,13 +169,15 @@ impl Breakdown {
 // Читаем обе стороны перевода по индексам счёта и даты. Это движение денег,
 // поэтому отметки аналитики, разбивка по категориям и дата покупки при возврате
 // не меняют фактическое списание или зачисление.
-fn movements(
+fn read_movements(
     conn: &Connection,
     id: &str,
     from: &str,
     to: &str,
     seen: &BTreeSet<&str>,
-) -> Result<(Totals, BTreeSet<String>)> {
+    currency: &str,
+    count: &mut usize,
+) -> Result<(Totals, BTreeSet<String>, Rows)> {
     let mut stmt = conn.prepare_cached(
         "SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги'
                            WHEN refund THEN 'Возвраты'
@@ -162,26 +185,39 @@ fn movements(
                            WHEN type='adjustment' THEN 'Корректировки'
                            WHEN type='income' THEN 'Поступления'
                            ELSE 'Покупки' END,
-                CASE WHEN type IN ('income','adjustment') THEN amount ELSE -amount END, id
+                CASE WHEN type IN ('income','adjustment') THEN amount ELSE -amount END, id, substr(payee,1,128)
          FROM transactions WHERE account_id=?1 AND status='cleared' AND date BETWEEN ?2 AND ?3
          UNION ALL
-         SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги' ELSE 'Переводы' END, to_amount, id
+         SELECT date, CASE WHEN debt_id IS NOT NULL THEN 'Займы и долги' ELSE 'Переводы' END, to_amount, id, substr(payee,1,128)
          FROM transactions WHERE to_account_id=?1 AND type='transfer' AND status='cleared'
          AND date BETWEEN ?2 AND ?3")?;
     let mut rows = stmt.query(params![id, from, to])?;
     let (mut since, mut day) = (Totals::new(), BTreeSet::new());
+    let mut operations = Rows::new();
     while let Some(row) = rows.next()? {
-        let kind: String = row.get(1)?;
-        let value = i128::from(row.get::<_, i64>(2)?);
         let txn: String = row.get(3)?;
         if !seen.contains(txn.as_str()) {
-            add(&mut since, kind, value)?;
+            let kind: String = row.get(1)?;
+            let amount: i64 = row.get(2)?;
+            *count += 1;
+            if *count <= movements::LIMIT {
+                operations.entry(kind.clone()).or_default().push(Operation {
+                    id: Some(txn.clone()),
+                    date: row.get(0)?,
+                    payee: row.get(4)?,
+                    currency: currency.into(),
+                    before: None,
+                    after: Some(amount),
+                    amount: 0,
+                });
+            }
+            add(&mut since, kind, i128::from(amount))?;
         }
         if row.get_ref(0)?.as_str().ok() == Some(to) {
             day.insert(txn);
         }
     }
-    Ok((since, day))
+    Ok((since, day, operations))
 }
 
 fn snapshot(
@@ -189,14 +225,22 @@ fn snapshot(
     plan: &free_money::PurchasePreview,
     previous: Option<&Snapshot>,
     parts: &mut Breakdown,
-) -> Result<Snapshot> {
+) -> Result<(Snapshot, bool)> {
     let at = Expected::from(&plan.before);
     let mut accounts = BTreeMap::new();
-    let seen: BTreeSet<_> = previous
+    let checkpoint = Checkpoint::read(conn)?;
+    let mut late = previous
+        .map(|p| Late::read(conn, p, &at.today))
+        .transpose()?
+        .unwrap_or_default();
+    let mut count = 0;
+    let mut seen: BTreeSet<_> = previous
         .into_iter()
         .flat_map(|s| s.accounts.values())
         .flat_map(|a| a.day.iter().map(String::as_str))
         .collect();
+    let corrected = std::mem::take(&mut late.seen);
+    seen.extend(corrected.iter().map(String::as_str));
     let mut rates = currencies::PeriodRates::new(&at.base_currency);
     for line in &plan.account_forecast.accounts {
         if line.outside_period {
@@ -206,7 +250,15 @@ fn snapshot(
         let from = previous
             .filter(|_| old.is_some())
             .map_or(&at.today, |s| &s.at.today);
-        let (mut since, day) = movements(conn, &line.id, from, &at.today, &seen)?;
+        let (mut since, day, mut operations) = read_movements(
+            conn,
+            &line.id,
+            from,
+            &at.today,
+            &seen,
+            &line.currency_code,
+            &mut count,
+        )?;
         let opening: i64 = conn.query_row(
             "SELECT CASE WHEN opening_date<=?2 THEN opening_balance ELSE 0 END FROM accounts WHERE id=?1",
             params![line.id,at.today], |r|r.get(0))?;
@@ -230,14 +282,29 @@ fn snapshot(
                 i128::from(opening) - i128::from(old.opening),
             )?;
             let mut running = i128::from(old.balance);
-            let late = i128::from(balance)
+            let correction = i128::from(balance)
                 - running
                 - since.values().map(|v| i128::from(*v)).sum::<i128>();
-            add(&mut since, "Поздние правки".into(), late)?;
+            let mut edits = late.confirmed(&line.id, correction);
+            let remaining = movements::LIMIT.saturating_sub(count);
+            count += edits.len();
+            edits.truncate(remaining);
+            operations.insert("Поздние правки".into(), edits);
+            add(&mut since, "Поздние правки".into(), correction)?;
             for (kind, change) in since {
-                running += i128::from(change);
-                let next = convert(exact(running)?)?;
+                let next = convert(exact(running + i128::from(change))?)?;
                 parts.line(&kind, name, next - last)?;
+                if kind != "Начальные остатки" {
+                    movements::explain(
+                        parts.detail(&kind, name),
+                        operations.remove(&kind).unwrap_or_default(),
+                        running,
+                        last,
+                        next - last,
+                        &mut convert,
+                    )?;
+                }
+                running += i128::from(change);
                 last = next;
             }
         } else if previous.is_some() {
@@ -291,12 +358,17 @@ fn snapshot(
         parts.diff("Предстоящие платежи и поступления", &old.planned, &planned)?;
         parts.diff("Резервы", &old.reserves, &reserves)?;
     }
-    Ok(Snapshot {
-        at,
-        accounts,
-        planned,
-        reserves,
-    })
+    let limited = previous.is_some() && (late.limited || count > movements::LIMIT);
+    Ok((
+        Snapshot {
+            at,
+            accounts,
+            planned,
+            reserves,
+            checkpoint: Some(checkpoint),
+        },
+        limited,
+    ))
 }
 
 /// Записываем только подтверждённое отображение текущего плана. При смене
@@ -326,7 +398,7 @@ pub fn observe(
         .as_ref()
         .filter(|s| s.at.base_currency == expected.base_currency && s.at.today.as_str() <= today);
     let mut parts = Breakdown::default();
-    let next = snapshot(&tx, &plan, previous, &mut parts)?;
+    let (next, limited) = snapshot(&tx, &plan, previous, &mut parts)?;
     let delta = previous
         .map(|s| exact(i128::from(expected.free) - i128::from(s.at.free)))
         .transpose()?;
@@ -338,6 +410,7 @@ pub fn observe(
         delta,
         changes: parts.finish(delta.unwrap_or_default())?,
         reset: previous.is_none() && stored.is_some(),
+        limited,
     };
     let encoded = serde_json::to_string(&next)
         .map_err(|_| Error::Validation("Не удалось сохранить точку сравнения".into()))?;

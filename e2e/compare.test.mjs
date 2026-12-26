@@ -2,6 +2,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { openWorkbook } from "./xlsx.mjs";
+import { capture } from "./money-budget.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +122,51 @@ test("сравнение выгружается в Excel: лист «Сравн�
   const sheet = await readPart("worksheets/sheet1");
   assert.match(sheet, /<v>2500<\/v>/, "изменение по продуктам записано числом");
   assert.match(sheet, /<v>0\.25<\/v>/, "и процент тоже");
+});
+
+test("исчезнувшая категория и обе суммы открывают свой период, возврат восстанавливает детали", async () => {
+  await openCompare();
+  await click(browser, "Месяц к прошлому");
+  await waitText(browser, row("Транспорт"), /нет в периоде 2/);
+  const back = async (target) => {
+    await browser.$('[data-testid="back-to-report"]').click();
+    await browser.waitUntil(() => browser.$(target).isFocused(), { timeout: 5000 });
+  };
+  const gone = `${row("Транспорт")}//button[contains(@class,"cat-link")]`;
+  await browser.$(gone).click();
+  await waitText(browser, '[data-testid="txn-row"]', money("2 000 ₽"));
+  assert.equal(await browser.$('[name="dateFrom"]').getValue(), prev(1));
+  await back(gone);
+
+  const food = row("Питание");
+  const details = `${food}//*[@data-testid="cmp-breakdown"]`;
+  await browser.$(`${food}//button[@aria-expanded="false"]`).click();
+  await waitText(browser, details, /Средний чек/);
+  await waitText(browser, details, money("+2 500 ₽"));
+  await browser.$(details).scrollIntoView({ block: "center" });
+  await capture(browser, "pulse25-compare");
+  for (const [column, price, start] of [["a", "10 000 ₽", prev(1)], ["b", "12 500 ₽", cur]]) {
+    const source = `${food}//button[@data-testid="cmp-${column}"]`;
+    await browser.$(source).click();
+    await waitText(browser, '[data-testid="txn-row"]', money(price));
+    assert.equal(await browser.$('[name="dateFrom"]').getValue(), start);
+    await back(source);
+    await waitText(browser, details, /Число покупок/);
+  }
+});
+
+test("за одинаковое число дней не заходим в соседний месяц", async () => {
+  await openCompare();
+  await click(browser, "За одинаковое число дней");
+  await waitText(browser, '[data-testid="cmp-equal-days"]', /календарного месяца/);
+  assert.equal(await browser.$('[name="cmp1From"]').getValue(), prev(1));
+  assert.equal(await browser.$('[name="cmp2From"]').getValue(), iso(new Date(now.getFullYear(), now.getMonth(), 1)));
+  const elapsed = Math.min(now.getDate(), new Date(now.getFullYear(), now.getMonth(), 0).getDate());
+  await waitText(browser, '[data-testid="cmp-equal-days"]', new RegExp(`— ${elapsed}\\.`));
+  assert.equal(await browser.$('[name="cmp1To"]').getValue(), prev(elapsed));
+  assert.equal(await browser.$('[name="cmp2To"]').getValue(), iso(new Date(now.getFullYear(), now.getMonth(), elapsed)));
+  await click(browser, "Месяц к прошлому");
+  await waitText(browser, row("Транспорт"), /нет в периоде 2/);
 });
 
 test("из точной строки получателя — в журнал и обратно к тем же периодам и строке", async () => {

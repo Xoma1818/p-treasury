@@ -7,6 +7,15 @@ import { today } from "../lib/dates";
 import { useUi } from "../lib/store";
 import { currentBudgetGeneration } from "../lib/uiPrefs";
 import { BankScreenDialog } from "./BankScreenDialog";
+import { blankCard, readCard } from "./BankCardCheck";
+
+it("отличает пропуск от нулевых итогов и проверяет точность каждой пары", () => {
+  expect(readCard(blankCard, 2)).toBeNull();
+  expect(readCard({ ...blankCard, cost: "0" }, 2)).toMatch(/обе суммы/);
+  expect(readCard({ ...blankCard, cost: "0", received: "0" }, 2)).toEqual({ expense: 0, income: 0, whole: true });
+  expect(readCard({ cost: "1,23", received: "0", whole: true }, 2)).toMatch(/дробной части/);
+  expect(readCard({ cost: "1,23", received: "0", whole: false }, 2)).toEqual({ expense: 123, income: 0, whole: false });
+});
 
 const origin: BankOrigin = {
   section: "transactions", generation: currentBudgetGeneration()!, scrollTop: 712, source: "refund-r",
@@ -92,7 +101,7 @@ it("после возврата видны обе даты, исходная п�
 it("не показывает введённые суммы и результат предпросмотра под защитой", () => {
   for (const hidden of [true, undefined]) {
     const html = render(hidden);
-    expect(html.match(/value="•••"/g)).toHaveLength(2);
+    expect(html.match(/value="•••"/g)).toHaveLength(4);
     expect(html).not.toMatch(/731,24|100,21|831,45|881,45|781,24|Учебный магазин|Подтвердить вычет/);
   }
 });

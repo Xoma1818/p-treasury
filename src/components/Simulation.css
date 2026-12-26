@@ -74,3 +74,88 @@
 .sim-scroll tbody tr:hover { background: var(--accent-soft); }
 .sim-scroll th:first-child { width: 7rem; }
 .sim-scroll td:nth-child(3) { font-weight: 600; }
+
+.sim-basket-items {
+  margin: 0;
+  padding-inline-start: 1.3rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.sim-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 12px;
+}
+.sim-windows .sim-block {
+  align-content: start;
+  gap: 6px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sim-windows .sim-block + .sim-block { background: var(--card); }
+.sim-advice {
+  background: var(--accent-soft);
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius);
+  font-variant-numeric: tabular-nums;
+}
+.sim-chart {
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--card);
+  min-width: 0;
+}
+.sim-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-block: 8px 14px;
+  font-size: .9rem;
+}
+.sim-key span::before {
+  display: inline-block;
+  content: "";
+  width: 20px;
+  margin-right: 6px;
+  border-top: 2px dashed var(--muted);
+  vertical-align: middle;
+}
+.sim-key span:last-child::before { border-top: 3px solid var(--accent); }
+.sim-plot {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: .8rem;
+  color: var(--muted);
+}
+.sim-axis {
+  display: grid;
+  height: 176px;
+  align-items: start;
+  justify-items: end;
+}
+.sim-axis span {
+  grid-area: 1 / 1;
+  position: relative;
+  transform: translateY(-50%);
+}
+.sim-series { position: relative; cursor: crosshair; touch-action: pan-y; }
+.sim-series:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+.sim-series svg { width: 100%; height: 176px; display: block; fill: none; }
+.sim-series :is(path, line) { vector-effect: non-scaling-stroke; }
+.sim-series i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--card);
+  background: var(--muted);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.sim-series i:last-child { background: var(--accent); }
+.sim-dates { grid-column: 2; display: flex; flex-wrap: wrap; justify-content: space-between; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .sim-chart { animation: sim-reveal 180ms var(--ease); }
+}
+@keyframes sim-reveal { from { opacity: .6; transform: translateY(3px); } }

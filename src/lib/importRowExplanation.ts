@@ -36,6 +36,19 @@ export function transferPartnerLine(row: ImportRow, bankStatement: boolean): str
     return /^вторая сторона строки (\d+)$/.exec(row.category)?.[1];
 }
 
+export function changedDescription(row: ImportRow): boolean {
+  return !!row.timeConflict?.existingPayees?.length;
+}
+
+/** В исходном описании банк может повторить сумму или реквизиты. */
+export function statementDescription(row: ImportRow, showAmounts: boolean, previousIndex?: number): string {
+  const conflict = row.timeConflict;
+  if (!changedDescription(row)) return row.payee;
+  if (!showAmounts) return "Описание скрыто";
+  const text = previousIndex == null ? conflict?.payee : conflict?.existingPayees?.[previousIndex];
+  return text?.trim() || "Без описания";
+}
+
 /** Объясняет результат предпросмотра. Решение о записи принимает ядро. */
 export function importRowExplanation(row: ImportRow, bankStatement: boolean): string {
   if (row.error) return row.error;
@@ -51,6 +64,7 @@ export function importRowExplanation(row: ImportRow, bankStatement: boolean): st
     return "Распознано как повтор. Отдельную операцию не добавим.";
   }
   if (row.linkedTo) return `Свяжем с вашей записью: ${row.linkedTo}.`;
+  if (changedDescription(row)) return "Совпадают счёт, дата, время и сумма. Описание отличается. Проверьте, повтор это или новая операция.";
   if (row.timeConflict) return "Время отличается на секунду. Проверьте, повтор это или новая покупка.";
   if (row.maybe > 0) {
     return `Возможные совпадения: ${row.maybe}. Выберите действие перед загрузкой.`;

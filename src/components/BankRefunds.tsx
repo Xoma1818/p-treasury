@@ -2,6 +2,7 @@ import type { Account, Currency } from "../lib/api";
 import type { BankPreview, BankTotals } from "../lib/bankPreview";
 import { formatDate } from "../lib/dates";
 import { formatMoney } from "../lib/money";
+import { modeTitle } from "./BankCardCheck";
 import { TxnOperationLink } from "./TxnOperationLink";
 import "./bankRefunds.css";
 
@@ -31,8 +32,9 @@ export function BankModes({ data, money, preview }: {
   </div>;
 }
 
-export function BankRefunds({ data, accounts, currencies, chosen, update, inspect, busy, pending, confirm, money }: {
+export function BankRefunds({ data, without, accounts, currencies, chosen, update, inspect, busy, pending, confirm, money }: {
   data: BankPreview;
+  without: boolean;
   accounts: Account[];
   currencies: Currency[];
   chosen: string[];
@@ -88,7 +90,9 @@ export function BankRefunds({ data, accounts, currencies, chosen, update, inspec
       <strong>Предпросмотр · выбрано {chosen.length}</strong>
       {!pending && !blocked && <>
         <BankModes data={data} money={money} preview />
-        <p>Разница с тратами банка после вычета · {money(data.afterGap)}</p>
+        <p>Разница с тратами банка после вычета</p>
+        <p>{modeTitle(without)} · {money(data.afterGap)}</p>
+        {data.otherAfterGap != null && <p>{modeTitle(!without)} · {money(data.otherAfterGap)}</p>}
       </>}
       <p className="hint">Личная отметка действует и в обычной аналитике. Остатки и строки выписки сохранятся. Изменение можно отменить через Ctrl+Z.</p>
       <div className="guide-tabs">

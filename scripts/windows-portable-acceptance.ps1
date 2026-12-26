@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$CandidateExe,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
-    [ValidateSet('0.55.0','0.57.0','0.58.0','0.63.0')][string]$OldVersion = '0.63.0'
+    [ValidateSet('0.55.0','0.57.0','0.58.0','0.63.0','0.64.0')][string]$OldVersion = '0.64.0'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -21,7 +21,8 @@ if ((Split-Path $evidence -Parent) -ne $temp -or (Test-Path -LiteralPath $eviden
 $candidateVersion = (Get-Content (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).version
 if ("$OldVersion-$candidateVersion" -notin '0.55.0-0.56.0','0.55.0-0.57.0','0.55.0-0.58.0','0.57.0-0.58.0',
     '0.55.0-0.62.0','0.57.0-0.62.0','0.58.0-0.62.0',
-    '0.55.0-0.64.0','0.57.0-0.64.0','0.58.0-0.64.0','0.63.0-0.64.0') {
+    '0.55.0-0.64.0','0.57.0-0.64.0','0.58.0-0.64.0','0.63.0-0.64.0',
+    '0.55.0-0.65.0','0.57.0-0.65.0','0.58.0-0.65.0','0.63.0-0.65.0','0.64.0-0.65.0') {
     throw "Неизвестный переход переносной версии $OldVersion → $candidateVersion."
 }
 $candidateMarker = Get-Item -LiteralPath (Join-Path (Split-Path $candidate -Parent) 'portable')
@@ -30,7 +31,10 @@ $scratch = (New-Item -ItemType Directory -Path (Join-Path $temp ('kazna-portable
 New-Item -ItemType Directory -Path $evidence | Out-Null
 
 # Контрольные суммы из docs/testing/publication-*.md. Проверяем архив до распаковки.
-if ($OldVersion -eq '0.63.0') {
+if ($OldVersion -eq '0.64.0') {
+    $expectedArchive = '608747e91eb92c824530abd1dd65aefcd95affe5e63e45ece07a819fc22b7ee1'
+    $expectedExe = '8a186b6b500f5b203870e731a414497ce84f7e3d27ce427e041d989055c48ab4'
+} elseif ($OldVersion -eq '0.63.0') {
     $expectedArchive = 'da4636ec6baf0df6c2e38c8ec561b50ffc837aaf0e496d96b95bac7ceb137600'
     $expectedExe = '801b05bc6d163c98b79ebd408bfe18ac05aa87ccad8aa5b96900fcfe4c3946cb'
 } elseif ($OldVersion -eq '0.58.0') {

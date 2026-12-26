@@ -562,6 +562,8 @@ pub struct Filter {
     pub payee: Option<String>,
     /// Ключ строки отчёта сравнения. Пустой ключ включает операции без получателя.
     pub compare_payee: Option<String>,
+    /// Расшифровка строки «без подкатегории» в сравнении периодов.
+    pub compare_category: Option<String>,
     /// Р3: готовые фильтры, все вместе: «uncategorized» — в «Прочих расходах» или «Прочих доходах»,
     /// «recurring» — получатель встречался в трёх и больше разных месяцах,
     /// «note» — с комментарием, «foreign» — по счёту не в основной валюте.
@@ -794,6 +796,9 @@ pub(crate) fn where_clause(conn: &Connection, f: &Filter) -> Result<(String, Vec
     if let Some(c) = &f.category_id {
         let p = arg(c.clone().into());
         wh.push(format!("(t.category_id = {p} OR c.parent_id = {p})"));
+    }
+    if let Some(c) = &f.compare_category {
+        wh.push(format!("t.category_id = {}", arg(c.clone().into())));
     }
     if let Some(e) = &f.event_id {
         wh.push(format!("{JOURNAL_EVENT} = {}", arg(e.clone().into())));

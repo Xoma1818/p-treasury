@@ -31,6 +31,8 @@ export interface BankTotals {
 
 export interface BankPreview {
   result: BankMatch;
+  other?: BankMatch | null;
+  otherAfterGap?: number | null;
   withTransfers: BankTotals;
   withoutTransfers: BankTotals;
   afterGap: number;
@@ -45,6 +47,9 @@ export interface BankOrigin {
   input: BankScreen;
   cost: string;
   received: string;
+  otherCost?: string;
+  otherReceived?: string;
+  inspectWithoutTransfers?: boolean;
   selected: string[];
   source: string;
   scrollTop: number;

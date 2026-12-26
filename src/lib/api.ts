@@ -280,6 +280,8 @@ export interface Payoff {
 }
 
 export interface TxnFilter {
+  /** Строка отчёта без включения подкатегорий. */
+  compareCategory?: string;
   bankMode?: boolean;
   /** Точная категория из выписки. Пустая строка означает «Без категории». */
   bankCategory?: string;
@@ -371,6 +373,10 @@ export interface ComparePeriods {
 }
 
 export interface CompareRow {
+  spending?: {
+    countA: number; countB: number; averageA: number | null; averageB: number | null;
+    frequencyEffect: number | null; checkEffect: number | null; otherEffect: number;
+  } | null;
   key: string;
   name: string;
   a: number;
@@ -1532,13 +1538,16 @@ export interface ImportRow {
   linkedTo: string | null;
   /** Возможных совпадений, которые попросят подтверждения. */
   maybe: number;
-  /** Одинаковые покупки в пересекающихся выписках, у которых отличается время банка. */
+  /** Возможный повтор с уточнённым временем или другим описанием банка. */
   timeConflict?: {
     canRemember?: boolean;
     remembered?: boolean;
     incomingStamp: string;
     existingStamp: string;
     existingStamps?: string[];
+    /** Если описания отличаются, каждому existingStamps[i] соответствует своё описание. */
+    existingPayees?: string[];
+    existingDeleted?: boolean[];
     payee: string;
   };
   /** Уже загружена расходом или доходом, а это перевод своих денег: станет переводом. */

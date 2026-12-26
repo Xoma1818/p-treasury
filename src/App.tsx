@@ -1,5 +1,5 @@
 import { CrashGuard, Opening } from "./components/Crash";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { watchDragThreshold } from "./lib/dragThreshold";
 import { FORM_KEY, notifyForm } from "./lib/txnFormPrefs";
 import { HEAD_KEY, notifyHead } from "./lib/headBar";
@@ -33,29 +33,25 @@ import { useUi } from "./lib/store";
 import { Accounts } from "./screens/Accounts";
 import { Budget } from "./screens/Budget";
 import { Calendar } from "./screens/Calendar";
-import { Categories } from "./screens/Categories";
-import { Debts } from "./screens/Debts";
-import { Forecast } from "./screens/Forecast";
 import { Home } from "./screens/Home";
-import { Notes } from "./screens/Notes";
 import { Onboarding } from "./screens/Onboarding";
 import { Placeholder } from "./screens/Placeholder";
-import { Reports } from "./screens/Reports";
-import { Settings } from "./screens/Settings";
 import { Transactions } from "./screens/Transactions";
 
-const SCREENS: Partial<Record<SectionId, () => React.JSX.Element>> = {
+// Главная и журнал доступны сразу. Модули дополнительных разделов
+// WebView загружает из пакета приложения при первом переходе.
+const SCREENS: Partial<Record<SectionId, React.ComponentType>> = {
   home: Home,
   transactions: Transactions,
   budget: Budget,
-  reports: Reports,
-  forecast: Forecast,
+  reports: lazy(() => import("./screens/Reports").then(m => ({ default: m.Reports }))),
+  forecast: lazy(() => import("./screens/Forecast").then(m => ({ default: m.Forecast }))),
   accounts: Accounts,
-  categories: Categories,
-  debts: Debts,
+  categories: lazy(() => import("./screens/Categories").then(m => ({ default: m.Categories }))),
+  debts: lazy(() => import("./screens/Debts").then(m => ({ default: m.Debts }))),
   calendar: Calendar,
-  notes: Notes,
-  settings: Settings,
+  notes: lazy(() => import("./screens/Notes").then(m => ({ default: m.Notes }))),
+  settings: lazy(() => import("./screens/Settings").then(m => ({ default: m.Settings }))),
 };
 
 /** Ctrl+F: поле поиска на текущем экране, а если его нет — поиск в Операциях. */
@@ -175,7 +171,9 @@ export function App() {
         <DemoBanner />
         <JournalActionsSlot.Provider value={actionsSlot}>
           <CrashGuard key={`${section}-${visit}`} inline>
-            {Screen ? <Screen key={visit} /> : <Placeholder id={section} />}
+            <Suspense fallback={<div className="section-opening" role="status">Открываем раздел…</div>}>
+              {Screen ? <Screen key={visit} /> : <Placeholder id={section} />}
+            </Suspense>
           </CrashGuard>
         </JournalActionsSlot.Provider>
         <div className="journal-feedback">

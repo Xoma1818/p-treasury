@@ -137,7 +137,7 @@ test("Ориентир до зарплаты, недельная сводка, �
   await fill(browser, "controlIncome", "0");
   await tap("bank-screen-check");
   await text("bank-screen-result", /Оба итога совпали без дробной части/);
-  await press(browser, dialog + '//label[normalize-space()="Без дробной части"]//input');
+  await press(browser, '[name="controlWhole"]');
   assert.equal(await browser.$(byTest("bank-screen-result")).isExisting(), false);
   await tap("bank-screen-check");
   await text("bank-screen-result", money("0,90 ₽"));
@@ -147,6 +147,9 @@ test("Ориентир до зарплаты, недельная сводка, �
   await text("bank-screen-result", /Оба итога совпали точно/);
   await assertReadable(browser, "Счёт в сверке", 'fieldset button[aria-pressed="true"]');
   await capture(browser, "guidance-bank");
+  await setDate(browser, "controlFrom", "");
+  assert.equal(await browser.$('[name="controlExpense"]').getValue(), "");
+  assert.equal(await browser.$(byTest("bank-screen-result")).isExisting(), false);
   await close();
   assert.equal(await saved(), 8_000);
   assert.deepEqual(await ledger(), before);

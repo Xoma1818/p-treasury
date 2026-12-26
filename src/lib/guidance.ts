@@ -36,9 +36,13 @@ export interface Digest {
   payments: { date: string; amount: number; title: string }[]; unusual: (Check & { paymentIds: string[] })[];
   truncated: boolean; contributions: number; missing: string[]; comparable: boolean; nextEnd: string;
 }
-export interface BankScreen {
-  accounts: string[]; currency: string; from: string; to: string; expense: number; income: number;
-  whole: boolean; withoutTransfers: boolean;
+export interface BankCard {
+  expense: number; income: number; whole: boolean;
+}
+export interface BankScreen extends BankCard {
+  accounts: string[]; currency: string; from: string; to: string;
+  withoutTransfers: boolean;
+  other?: BankCard;
 }
 export interface BankMatch {
   sourceRows: number; unknown: number; missing: string[]; expense: number; income: number; expenseGap: number; incomeGap: number;

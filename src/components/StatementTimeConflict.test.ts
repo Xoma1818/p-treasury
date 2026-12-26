@@ -3,7 +3,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { BankImportDecision, ImportRow, MatchSide } from "../lib/api";
-import { importRowExplanation } from "../lib/importRowExplanation";
+import { importRowExplanation, statementDescription } from "../lib/importRowExplanation";
 import { StatementRowReview } from "./StatementRowReview";
 
 vi.mock("./Modal", () => ({ Modal: ({ children }: { children: ReactNode }) => children }));
@@ -53,4 +53,46 @@ it("показывает все прежние покупки и скрывае�
     expect(html).toContain("Сумма скрыта");
     expect(html).toContain(action === "add" ? "Добавим покупку и перевод" : "Сохраним прежнюю покупку");
   }
+});
+
+it("различает описания перевода с одинаковыми временем и суммой, не предлагает привязку", () => {
+  const transfer: ImportRow = {
+    ...row, type: "Перевод", category: "Переводы", maybe: 2,
+    timeConflict: {
+      ...conflict, incomingStamp: conflict.existingStamp,
+      existingStamps: [conflict.existingStamp, conflict.existingStamp],
+      existingPayees: ["Перевод себе", "Пополнение счёта"], payee: "На свою карту",
+    },
+  };
+  expect(importRowExplanation(transfer, true)).toContain("Описание отличается");
+  expect(statementDescription(transfer, true)).toBe("На свою карту");
+  const html = render(transfer, true);
+  expect(html).toMatch(/На свою карту.*Операция 1.*Перевод себе.*Операция 2.*Пополнение счёта/);
+  expect(html.match(/10:00:59<\/time>/g)).toHaveLength(3);
+  expect(html.match(/765,43 ₽/g)).toHaveLength(3);
+  expect(html).toContain("Добавить как новую операцию");
+  expect(html).toContain("Пропустить как повтор");
+  expect(html).not.toMatch(/покупк|секунд|Связать с записью|Имя после правила|rememberSkip|checked=/i);
+  expect(html).toMatch(/disabled="">К итогу/);
+  expect(render(transfer, true, { action: "skip" })).toContain("Журнал и остаток не изменятся");
+  expect(render(transfer, true, { action: "rememberSkip" })).toMatch(/disabled="">К итогу/);
+});
+
+it("разрешает запомнить пропуск по признаку ядра и скрывает исходные описания с суммами", () => {
+  const input: ImportRow = {
+    ...row, timeConflict: {
+      ...conflict, canRemember: true, existingStamp: conflict.incomingStamp,
+      existingPayees: ["Старое 765,43"], payee: "Новое 765,43",
+    },
+  };
+  expect(render(input, true)).toMatch(/Новое 765,43.*Старое 765,43/);
+  const html = render(input, false, { action: "rememberSkip" });
+  expect(html).toContain("Пропустить и запомнить для этого файла");
+  expect(html).toContain("Повтор не изменит остаток");
+  expect(html).toContain("Сумма скрыта");
+  expect(html).not.toMatch(/765|₽|Заметка|Новое|Старое|Имя после правила|секунд|disabled=""/);
+  expect(statementDescription(input, false)).toBe("Описание скрыто");
+  const shifted = { ...row, timeConflict: { ...conflict, existingPayees: [] } };
+  expect(importRowExplanation(shifted, true)).toContain("на секунду");
+  expect(render(shifted, true)).toContain("Это повтор или новая покупка?");
 });

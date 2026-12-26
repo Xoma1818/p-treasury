@@ -1,6 +1,7 @@
 """Read-only acceptance check for the installed Kazna upgrade."""
 
 import argparse
+import json
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -12,7 +13,7 @@ def quoted(name):
 
 def verify(db, source, target, app_backup=False):
     if (source, target) not in ((31, 32), (43, 44), (44, 44), (44, 45), (44, 46), (45, 45), (45, 46), (46, 46),
-                                 (44, 47), (45, 47), (46, 47), (44, 48), (45, 48), (46, 48)):
+                                 (44, 47), (45, 47), (46, 47), (44, 48), (45, 48), (46, 48), (48, 48)):
         raise ValueError("Нет проверенного перехода между указанными схемами")
     add_review = source < 45 <= target
     add_salary = source < 46 <= target
@@ -86,6 +87,20 @@ def verify(db, source, target, app_backup=False):
             expected = old_columns + extra_columns.get(table, [])
             if columns(schema, table) != expected:
                 raise ValueError(f"{schema}.{table}: неожиданный состав полей")
+            if source == target == 48 and schema == "candidate" and table == "home_free_view":
+                # После просмотра разрешена только новая граница истории у старого снимка.
+                before = db.execute("SELECT singleton,snapshot FROM original.home_free_view").fetchall()
+                after = db.execute("SELECT singleton,snapshot FROM candidate.home_free_view").fetchall()
+                if before != after:
+                    if len(before) != 1 or len(after) != 1 or before[0][0] != after[0][0]:
+                        raise ValueError("Изменился состав снимков Главной")
+                    old, new = json.loads(before[0][1]), json.loads(after[0][1])
+                    history, = db.execute("SELECT coalesce(max(id),0) FROM candidate.txn_history").fetchone()
+                    tail = db.execute("SELECT rowid,id FROM candidate.transactions ORDER BY rowid DESC LIMIT 1").fetchone()
+                    cursor = {"history": history, "tail": list(tail) if tail else None}
+                    if not isinstance(new, dict) or new.pop("checkpoint", None) != cursor or new != old:
+                        raise ValueError("Изменились данные прошлого просмотра или неверна граница истории")
+                continue
             # GROUP BY со счётчиком обнаруживает и потерю дублирующейся строки.
             fields = ", ".join(f"{quoted(c)} COLLATE BINARY" for c in old_columns)
             def grouped(side):

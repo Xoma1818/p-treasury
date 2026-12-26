@@ -4,13 +4,14 @@ import { api } from "../lib/api";
 import type { BankOrigin } from "../lib/bankPreview";
 import { formatDate } from "../lib/dates";
 import type { BankScreen } from "../lib/guidance";
-import { parseAmount, formatMoney } from "../lib/money";
+import { formatMoney } from "../lib/money";
 import { useAccounts, useCurrencies, useSettings } from "../lib/queries";
 import { useUi, type TxnJump } from "../lib/store";
 import { currentBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
 import { useAction } from "../lib/useAction";
 import { BankModes, BankRefunds } from "./BankRefunds";
-import { AmountInput, Field } from "./Fields";
+import { Field } from "./Fields";
+import { BankCardFields, BankCardResult, blankCard, modeTitle, readCard, type Draft } from "./BankCardCheck";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
 import { Modal } from "./Modal";
 import "./guidance.css";
@@ -35,10 +36,11 @@ export function BankScreenDialog({ scope, withoutTransfers, journal, restored, o
   const selected = ids ?? selectable.map(a => a.id);
   const [start, setStart] = useState(initial?.from === "0001-01-01" ? "" : initial?.from ?? scope.from ?? "");
   const [end, setEnd] = useState(initial?.to === "9999-12-31" ? "" : initial?.to ?? scope.to ?? "");
-  const [transfers, exclude] = useState(initial?.withoutTransfers ?? withoutTransfers);
-  const [whole, round] = useState(initial?.whole ?? true);
-  const [cost, setCost] = useState(restored?.cost ?? "");
-  const [received, setReceived] = useState(restored?.received ?? "");
+  const [cards, setCards] = useState<Draft[]>(() => {
+    const pair = { cost: restored?.cost ?? "", received: restored?.received ?? "", whole: initial?.whole ?? true };
+    const other = { cost: restored?.otherCost ?? "", received: restored?.otherReceived ?? "", whole: initial?.other?.whole ?? true };
+    return initial?.withoutTransfers ? [other, pair] : [pair, other];
+  });
   const [submitted, submit] = useState<BankScreen | null>(initial ?? null);
   const [chosen, choose] = useState<string[]>(restored?.selected ?? []);
   const [saved, savedCount] = useState(0);
@@ -79,56 +81,57 @@ export function BankScreenDialog({ scope, withoutTransfers, journal, restored, o
   }, [result, pending, comparison.isError]);
   const update = (values: string[]) => { save.setError(null); savedCount(0); choose(values); };
   const reset = () => { submit(null); fail(""); update([]); };
+  const rescope = () => { reset(); setCards([blankCard, blankCard]); };
   const money = (value: number) => currency ? formatMoney(value, currency.symbol, currency.minorUnits, false) : "—";
-  const inspect = (paymentIds: string[], source: string) => {
+  const inspect = (paymentIds: string[], source: string, inspectWithoutTransfers?: boolean) => {
     if (!submitted || generation === null || currentBudgetGeneration() !== generation || save.busy) return;
     const scrollTop = content.current?.closest('[role="dialog"]')?.scrollTop ?? 0;
+    const main = cards[Number(submitted.withoutTransfers)];
+    const other = cards[Number(!submitted.withoutTransfers)];
     onClose();
     show({ input: submitted, generation, section: journal ? "transactions" : "home", journal,
-      selected: chosen, source, scrollTop, cost, received }, paymentIds);
+      selected: chosen, source, scrollTop, cost: main.cost, received: main.received, inspectWithoutTransfers,
+      otherCost: other.cost, otherReceived: other.received }, paymentIds);
   };
   const check = () => {
     reset();
     if (!currency || selected.length === 0 || (start && end && start > end)) return fail("Выберите счета и проверьте даты.");
-    const expense = parseAmount(cost, currency.minorUnits);
-    const income = parseAmount(received, currency.minorUnits);
-    if (income == null || expense == null || income < 0 || expense < 0) return fail("Введите обе суммы, включая нулевые.");
-    if (whole && [income, expense].some(value => value % 10 ** currency.minorUnits !== 0)) return fail("Снимите отметку «Без дробной части» для сравнения с копейками.");
+    const [withCard, withoutCard] = cards.map(c => readCard(c, currency.minorUnits));
+    if (typeof withCard === "string") return fail("С переводами. " + withCard);
+    if (typeof withoutCard === "string") return fail("Без переводов. " + withoutCard);
+    const primaryWithout = withoutCard != null && (withoutTransfers || withCard == null);
+    const main = primaryWithout ? withoutCard : withCard;
+    if (!main) return fail("Введите обе суммы хотя бы для одного режима.");
     retry(n => n + 1);
     submit({ accounts: selected, currency: currency.code, from: start || "0001-01-01", to: end || "9999-12-31",
-      withoutTransfers: transfers, whole, expense, income });
+      withoutTransfers: primaryWithout, ...main, other: (primaryWithout ? withCard : withoutCard) ?? undefined });
   };
   return <Modal title="Сравнить с банком" wide onClose={onClose} dismissDisabled={save.busy}>
     <div className="guidance" data-testid="bank-screen" ref={content}>
       <p className="hint">Откройте те же даты и счета в банке. Введите суммы с карточек «Траты» и «Доходы» в основной валюте.
-        Режим «Как в банке» использует ваши настройки переводов. Суммы банка относятся только к выбранному режиму. Предпросмотр ничего не меняет.</p>
+        Можно заполнить один режим или оба. При смене дат или счетов суммы сбросятся. Предпросмотр ничего не меняет.</p>
       <FormAmountsToggle privacy={privacy}/>
       {accounts.isError || currencies.isError ? <p role="alert">Не удалось загрузить счета или валюту.</p> :
       <fieldset className="bank-control guidance" disabled={save.busy}>
         <div className="guide-grid">
-          <Field label="С даты">{id => <input id={id} type="date" name="controlFrom" value={start} onChange={e => { reset(); setStart(e.target.value); }}/>}</Field>
-          <Field label="По дату">{id => <input id={id} type="date" name="controlTo" value={end} onChange={e => { reset(); setEnd(e.target.value); }}/>}</Field>
+          <Field label="С даты">{id => <input id={id} type="date" name="controlFrom" value={start} onChange={e => { rescope(); setStart(e.target.value); }}/>}</Field>
+          <Field label="По дату">{id => <input id={id} type="date" name="controlTo" value={end} onChange={e => { rescope(); setEnd(e.target.value); }}/>}</Field>
         </div>
         {(!start || !end) && <p className="hint">Пустая дата не ограничивает период. Оставьте обе даты пустыми для сверки за всё время.</p>}
         <fieldset className="guide-card"><legend>Счета · {selected.length}</legend>
           <div className="guide-tabs">
             {selectable.map(a => <button key={a.id} className="btn small" type="button" aria-pressed={selected.includes(a.id)}
-              onClick={() => { reset(); select(selected.includes(a.id) ? selected.filter(id => id !== a.id) : [...selected, a.id]); }}>{a.name} · {a.currencyCode}{a.archived && " · архив"}</button>)}
-            <button type="button" className="link" onClick={() => {reset(); select(null);}}>Все</button>
-            <button type="button" className="link" onClick={() => {reset(); select([]);}}>Снять выбор</button>
+              onClick={() => { rescope(); select(selected.includes(a.id) ? selected.filter(id => id !== a.id) : [...selected, a.id]); }}>{a.name} · {a.currencyCode}{a.archived && " · архив"}</button>)}
+            <button type="button" className="link" onClick={() => {rescope(); select(null);}}>Все</button>
+            <button type="button" className="link" onClick={() => {rescope(); select([]);}}>Снять выбор</button>
           </div>
         </fieldset>
-        <div className="guide-tabs">
-          <label className="check"><input type="checkbox" checked={transfers} onChange={e => {reset(); exclude(e.target.checked);}}/>Без переводов</label>
-          <label className="check"><input type="checkbox" checked={whole} onChange={e => {reset(); round(e.target.checked);}}/>Без дробной части</label>
-        </div>
         <div className="guide-grid">
-          <Field label={"Траты, " + (base ?? "")}>{id => <AmountInput id={id} name="controlExpense" value={cost} minorUnits={currency?.minorUnits}
-            concealed={privacy.concealed} onChange={v => {reset(); setCost(v);}}/>}</Field>
-          <Field label={"Доходы, " + (base ?? "")}>{id => <AmountInput id={id} name="controlIncome" value={received} minorUnits={currency?.minorUnits}
-            concealed={privacy.concealed} onChange={v => {reset(); setReceived(v);}}/>}</Field>
+          {cards.map((draft, i) => <BankCardFields key={i} without={!!i} draft={draft} code={base}
+            units={currency?.minorUnits} concealed={privacy.concealed}
+            change={next => { reset(); setCards(cards.map((c, j) => i === j ? next : c)); }}/>)}
         </div>
-        {whole && <p className="hint">Как на карточке банка. Для сравнения отбрасываем дробную часть итогов. Например, 125,90 и 125 совпадут. Суммы операций сохраняются точно.</p>}
+        {cards.some(c => c.whole) && <p className="hint">«Без дробной части» отбрасывает копейки только в итоге. Например, 125,90 и 125 совпадут. Ноль нужно ввести явно.</p>}
         <button type="button" className="btn primary" data-testid="bank-screen-check" onClick={check} disabled={privacy.concealed || !currency || comparison.isFetching}>Сверить итоги</button>
       </fieldset>}
       {error && <p role="alert">{error}</p>}
@@ -138,29 +141,14 @@ export function BankScreenDialog({ scope, withoutTransfers, journal, restored, o
       {pending && <p role="status">Сравниваем операции…</p>}
       {saved > 0 && !privacy.concealed && <p role="status" className="ok-text">Учтено возвратов · {saved}. Остатки не изменились.</p>}
       {result && preview && submitted && <section className="guide-card" data-testid="bank-screen-result">
-        <h3>{start || end ? (start ? formatDate(start) : "С начала") + " — " + (end ? formatDate(end) : "до конца") : "За всё время"} · {transfers ? "без переводов" : "с переводами"}</h3>
+        <h3>{start || end ? (start ? formatDate(start) : "С начала") + " — " + (end ? formatDate(end) : "до конца") : "За всё время"}</h3>
         {result.sourceRows > 0 && <BankModes data={preview} money={money} preview={false} />}
-        {!result.sourceRows ? <p className="warn">За этот период нет строк банковской выписки.</p>
-          : result.missing.length ? <p className="warn">Сверка неполная. Нет курсов для {result.missing.join(", ")}.</p> : <>
-          <div className="guide-table">
-            <table className="table"><thead><tr><th>Итог</th><th>Банк</th><th>Kazna</th><th>Kazna минус банк</th></tr></thead>
-              <tbody><tr><th>Траты</th><td>{money(submitted.expense)}</td><td>{money(result.expense)}</td><td>{money(result.expenseGap)}</td></tr>
-                <tr><th>Доходы</th><td>{money(submitted.income)}</td><td>{money(result.income)}</td><td>{money(result.incomeGap)}</td></tr></tbody>
-            </table>
-          </div>
-          {result.unknown > 0 && <p className="warn">Не у всех строк есть отметка «Учёт в аналитике». Без отметки · {result.unknown}. Сверка неполная.</p>}
-          {!result.expenseGap && !result.incomeGap ? result.unknown ? null : <p className="ok-text">{whole ? "Оба итога совпали без дробной части." : "Оба итога совпали точно."}</p> : <>
-            <p className="hint">Проверьте период, состав счетов, отметки банка и пропуски при загрузке. Совпадение сумм само по себе не доказывает причину.</p>
-            {result.hints.map((h,i) => <div className="guide-highlight" key={i}>
-              <strong>{h.label}{h.matches ? " — обе суммы совпадут" : ""}</strong>
-              <p>Траты {money(h.expense)} · доходы {money(h.income)}</p>
-              <button type="button" className="link" data-bank-source={"hint-" + i} disabled={save.busy}
-                onClick={() => inspect(h.ids, "hint-" + i)}>Посмотреть операции ({h.ids.length})</button>
-            </div>)}
-          </>}
-        </>}
+        {[false, true].map(without => <BankCardResult key={modeTitle(without)} without={without}
+          card={without === submitted.withoutTransfers ? submitted : submitted.other}
+          result={without === submitted.withoutTransfers ? result : preview.other}
+          money={money} inspect={inspect} busy={save.busy}/>)}
         {result.sourceRows > 0 && preview.refunds.length > 0 &&
-          <BankRefunds data={preview} accounts={selectable} currencies={currencies.data ?? []}
+          <BankRefunds data={preview} without={submitted.withoutTransfers} accounts={selectable} currencies={currencies.data ?? []}
             money={money} chosen={chosen} update={update} inspect={inspect} busy={save.busy} pending={pending}
             confirm={() => save.run(submitted, chosen, preview.revision)} />}
       </section>}

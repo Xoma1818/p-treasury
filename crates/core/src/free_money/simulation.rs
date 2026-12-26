@@ -10,6 +10,8 @@ use super::purchase::{self, exact, DailyImpact, Timeline};
 use super::{salary, AccountForecast, Horizon, Plan, LOOK_AHEAD_DAYS};
 use crate::{error::invalid, forecast::ScheduledItem, goals, time, Error, Result};
 
+mod advice;
+pub use advice::Advice;
 mod transfers;
 pub use transfers::TransferPlan;
 
@@ -30,10 +32,13 @@ pub struct SimulationInput {
     pub until: Option<String>,
     #[serde(default)]
     pub purchases: Vec<Charge>,
+    /// Индекс во включённых покупках, в том числе при одинаковых суммах.
+    pub advice_index: Option<usize>,
     #[serde(default)]
     pub delay_days: u8,
     #[serde(default)]
     pub income_cut_pct: u8,
+    pub salary: Option<Replacement>,
     pub payment: Option<Replacement>,
     pub savings: Option<Deposit>,
     pub target_account_id: Option<String>,
@@ -89,14 +94,52 @@ pub struct PlannedDeposit {
 pub struct Simulation {
     pub forecast: AccountForecast,
     pub salary_date: Option<String>,
+    pub salaries: Vec<Payment>,
     pub shifted_date: Option<String>,
     pub payments: Vec<Payment>,
     pub deposits: Vec<PlannedDeposit>,
     pub purchase_total: i64,
+    pub advice: Option<Advice>,
     pub daily_impact: Option<DailyImpact>,
     pub before: Outlook,
     pub after: Outlook,
+    /// При переносе отдельно проверяем срок до прежней зарплаты и дни задержки.
+    pub delay: Option<SalaryDelay>,
     pub transfers: Option<TransferPlan>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SalaryDelay {
+    pub main: DelayPeriod,
+    pub extra: DelayPeriod,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelayPeriod {
+    pub before: Outlook,
+    pub after: Outlook,
+    pub purchase_total: i64,
+}
+
+impl DelayPeriod {
+    fn new(before: Outlook, after: Outlook, purchases: &[Charge]) -> Result<Self> {
+        let purchase_total = match (after.days.first(), after.days.last()) {
+            (Some(from), Some(to)) => exact(
+                purchases
+                    .iter()
+                    .filter(|p| from.date <= p.date && p.date <= to.date)
+                    .map(|p| i128::from(p.amount))
+                    .sum(),
+            )?,
+            _ => 0,
+        };
+        Ok(Self {
+            before,
+            after,
+            purchase_total,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +184,11 @@ struct Series {
 
 impl Series {
     fn new(days: Vec<DayBalance>) -> Self {
+        let available = Self::available_for(&days);
+        Self { days, available }
+    }
+
+    fn available_for(days: &[DayBalance]) -> Vec<i64> {
         // Деньги, необходимые позже, недоступны сегодня. Приход завтра
         // увеличит возможный перевод только в день его зачисления.
         let mut available = vec![0; days.len()];
@@ -149,11 +197,15 @@ impl Series {
             minimum = minimum.min(day.spendable);
             available[i] = minimum.max(0);
         }
-        Self { days, available }
+        available
     }
 
     fn gap(&self) -> Option<Gap> {
-        self.days.iter().find(|d| d.spendable < 0).map(|d| Gap {
+        Self::first_gap(&self.days)
+    }
+
+    fn first_gap(days: &[DayBalance]) -> Option<Gap> {
+        days.iter().find(|d| d.spendable < 0).map(|d| Gap {
             date: d.date.clone(),
             amount: -d.spendable,
             before_inflows: d.spendable < d.free,
@@ -161,49 +213,72 @@ impl Series {
     }
 }
 
-fn project(timeline: &Timeline) -> Result<(Outlook, Vec<Series>)> {
+struct Projection {
+    full: Outlook,
+    periods: Option<(Outlook, Outlook)>,
+    cards: Vec<Series>,
+}
+
+fn project(timeline: &Timeline, delay: Option<(&str, &str)>) -> Result<Projection> {
     let free = &timeline.free;
-    let total = Series::new(timeline.total.balances(
-        free,
-        i128::from(free.liquid),
-        timeline.reserved,
-    )?);
-    let mut accounts = Vec::new();
-    let mut series = Vec::new();
+    let total = timeline
+        .total
+        .balances(free, i128::from(free.liquid), timeline.reserved)?;
+    let mut cards = Vec::new();
     for a in &timeline.book.forecast.accounts {
         let card = Series::new(timeline.book.schedules[&a.id].balances(
             free,
             i128::from(a.before.start),
             i128::from(a.reserved),
         )?);
-        let last = card.days.last().expect("в прогнозе есть сегодня");
-        accounts.push(Card {
-            id: a.id.clone(),
-            closing: last.closing,
-            free: last.free,
-            first_gap: card.gap(),
-        });
-        series.push(card);
+        cards.push(card);
     }
-    let first_gap = total.gap();
-    let days = total
-        .days
-        .into_iter()
-        .zip(total.available)
-        .map(|(d, available)| Day {
-            date: d.date,
-            free: d.free,
-            available,
-        })
-        .collect();
-    Ok((
+    // Остатки и резервы рассчитаны непрерывно с сегодняшнего дня. Разделяем
+    // только оценку нехватки и доступного минимума: платёж в дни задержки
+    // не уменьшает сумму, доступную до прежней даты зарплаты.
+    let outlook = |range: std::ops::Range<usize>| {
+        let days = &total[range.clone()];
+        let accounts = timeline
+            .book
+            .forecast
+            .accounts
+            .iter()
+            .zip(&cards)
+            .filter_map(|(account, card)| {
+                let part = &card.days[range.clone()];
+                let last = part.last()?;
+                Some(Card {
+                    id: account.id.clone(),
+                    closing: last.closing,
+                    free: last.free,
+                    first_gap: Series::first_gap(part),
+                })
+            })
+            .collect();
         Outlook {
-            days,
-            first_gap,
+            first_gap: Series::first_gap(days),
+            days: days
+                .iter()
+                .zip(Series::available_for(days))
+                .map(|(d, available)| Day {
+                    date: d.date.clone(),
+                    free: d.free,
+                    available,
+                })
+                .collect(),
             accounts,
-        },
-        series,
-    ))
+        }
+    };
+    let periods = delay.map(|(payday, shifted)| {
+        let start = total.partition_point(|day| day.date.as_str() < payday);
+        let end = total.partition_point(|day| day.date.as_str() < shifted);
+        (outlook(0..start), outlook(start..end))
+    });
+    Ok(Projection {
+        full: outlook(0..total.len()),
+        periods,
+        cards,
+    })
 }
 
 fn eligible(item: &ScheduledItem, base: &str) -> bool {
@@ -224,6 +299,7 @@ struct Basis {
     changed: Option<Timeline>,
     credits: transfers::Credits,
     salary_date: Option<String>,
+    salaries: Vec<Payment>,
     shifted_date: Option<String>,
     payments: Vec<Payment>,
 }
@@ -232,8 +308,10 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
     if input.delay_days > 31 || input.income_cut_pct > 100 {
         return invalid("Выберите задержку до 31 дня и снижение дохода от 0 до 100 %");
     }
-    let edit_schedule =
-        input.delay_days != 0 || input.income_cut_pct != 0 || input.payment.is_some();
+    let edit_schedule = input.delay_days != 0
+        || input.income_cut_pct != 0
+        || input.payment.is_some()
+        || input.salary.is_some();
     if input.mode == Mode::Basket {
         if edit_schedule || input.savings.is_some() {
             return invalid("Для изменений платежей и доходов откройте сценарий по дням");
@@ -245,6 +323,7 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
             changed: None,
             credits: transfers::credits(&schedule),
             salary_date,
+            salaries: vec![],
             shifted_date: None,
             payments: vec![],
         });
@@ -273,6 +352,26 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
         .filter(|i| eligible(i, &plan.base))
         .map(payment)
         .collect::<Result<Vec<_>>>()?;
+    // Разные части зарплаты могут приходить на разные карты. Сумму меняем
+    // только у выбранного поступления в основной валюте, переносим все части.
+    let mut salaries = Vec::new();
+    let mut salary_index = None;
+    for &index in &payday {
+        let item = &schedule[index];
+        if salary_date.is_none() || item.currency != plan.base {
+            continue;
+        }
+        let salary = Payment {
+            date: item.date.clone(),
+            title: item.title.clone(),
+            account_id: item.account_id.clone(),
+            amount: exact(i128::from(item.amount))?,
+        };
+        if input.salary.as_ref().is_some_and(|s| s.original == salary) {
+            salary_index.get_or_insert(index);
+        }
+        salaries.push(salary);
+    }
     let original = purchase::timeline(conn, plan.clone(), until.clone(), None, &schedule, None)?;
     let changed = if edit_schedule {
         if let Some(replacement) = &input.payment {
@@ -302,6 +401,17 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
                 item.amount = exact((i128::from(item.amount) * remaining + 50) / 100)?;
             }
         }
+        // Точная сумма уже учитывает изменение дохода. К ней процентное
+        // снижение повторно не применяем.
+        if let Some(replacement) = &input.salary {
+            let Some(index) = salary_index else {
+                return invalid("Поступление изменилось. Выберите зарплату заново.");
+            };
+            if replacement.amount < 0 {
+                return invalid("Сумма зарплаты не может быть отрицательной");
+            }
+            schedule[index].amount = exact(i128::from(replacement.amount))?;
+        }
         Some(purchase::timeline(
             conn, plan, until, None, &schedule, None,
         )?)
@@ -313,6 +423,7 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
         changed,
         credits: transfers::credits(&schedule),
         salary_date,
+        salaries,
         shifted_date,
         payments,
     })
@@ -420,11 +531,18 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     if today != input.today || plan.base != input.base_currency {
         return invalid("Дата или основная валюта изменилась. Обновите прогноз.");
     }
+    if input
+        .advice_index
+        .is_some_and(|i| input.mode != Mode::Basket || i >= input.purchases.len())
+    {
+        return invalid("Выберите включённую покупку в корзине");
+    }
     let Basis {
         original,
         changed,
         credits,
         salary_date,
+        salaries,
         shifted_date,
         payments,
     } = prepare(conn, plan, input)?;
@@ -435,7 +553,12 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     {
         return invalid("Период изменился. Обновите прогноз.");
     }
-    let (before, _) = project(&original)?;
+    let split = salary_date.as_deref().zip(shifted_date.as_deref());
+    let Projection {
+        full: before,
+        periods: earlier,
+        ..
+    } = project(&original, split)?;
     let deposits = if input.mode == Mode::Scenario {
         deposits(conn, &original)?
     } else {
@@ -463,19 +586,34 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
         None
     };
     let mut trial = changed.unwrap_or(original);
-    for charge in &input.purchases {
-        trial.total.add(&charge.date, "Покупка", -charge.amount)?;
-        trial
-            .book
-            .schedules
-            .get_mut(&charge.account_id)
-            .expect("счёт проверен")
-            .add(&charge.date, "Покупка", -charge.amount)?;
+    for (i, charge) in input.purchases.iter().enumerate() {
+        if Some(i) != input.advice_index {
+            apply_purchase(&mut trial, charge)?;
+        }
     }
+    let advice = if let Some(index) = input.advice_index {
+        let selected = &input.purchases[index];
+        let advice = advice::suggest(&trial, selected, &credits)?;
+        apply_purchase(&mut trial, selected)?;
+        advice
+    } else {
+        None
+    };
     if let Some(savings) = &input.savings {
         apply_savings(&mut trial, savings, &deposits)?;
     }
-    let (after, cards) = project(&trial)?;
+    let Projection {
+        full: after,
+        periods: later,
+        cards,
+    } = project(&trial, split)?;
+    let delay = match earlier.zip(later) {
+        Some(((before_main, before_extra), (after_main, after_extra))) => Some(SalaryDelay {
+            main: DelayPeriod::new(before_main, after_main, &input.purchases)?,
+            extra: DelayPeriod::new(before_extra, after_extra, &input.purchases)?,
+        }),
+        None => None,
+    };
     let pending = after
         .first_gap
         .as_ref()
@@ -496,13 +634,26 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     Ok(Simulation {
         forecast,
         salary_date,
+        salaries,
         shifted_date,
         payments,
         deposits,
         purchase_total,
+        advice,
         daily_impact,
         before,
         after,
+        delay,
         transfers,
     })
+}
+
+fn apply_purchase(trial: &mut Timeline, charge: &Charge) -> Result<()> {
+    trial.total.add(&charge.date, "Покупка", -charge.amount)?;
+    trial
+        .book
+        .schedules
+        .get_mut(&charge.account_id)
+        .expect("счёт проверен")
+        .add(&charge.date, "Покупка", -charge.amount)
 }

@@ -1,20 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { ExportButton, useExport } from "../components/DataTools";
 import { ErrorText } from "../components/Modal";
-import { BaseMoney as M } from "../components/Money";
+import { BaseMoney as M, useTableMoney } from "../components/Money";
 import { LookMark, useCategoryMap } from "../components/CategoryMark";
 import { lookOf } from "../lib/categoryLook";
 import { api, type CategoryKind, type CompareBy, type ComparePeriods, type CompareRow, type ReportPeriodKind } from "../lib/api";
-import { barWidth, formatChange, hasNewAmount, isBetter, splitRows } from "../lib/compare";
+import { barWidth, equalDays, formatChange, hasNewAmount, isBetter, periodDays, periodJump, rowJump, splitRows, type CompareSide } from "../lib/compare";
 import { shiftMonth, today } from "../lib/dates";
-import { useMonthOf } from "../lib/queries";
+import { useMonthOf, useSettings } from "../lib/queries";
 import type { ReportContext, TxnJump } from "../lib/store";
+import "./compare.css";
 
 /** Готовые пары периодов: тип периода и на сколько месяцев назад первый период. */
-const PRESETS: [string, ReportPeriodKind, number][] = [
+const PRESETS: [string, ReportPeriodKind, number, boolean?][] = [
   ["Месяц к прошлому", "month", 1],
+  ["За одинаковое число дней", "month", 1, true],
   ["Месяц к тому же год назад", "month", 12],
   ["Квартал к прошлому", "quarter", 3],
   ["Год к прошлому", "year", 12],
@@ -31,23 +33,30 @@ type ComparisonView = NonNullable<ReportContext["comparison"]>;
 type OpenComparison = (filter: TxnJump, source: string, view: ComparisonView) => void;
 
 export function Compare({ restored, openOperations }: { restored?: ComparisonView; openOperations: OpenComparison }) {
-  const current = useMonthOf(today()).data?.month;
-  const [periods, setPeriods] = useState<ComparePeriods | null>(restored?.periods ?? null);
+  const day = today();
+  const currentMonth = useMonthOf(day);
+  const current = currentMonth.data;
+  const [custom, setCustom] = useState<ComparePeriods | null>(restored?.periods ?? null);
   const [kind, setKind] = useState<CategoryKind>(restored?.kind ?? "expense");
   const [by, setBy] = useState<CompareBy>(restored?.by ?? "category");
   const [preset, setPreset] = useState(restored?.preset ?? 0);
-
-  const applyPreset = async (i: number) => {
-    if (!current) return;
-    const [, k, back] = PRESETS[i];
-    const [b, a] = await Promise.all([api.reportPeriod(k, current), api.reportPeriod(k, shiftMonth(current, -back))]);
-    setPreset(i);
-    setPeriods({ aFrom: a.start, aTo: a.end, bFrom: b.start, bTo: b.end });
-  };
-  useEffect(() => {
-    if (current && !periods) applyPreset(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current]);
+  const [expanded, setExpanded] = useState<string[]>(restored?.expanded ?? []);
+  const settings = useSettings().data;
+  const hide = !settings || settings.hide_amounts === "1";
+  const sameDays = PRESETS[preset]?.[3];
+  // При быстром выборе нескольких пар поздний ответ относится только к
+  // своему ключу. Ручные даты и вернувшийся из журнала вид не перезаписываем.
+  const pair = useQuery({
+    queryKey: ["comparePair", preset, current, day],
+    enabled: (!!current || !!sameDays) && !custom && preset >= 0,
+    queryFn: async () => {
+      if (sameDays) return equalDays(day);
+      const [, k, back] = PRESETS[preset];
+      const [b, a] = await Promise.all([api.reportPeriod(k, current!.month), api.reportPeriod(k, shiftMonth(current!.month, -back))]);
+      return { aFrom: a.start, aTo: a.end, bFrom: b.start, bTo: b.end };
+    },
+  });
+  const periods = custom ?? pair.data;
 
   const valid = !!periods && periods.aFrom <= periods.aTo && periods.bFrom <= periods.bTo;
   const cmp = useQuery({
@@ -61,16 +70,21 @@ export function Compare({ restored, openOperations }: { restored?: ComparisonVie
   const edit = (k: keyof ComparePeriods, v: string) => {
     if (!v || !periods) return;
     setPreset(-1);
-    setPeriods({ ...periods, [k]: v });
+    setCustom({ ...periods, [k]: v });
   };
   const c = cmp.data;
+  const error = exp.error ?? cmp.error ?? (custom ? null : pair.error ?? currentMonth.error);
+  const open = (filter: TxnJump, source: string) => {
+    if (periods) openOperations(filter, source, { periods, kind, by, preset, expanded });
+  };
+  const tileProps = { periods, open, hide };
 
   return (
     <div className="compare" data-testid="compare">
       <div className="card compare-head">
         <div className="presets" role="group" aria-label="Готовые пары периодов">
           {PRESETS.map(([label], i) => (
-            <button key={label} className={preset === i ? "chip-btn active" : "chip-btn"} onClick={() => applyPreset(i)}>
+            <button key={label} aria-pressed={preset === i} className={preset === i ? "chip-btn active" : "chip-btn"} onClick={() => { setCustom(null); setPreset(i); }}>
               {label}
             </button>
           ))}
@@ -84,7 +98,11 @@ export function Compare({ restored, openOperations }: { restored?: ComparisonVie
           </div>
         )}
         {periods && !valid && <p className="error">Конец периода раньше начала.</p>}
-        {periods && periods.bTo >= today() && periods.bFrom <= today() && (
+        {periods && sameDays && <p className="hint" data-testid="cmp-equal-days">
+          С начала каждого календарного месяца · дней в сравнении — {periodDays(periods.bFrom, periods.bTo)}.
+          {periods.bTo < day && " Прошлый месяц короче, поэтому последние дни текущего месяца пропущены."}
+        </p>}
+        {periods && !sameDays && periods.bTo >= day && periods.bFrom <= day && (
           <p className="hint">Период 2 ещё идёт: суммы в нём могут вырасти до конца периода.</p>
         )}
         {exp.done && (
@@ -92,14 +110,20 @@ export function Compare({ restored, openOperations }: { restored?: ComparisonVie
             Выгружено: {exp.done}
           </p>
         )}
-        <ErrorText error={exp.error ?? (cmp.error ? String(cmp.error) : null)} />
+        <ErrorText error={error ? String(error) : null} />
+        {error && !exp.error && <button className="link" onClick={() => {
+          if (cmp.error) void cmp.refetch();
+          else if (currentMonth.error) void currentMonth.refetch();
+          else void pair.refetch();
+        }}>Попробовать снова</button>}
       </div>
 
       {c && (
         <div className="tiles three">
-          <Tile label="Доходы" a={c.summaryA.income} b={c.summaryB.income} better={(d) => d > 0} testid="cmp-income" />
-          <Tile label="Расходы" a={c.summaryA.expense} b={c.summaryB.expense} better={(d) => d < 0} testid="cmp-expense" />
+          <Tile {...tileProps} kind="income" label="Доходы" a={c.summaryA.income} b={c.summaryB.income} better={(d) => d > 0} testid="cmp-income" />
+          <Tile {...tileProps} kind="expense" label="Расходы" a={c.summaryA.expense} b={c.summaryB.expense} better={(d) => d < 0} testid="cmp-expense" />
           <Tile
+            {...tileProps} kind="balance"
             label="Сальдо"
             a={c.summaryA.income - c.summaryA.expense}
             b={c.summaryB.income - c.summaryB.expense}
@@ -131,7 +155,8 @@ export function Compare({ restored, openOperations }: { restored?: ComparisonVie
           </div>
         </div>
         {c && periods && <Changes c={c.rows} kind={kind} by={by} periods={periods} total={[c.totalA, c.totalB, c.diff, c.percent]}
-          openOperations={(filter, source) => openOperations(filter, source, { periods, kind, by, preset })} />}
+          expanded={expanded} toggle={key => setExpanded(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}
+          hide={hide} openOperations={open} />}
         {c && c.missingRates.length > 0 && <p className="hint warn">Нет курса для {c.missingRates.join(", ")}: такие операции не вошли.</p>}
       </div>
     </div>
@@ -151,18 +176,26 @@ function PeriodBox({ n, from, to, onFrom, onTo }: { n: number; from: string; to:
   );
 }
 
-function Tile({ label, a, b, better, testid, signed }: { label: string; a: number; b: number; better: (d: number) => boolean; testid: string; signed?: boolean }) {
+type Jump = (filter: TxnJump, source: string) => void;
+
+function Tile({ label, a, b, better, testid, signed, periods, kind, open, hide }: {
+  label: string; a: number; b: number; better: (d: number) => boolean; testid: string; signed?: boolean;
+  periods?: ComparePeriods; kind: CategoryKind | "balance"; open: Jump; hide: boolean;
+}) {
   const d = b - a;
-  const pct = a ? Math.round((d / Math.abs(a)) * 100) : null;
+  const pct = a && !hide ? Math.round((d / Math.abs(a)) * 100) : null;
+  const cell = (side: CompareSide) => {
+    const source = `${testid}-${side}`;
+    return <button className="cmp-value" data-report-source={source} title={`${label} за период ${side === "a" ? 1 : 2} · открыть операции`}
+      onClick={() => periods && open(periodJump(periods, side, kind), source)}>
+      <M amount={side === "a" ? a : b} signed={signed} />
+    </button>;
+  };
   return (
     <div className="card tile" data-testid={testid}>
       <div className="tile-label">{label}</div>
-      <div className="tile-value">
-        <M amount={b} signed={signed} />
-      </div>
-      <div className="hint">
-        было <M amount={a} signed={signed} />
-      </div>
+      <div className="tile-value">{cell("b")}</div>
+      <div className="hint">было {cell("a")}</div>
       <div className={d === 0 ? "change" : better(d) ? "change better" : "change worse"} data-testid={`${testid}-diff`}>
         {d === 0 ? "без изменений" : <><M amount={d} signed />{pct != null && ` (${formatChange(pct)})`}</>}
       </div>
@@ -172,72 +205,89 @@ function Tile({ label, a, b, better, testid, signed }: { label: string; a: numbe
 
 type Total = [number, number, number, number | null];
 
-function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRow[]; kind: CategoryKind; by: CompareBy; periods: ComparePeriods; total: Total; openOperations: (filter: TxnJump, source: string) => void }) {
-  const [open, setOpen] = useState<Set<string>>(new Set());
+function SpendingDetail({ data }: { data: NonNullable<CompareRow["spending"]> }) {
+  const average = (v: number | null) => v == null ? "—" : <M amount={v} />;
+  return <div className="cmp-breakdown" data-testid="cmp-breakdown">
+    <div><span className="muted">Число покупок</span><strong>{data.countA} → {data.countB}</strong>
+      {data.frequencyEffect != null && <span>Вклад <M amount={data.frequencyEffect} signed /></span>}</div>
+    <div><span className="muted">Средний чек</span><strong>{average(data.averageA)} → {average(data.averageB)}</strong>
+      {data.checkEffect != null && <span>Вклад <M amount={data.checkEffect} signed /></span>}</div>
+    {data.otherEffect !== 0 && <div><span className="muted">Возвраты, проценты и доли</span><strong><M amount={data.otherEffect} signed /></strong></div>}
+    <p className="hint">{data.frequencyEffect == null
+      ? "В первом периоде нет покупок. Сравнить средний чек пока нельзя."
+      : "Изменение числа покупок оценили по среднему чеку первого периода. Остальную разницу в покупках даёт изменение среднего чека."}</p>
+  </div>;
+}
+
+function Changes({ c, kind, by, periods, total, openOperations, expanded, toggle, hide }: {
+  c: CompareRow[]; kind: CategoryKind; by: CompareBy; periods: ComparePeriods; total: Total;
+  openOperations: Jump; expanded: string[]; toggle: (key: string) => void; hide: boolean;
+}) {
+  const open = new Set(expanded);
   const categories = useCategoryMap();
+  const { baseMoney } = useTableMoney();
   if (c.length === 0) return <p className="muted">В обоих периодах операций нет.</p>;
   const groups = splitRows(c);
-  const max = Math.max(...c.map((r) => Math.abs(r.diff)));
+  const max = hide ? 0 : c.reduce((v, r) => Math.max(v, Math.abs(r.diff)), 0);
   const appeared = c.filter((r) => r.presence === "onlyB").length;
   const gone = c.filter((r) => r.presence === "onlyA").length;
-  const go = (r: CompareRow) =>
-    openOperations({
-      dateFrom: periods.bFrom,
-      dateTo: periods.bTo,
-      counted: true,
-      types: [kind],
-      ...(by === "category" ? { categoryId: r.key } : by === "account" ? { accountId: r.key } : { comparePayee: r.key }),
-    }, `compare-${by}-${r.key}`);
-  const toggle = (k: string) =>
-    setOpen((o) => {
-      const s = new Set(o);
-      if (s.has(k)) s.delete(k);
-      else s.add(k);
-      return s;
-    });
+  const equalLength = periodDays(periods.aFrom, periods.aTo) === periodDays(periods.bFrom, periods.bTo);
 
-  const line = (r: CompareRow, child = false) => {
+  const line = (r: CompareRow, parent?: string) => {
+    const child = parent !== undefined;
+    const source = `compare-${by}-${child ? "child" : "row"}`;
+    const labelSource = `${source}-name-${r.key}`;
+    const preferred = r.presence === "onlyA" ? "a" : "b";
+    const go = (side: CompareSide, from: string) => openOperations(rowJump(periods, kind, by, r, side, parent), from);
+    const amount = (side: CompareSide) => {
+      const period = side === "a" ? 1 : 2;
+      const testid = `cmp-${side}`;
+      const origin = `${source}-${side}-${r.key}`;
+      const absent = r.presence === (side === "a" ? "onlyB" : "onlyA");
+      if (absent) return <span className="num muted" data-testid={testid} title={`Нет операций за период ${period}`}>—</span>;
+      return <button className={side === "a" ? "num cmp-value muted" : "num cmp-value"}
+        title={`${r.name} · операции за период ${period}`} data-report-source={origin} data-testid={testid}
+        onClick={() => go(side, origin)}>{baseMoney({ amount: r[side] })}</button>;
+    };
     const tone = r.diff === 0 ? "" : isBetter(kind, r.diff) ? "better" : "worse";
     const newAmount = hasNewAmount(r);
     const w = barWidth(r.diff, max);
     const mark = by === "category" && <LookMark look={lookOf(r.key, categories)} size={20} />;
+    const savings = equalLength && r.diff < 0 && r.spending && r.spending.countA > 0 && r.spending.otherEffect === 0;
+    const show = open.has(r.key);
     return (
       <li key={child ? `c-${r.key}` : r.key} className={child ? "cmp-row child" : "cmp-row"} data-testid={child ? "cmp-child" : "cmp-row"} data-name={r.name} data-presence={r.presence}>
         <span className="cat-name">
-          {!child && r.children.length > 0 ? (
-            <button className="icon-btn small" aria-label={open.has(r.key) ? "Свернуть" : "Раскрыть"} aria-expanded={open.has(r.key)} onClick={() => toggle(r.key)}>
-              {open.has(r.key) ? <ChevronDown size={14} strokeWidth={2} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />}
+          {!child && (r.children.length > 0 || r.spending) ? (
+            <button className="icon-btn small" aria-label={`${show ? "Свернуть" : "Раскрыть"} детали · ${r.name}`} aria-expanded={show} onClick={() => toggle(r.key)}>
+              {show ? <ChevronDown size={14} strokeWidth={2} aria-hidden="true" /> : <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />}
             </button>
           ) : (
             <span className="icon-gap" />
           )}
-          {child ? (
-            <span>{mark}{r.name}</span>
-          ) : (
-            <button className="link cat-link" title="Операции периода 2" data-report-source={`compare-${by}-${r.key}`} onClick={() => go(r)}>
+          <span className="cmp-label">
+            <button className="link cat-link" title={`Операции периода ${preferred === "a" ? 1 : 2}`} data-report-source={labelSource} onClick={() => go(preferred, labelSource)}>
               {mark}
               {r.name}
             </button>
-          )}
-          {r.presence === "onlyB" && <span className={newAmount ? "badge good" : "badge"}>{newAmount ? "новое" : "только в периоде 2"}</span>}
-          {r.presence === "onlyA" && <span className="badge">нет в периоде 2</span>}
+            {r.presence === "onlyB" && <span className="badge">{newAmount ? "новое" : "только в периоде 2"}</span>}
+            {r.presence === "onlyA" && <span className="badge">нет в периоде 2</span>}
+            {savings && <span className="badge good" title="За равное число дней расходы на покупки снизились">экономия</span>}
+          </span>
         </span>
-        <span className="num muted" data-testid="cmp-a">
-          <M amount={r.a} />
-        </span>
-        <span className="num" data-testid="cmp-b">
-          <M amount={r.b} />
-        </span>
+        {amount("a")}
+        {amount("b")}
         <span className="diverge" aria-hidden>
           <span className="axis" />
           {w > 0 && <span className={`dbar ${r.diff > 0 ? "up" : "down"} ${tone}`} style={{ width: `${w / 2}%` }} />}
         </span>
         <span className={`num change ${tone}`} data-testid="cmp-diff">
-          {r.diff === 0 ? "—" : <M amount={r.diff} signed />}
+          {r.diff === 0 ? "—" : baseMoney({ amount: r.diff, signed: true })}
         </span>
         <span className={`num change ${tone}`} data-testid="cmp-percent">
-          {newAmount ? "новое" : formatChange(r.percent)}
+          {hide ? "—" : newAmount ? "новое" : formatChange(r.percent)}
         </span>
+        {r.spending && show && <SpendingDetail data={r.spending} />}
       </li>
     );
   };
@@ -247,9 +297,17 @@ function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRo
         <h3>
           {title} <span className="muted">({rows.length})</span>
         </h3>
-        <ul className="cmp-list">{rows.map((r) => [line(r), ...(open.has(r.key) ? r.children.map((x) => line(x, true)) : [])])}</ul>
+        <ul className="cmp-list">{rows.map((r) => [line(r), ...(open.has(r.key) ? r.children.map((x) => line(x, r.key)) : [])])}</ul>
       </div>
     );
+
+  const totalButton = (side: CompareSide) => {
+    const source = "cmp-total-" + side;
+    return <button className="cmp-value" data-report-source={source} title={`Операции периода ${side === "a" ? 1 : 2}`}
+      onClick={() => openOperations(periodJump(periods, side, kind), source)}>
+      <M amount={side === "a" ? total[0] : total[1]} />
+    </button>;
+  };
 
   return (
     <>
@@ -264,6 +322,9 @@ function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRo
           </span>
         )}
       </div>
+      {kind === "expense" && by === "category" && c.some(r => r.spending) && <p className="hint">
+        Раскройте категорию, чтобы сравнить число покупок и средний чек.
+      </p>}
       <div className="cmp-row head muted" aria-hidden>
         <span>{by === "category" ? "Категория" : by === "payee" ? "Получатель" : "Счёт"}</span>
         <span className="num">Период 1</span>
@@ -279,7 +340,7 @@ function Changes({ c, kind, by, periods, total, openOperations }: { c: CompareRo
       {section("Стало меньше", groups.down, "cmp-down")}
       {section("Без изменений", groups.same, "cmp-same")}
       <div className="table-foot cmp-total" data-testid="cmp-total">
-        Итого: <M amount={total[0]} /> → <M amount={total[1]} />, изменение <M amount={total[2]} signed /> {total[3] != null && ` (${formatChange(total[3])})`}. Нажмите на позицию, чтобы увидеть её операции за период 2.
+        Итого: {totalButton("a")} → {totalButton("b")}, изменение <M amount={total[2]} signed />{!hide && total[3] != null && ` (${formatChange(total[3])})`}. Нажмите на сумму нужного периода, чтобы открыть его операции.
       </div>
     </>
   );

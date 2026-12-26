@@ -12,7 +12,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-rust_xlsxwriter = "0.100.0"
+rust_xlsxwriter = { version = "0.100.0", features = ["constant_memory"] }
 csv = "1.4.0"
 regex = "1"
 calamine = "0.39"
