@@ -1,0 +1,63 @@
+/* Общие метки графиков и раскрывающиеся детали «Пульса 2.5». */
+.section-opening {
+  color: var(--muted);
+  padding: clamp(14px, 2vw, 28px);
+}
+.content :is(.tooltip, .ps-tooltip), .sim-chart .sim-key {
+  background: var(--card);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 9px 12px;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.content :is(.tooltip, .ps-tooltip) {
+  box-shadow: var(--shadow-md);
+  white-space: normal;
+}
+.content .nw-tip-row { flex-wrap: wrap; gap: 2px 12px; }
+.content .nw-tip-row .money { white-space: normal; }
+.sim-chart .sim-key {
+  align-items: baseline;
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+}
+.sim-chart .sim-key b { font-weight: 600; }
+.sim-chart .sim-key span:last-child { color: var(--p-chosen-ink); }
+.sim-block .sim-scroll { max-height: min(45vh, 32rem); }
+.sim-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+.bank-card-result, .sim-block, .free-change { font-variant-numeric: tabular-nums; }
+.bank-card-result .table .money, .sim-key > *, .free-change-row .money {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sim-block summary, .bank-card-result summary {
+  cursor: pointer;
+  padding-block: 4px;
+  text-underline-offset: .22em;
+}
+.sim-block summary:hover, .bank-card-result summary:hover { text-decoration: underline; }
+.sim-block summary:focus-visible, .bank-card-result summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) :is(.bank-card-result, .sim-block details[open] > .sim-scroll) {
+    animation: pulse-comparison-in .16s var(--ease);
+  }
+  :root:not([data-motion="reduce"]) .section-opening {
+    animation: pulse-comparison-in .16s .12s both;
+  }
+}
+@keyframes pulse-comparison-in {
+  from { opacity: 0; transform: translateY(3px); }
+}

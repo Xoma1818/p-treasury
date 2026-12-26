@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronRight, History } from "lucide-react";
 import { api } from "../lib/api";
 import { addDays, formatDate } from "../lib/dates";
-import { expectedView, type Comparison, type VisiblePlan } from "../lib/freeView";
+import { expectedView, type Comparison, type FreeDetail, type VisiblePlan } from "../lib/freeView";
 import { currentBudgetGeneration, watchBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
 import { useSettings } from "../lib/queries";
-import { BaseMoney } from "./Money";
+import { BaseMoney, useTableMoney } from "./Money";
+import { TxnOperationLink } from "./TxnOperationLink";
 import "./freeChange.css";
 
 export function FreeChange({ free, busy, editing }: { free: VisiblePlan; busy: boolean; editing?: boolean }) {
@@ -83,17 +84,59 @@ function ObservedChange({ free, busy, generation }: { free: VisiblePlan; busy: b
           <div className="free-change-row"><span>Было свободно</span>{money(result.previousAmount, false)}</div>
           {result.previousUntil && result.previousUntil !== free.until &&
             <p>Срок расчёта изменился. Раньше по {formatDate(addDays(result.previousUntil, -1))}, теперь по {formatDate(addDays(free.until, -1))}.</p>}
+          {result.limited && <p>Изменений много. Показываем до 100 движений. Итог учитывает все операции.</p>}
           {result.changes.length === 0 && <p>Сумма и её составляющие не изменились.</p>}
           {result.changes.map(part => part.details.length ?
-            <details key={part.title}>
-              <summary><ChevronRight size={14} aria-hidden="true"/><span>{part.title}</span>{money(part.amount)}</summary>
-              {part.details.map(row => <div key={row.name} className="free-change-row free-change-line">
-                <span>{row.name}</span>{money(row.amount)}
-              </div>)}
-            </details>
+            <ChangeGroup key={part.title} part={part} currency={free.baseCurrency}/>
             : <div className="free-change-row" key={part.title}><span>{part.title}</span>{money(part.amount)}</div>)}
           <div className="free-change-row free-change-total"><span>Свободно сейчас</span>{money(result.current, false)}</div>
         </div>
       </details>}
   </div>;
+}
+
+function ChangeGroup({ part, currency }: { part: Comparison["changes"][number]; currency: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return <details onToggle={e => setExpanded(e.currentTarget.open)}>
+    <summary><ChevronRight size={14} aria-hidden="true"/><span>{part.title}</span>
+      <BaseMoney amount={part.amount} currencyCode={currency} wholeUnits={false} signed />
+    </summary>
+    {expanded && part.details.map(row =>
+      <ChangeDetail key={row.name} row={row} currency={currency} />
+    )}
+  </details>;
+}
+
+function ChangeDetail({ row, currency }: { row: FreeDetail; currency: string }) {
+  const { baseMoney } = useTableMoney();
+  const show = (amount: number, currencyCode = currency) =>
+    baseMoney({ amount, currencyCode, wholeUnits: false, signed: true });
+  return <>
+    <div className="free-change-row free-change-line">
+      <span>{row.name}</span>{show(row.amount)}
+    </div>
+    {!!row.operations.length && <ul className="free-change-operations" aria-label={row.name}>
+      {row.operations.map((op, index) => {
+        const title = [op.payee, formatDate(op.date)].filter(Boolean).join(" · ");
+        return <li key={op.id ?? index}>
+          <div>
+            {op.id
+              ? <TxnOperationLink id={op.id} label={`Открыть операцию · ${title}`}>{title}</TxnOperationLink>
+              : <span>{title} · Операция удалена</span>}
+            {op.before != null && <div className="free-change-values">
+              <span>Было {show(op.before, op.currency)}</span>
+              <span>{op.after != null ? <>Стало {show(op.after, op.currency)}</> : "Уже не влияет на счёт"}</span>
+            </div>}
+            {op.before == null && op.after != null && op.currency !== currency &&
+              <div className="free-change-values">{show(op.after, op.currency)}</div>}
+          </div>
+          {show(op.amount)}
+        </li>;
+      })}
+    </ul>}
+    {row.remainder != null && <div className="free-change-row free-change-line">
+      <span>{row.operations.length ? "Другие изменения" : "Нет подробностей об операциях"}</span>
+      {show(row.remainder)}
+    </div>}
+  </>;
 }

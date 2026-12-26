@@ -15,8 +15,8 @@ on:
       source_version:
         description: Установленная версия для проверки обновления
         type: choice
-        options: ['0.63.0', '0.58.0', '0.57.0', '0.55.0']
-        default: '0.63.0'
+        options: ['0.64.0', '0.63.0', '0.58.0', '0.57.0', '0.55.0']
+        default: '0.64.0'
   pull_request:
     # PR только с документами не собирает программу: сборка тратит минуты Actions (30–50 на запуск).
     paths-ignore:
@@ -166,11 +166,11 @@ jobs:
       - name: Установка и проверка данных
         shell: pwsh
         env:
-          OLD_VERSION: ${{ inputs.source_version || '0.63.0' }}
+          OLD_VERSION: ${{ inputs.source_version || '0.64.0' }}
           INSTALL_MODE: ${{ matrix.mode }}
         run: |
           $candidate = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.63.0','0.58.0','0.57.0','0.55.0') { throw 'Неизвестная версия' }
+          if ($candidate -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_VERSION -notin '0.64.0','0.63.0','0.58.0','0.57.0','0.55.0') { throw 'Неизвестная версия' }
           $setup = Join-Path $env:RUNNER_TEMP "kazna-pr-installer/Kazna_${candidate}_x64-setup.exe"
           $options = @{
             Mode = $env:INSTALL_MODE
@@ -225,7 +225,7 @@ jobs:
       - name: Замена EXE в переносной папке и сверка бюджета
         shell: pwsh
         env:
-          OLD_VERSION: ${{ inputs.source_version || '0.63.0' }}
+          OLD_VERSION: ${{ inputs.source_version || '0.64.0' }}
         run: ./scripts/windows-portable-acceptance.ps1 -OldVersion $env:OLD_VERSION -CandidateExe ./portable/Kazna.exe -EvidenceDirectory "$env:RUNNER_TEMP/kazna-portable-evidence"
       - uses: actions/upload-artifact@v5
         if: always()

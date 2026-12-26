@@ -104,6 +104,126 @@ fn separate_purchases_fit_but_together_block_rent_even_before_a_later_income() {
 }
 
 #[test]
+fn basket_price_keeps_other_rows_and_reserve_and_checks_the_last_cent() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 100_001);
+    acc(c, "Другой счёт", "debit", 500_000);
+    reserve(c, &card, SECOND, 10_000);
+    planned(c, "expense", SECOND, &card, 40_000);
+    income(c, &card, THIRD, 20_000);
+    planned(c, "income", PAYDAY, &card, 100_000);
+    let writes = c.total_changes();
+    let mut request = input(Mode::Basket);
+    request.purchases = vec![charge(&card, TODAY, 30_000), charge(&card, TODAY, 30_000)];
+    request.advice_index = Some(1);
+    let trial = simulate(c, TODAY, &request).unwrap();
+    let advice = trial.advice.unwrap();
+    assert_eq!(trial.purchase_total, 60_000);
+    let gap = trial
+        .after
+        .accounts
+        .iter()
+        .find_map(|a| a.first_gap.as_ref())
+        .unwrap();
+    assert_eq!(gap.amount, 9_999);
+    assert_eq!(advice.max_price, 20_001);
+    assert_eq!(advice.limiting_date, SECOND);
+    assert_eq!(advice.affordable_date.as_deref(), Some(THIRD));
+    request.purchases[1].amount = advice.max_price;
+    let fits = simulate(c, TODAY, &request).unwrap();
+    assert!(fits.after.accounts.iter().all(|a| a.first_gap.is_none()));
+    request.purchases[1].amount += 1;
+    let over = simulate(c, TODAY, &request).unwrap();
+    assert_eq!(
+        over.after
+            .accounts
+            .iter()
+            .find_map(|a| a.first_gap.as_ref())
+            .unwrap()
+            .amount,
+        1
+    );
+    request.purchases[1] = charge(&card, THIRD, 40_002);
+    let late = simulate(c, TODAY, &request).unwrap().advice.unwrap();
+    assert_eq!(late.max_price, 40_001);
+    assert!(late.affordable_date.is_none());
+    request.advice_index = Some(2);
+    assert!(simulate(c, TODAY, &request).is_err());
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
+fn basket_does_not_spend_today_pending_money_or_hide_a_gap_on_another_card() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 2_000);
+    let other = acc(c, "Другая", "debit", 1_000);
+    income(c, &card, TODAY, 40_000);
+    planned(c, "income", PAYDAY, &card, 100_000);
+    let writes = c.total_changes();
+    let mut request = input(Mode::Basket);
+    request.purchases = vec![charge(&card, TODAY, 2_001)];
+    request.advice_index = Some(0);
+    let advice = simulate(c, TODAY, &request).unwrap().advice.unwrap();
+    assert_eq!(advice.max_price, 2_000);
+    assert_eq!(advice.affordable_date.as_deref(), Some(SECOND));
+    request.purchases.push(charge(&other, SECOND, 1_001));
+    let advice = simulate(c, TODAY, &request).unwrap().advice.unwrap();
+    assert_eq!(advice.gap_account_id.as_deref(), Some(other.as_str()));
+    assert_eq!(advice.existing_gap.unwrap().amount, 1);
+    assert_eq!(advice.max_price, 0);
+    assert!(advice.affordable_date.is_none());
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
+fn scenario_overrides_one_salary_once_and_includes_purchases_during_the_delay() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 50_000);
+    planned(c, "income", SECOND, &card, 80_000);
+    planned(c, "income", SECOND, &card, 10_001);
+    planned(c, "expense", THIRD, &card, 35_000);
+    let writes = c.total_changes();
+    let mut request = input(Mode::Scenario);
+    let base = simulate(c, TODAY, &request).unwrap();
+    let original = base
+        .salaries
+        .into_iter()
+        .find(|p| p.amount == 80_000)
+        .unwrap();
+    request.salary = Some(Replacement {
+        original,
+        amount: 72_003,
+    });
+    request.delay_days = 3;
+    request.income_cut_pct = 25;
+    request.purchases = vec![charge(&card, TODAY, 10_000), charge(&card, THIRD, 7_000)];
+    let trial = simulate(c, TODAY, &request).unwrap();
+    assert_eq!(trial.shifted_date.as_deref(), Some(PAYDAY));
+    assert_eq!(trial.before.days[1].free, 140_001);
+    assert_eq!(trial.after.days[1].free, 40_000);
+    let gap = trial.after.first_gap.unwrap();
+    assert_eq!((gap.date.as_str(), gap.amount), (THIRD, 2_000));
+    assert_eq!(trial.after.days[4].free, 77_504); // −2 000 + 72 003 + 7 501
+    request.salary.as_mut().unwrap().amount = 0;
+    assert_eq!(
+        simulate(c, TODAY, &request).unwrap().after.days[4].free,
+        5_501
+    );
+    request.salary.as_mut().unwrap().original.amount += 1;
+    assert!(simulate(c, TODAY, &request).is_err());
+    request.salary = None;
+    request.advice_index = Some(0);
+    assert!(simulate(c, TODAY, &request).is_err());
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
 fn delayed_salary_moves_only_the_pending_part_today_and_preserves_the_next_payday() {
     let db = Storage::open_in_memory().unwrap();
     let c = db.conn();
@@ -192,12 +312,25 @@ fn transfer_cannot_fund_its_sender_through_a_direct_or_indirect_same_day_credit(
     assert_eq!(other.steps[0].amount, 20_000);
     c.execute(
         "UPDATE accounts SET opening_balance=150000 WHERE id=?1",
-        [a],
+        [&a],
     )
     .unwrap();
     let funded = simulate(c, TODAY, &request).unwrap().transfers.unwrap();
     assert!(!funded.blocked_credits);
     assert_eq!(funded.uncovered, 0);
+
+    // Утром А нужен весь остаток, чтобы деньги прошли по кругу А → Б → В → А.
+    // Возврат на А в тот же день не позволяет заранее потратить даже копейку.
+    transfer(&third, &a, 150_000);
+    let mut basket = input(Mode::Basket);
+    basket.purchases = vec![charge(&a, TODAY, 1)];
+    basket.advice_index = Some(0);
+    let result = simulate(c, TODAY, &basket).unwrap();
+    let advice = result.advice.unwrap();
+    assert_eq!(advice.max_price, 0);
+    assert_eq!(advice.limiting_date, SECOND);
+    assert_eq!(advice.affordable_date.as_deref(), Some(THIRD));
+    assert!(result.transfers.unwrap().blocked_credits);
 }
 
 #[test]
@@ -405,6 +538,11 @@ fn incomplete_fx_blocks_suggestions_and_foreign_balance_is_not_a_ruble_source() 
     let incomplete = simulate(c, TODAY, &request).unwrap();
     assert_eq!(incomplete.forecast.missing_rates, ["USD"]);
     assert!(incomplete.transfers.is_none());
+    request.purchases.push(charge(&target, TODAY, 1));
+    request.advice_index = Some(0);
+    assert!(simulate(c, TODAY, &request).unwrap().advice.is_none());
+    request.purchases.clear();
+    request.advice_index = None;
     currencies::set_rate(c, TODAY, "USD", "RUB", "90.4").unwrap();
     currencies::set_rate(c, SECOND, "USD", "RUB", "95").unwrap();
     let writes = c.total_changes();

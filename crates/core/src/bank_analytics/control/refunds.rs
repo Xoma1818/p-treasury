@@ -42,8 +42,7 @@ pub struct Refund {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
-    // Здесь всегда полная точность. С карточкой банка сверяем только
-    // выбранный вариант, отбрасывая копейки один раз в самом конце.
+    // Для таблицы сохраняем полную точность независимо от вида карточек.
     pub income: i64,
     pub expense: i64,
     pub after_expense: i64,
@@ -54,6 +53,8 @@ pub struct Totals {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub result: ResultView,
+    pub other: Option<ResultView>,
+    pub other_after_gap: Option<i64>,
     pub with_transfers: Totals,
     pub without_transfers: Totals,
     pub after_gap: i64,
@@ -224,7 +225,7 @@ fn totals(mode: &Mode, reductions: &Reductions) -> Result<Totals> {
 }
 
 fn calculate(tx: &Connection, input: &Input, selected: &[String]) -> Result<Preview> {
-    let data = snapshot(tx, input)?;
+    let mut data = snapshot(tx, input)?;
     let mut refunds = candidates(tx, input, &data)?;
     let ids = selected.iter().collect::<BTreeSet<_>>();
     let mut found = BTreeSet::new();
@@ -250,11 +251,37 @@ fn calculate(tx: &Connection, input: &Input, selected: &[String]) -> Result<Prev
     } else {
         with_transfers.after_expense
     };
+    let after_gap = display_units(after, data.scale)? - input.expense;
+    // Обе пары используют одну транзакцию, один набор курсов и одни возвраты.
+    let (other, other_after_gap) = if let Some(pair) = &input.other {
+        let opposite = Input {
+            without_transfers: !input.without_transfers,
+            whole: pair.whole,
+            expense: pair.expense,
+            income: pair.income,
+            other: None,
+            ..input.clone()
+        };
+        data.scale = super::card_scale(tx, &opposite)?;
+        let amount = if opposite.without_transfers {
+            without_transfers.after_expense
+        } else {
+            with_transfers.after_expense
+        };
+        (
+            Some(comparison(tx, &opposite, &data, &refunds)?),
+            Some(display_units(amount, data.scale)? - pair.expense),
+        )
+    } else {
+        (None, None)
+    };
     let mut out = Preview {
         result,
+        other,
+        other_after_gap,
         with_transfers,
         without_transfers,
-        after_gap: display_units(after, data.scale)? - input.expense,
+        after_gap,
         refunds,
         revision: String::new(),
     };

@@ -10,7 +10,20 @@ use serde::Serialize;
 
 use crate::error::invalid;
 use crate::reports::{self, PeriodSummary};
-use crate::{currencies, time, Result};
+use crate::{currencies, habits, time, Result};
+
+/// Вклад числа покупок и среднего чека в изменение трат по категории.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendingChange {
+    pub count_a: i64,
+    pub count_b: i64,
+    pub average_a: Option<i64>,
+    pub average_b: Option<i64>,
+    pub frequency_effect: Option<i64>,
+    pub check_effect: Option<i64>,
+    pub other_effect: i64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +41,8 @@ pub struct CompareRow {
     pub percent: Option<i64>,
     /// `both`, `onlyA` (во втором периоде нет), `onlyB` (новое во втором).
     pub presence: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spending: Option<SpendingChange>,
     /// Подкатегории (только для сравнения по категориям).
     pub children: Vec<CompareRow>,
 }
@@ -64,6 +79,7 @@ fn row(key: String, name: String, first: Option<i64>, second: Option<i64>) -> Co
             (false, true) => "onlyB",
             _ => "both",
         },
+        spending: None,
         children: Vec::new(),
     }
 }
@@ -86,9 +102,10 @@ fn sums(
         _ => "a.id, a.name",
     };
     let base = currencies::base_currency(conn)?;
+    let mut rates = currencies::PeriodRates::new(&base);
     let mut stmt = conn.prepare(&format!(
         "SELECT {key}, t.date, t.amount, a.currency_code FROM txn_by_month t
-         JOIN accounts a ON a.id = t.account_id
+         CROSS JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type = ?1 AND t.date BETWEEN ?2 AND ?3"
     ))?;
     let rows = stmt.query_map(params![kind, from, to], |r| {
@@ -103,7 +120,7 @@ fn sums(
     let mut out: HashMap<String, (String, i64)> = HashMap::new();
     for r in rows {
         let (k, name, date, amount, cur) = r?;
-        match currencies::convert(conn, amount, &cur, &base, &date)? {
+        match rates.convert(conn, amount, &cur, &date)? {
             Some(v) => out.entry(k).or_insert((name, 0)).1 += v,
             None if !missing.contains(&cur) => missing.push(cur),
             None => {}
@@ -156,8 +173,32 @@ pub fn compare(
     }
     let mut missing = Vec::new();
     let mut rows = if by == "category" {
-        let ra = reports::by_category(conn, kind, a_from, a_to)?;
-        let rb = reports::by_category(conn, kind, b_from, b_to)?;
+        let (ra, rb, details) = if kind == "expense" {
+            habits::compare_categories(conn, (a_from, a_to), (b_from, b_to))?
+        } else {
+            (
+                reports::by_category(conn, kind, a_from, a_to)?,
+                reports::by_category(conn, kind, b_from, b_to)?,
+                Vec::new(),
+            )
+        };
+        let mut spending = details
+            .into_iter()
+            .map(|d| {
+                (
+                    d.category_id,
+                    SpendingChange {
+                        count_a: d.previous.count,
+                        count_b: d.current.count,
+                        average_a: d.previous.average,
+                        average_b: d.current.average,
+                        frequency_effect: d.frequency_effect,
+                        check_effect: d.check_effect,
+                        other_effect: d.other_effect,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
         for cur in ra.missing_rates.into_iter().chain(rb.missing_rates) {
             if !missing.contains(&cur) {
                 missing.push(cur);
@@ -169,7 +210,7 @@ pub fn compare(
                 .map(|i| (i.category_id.clone(), (i.name.clone(), i.amount)))
                 .collect()
         };
-        let children_a: HashMap<String, HashMap<String, (String, i64)>> = ra
+        let mut children_a: HashMap<String, HashMap<String, (String, i64)>> = ra
             .items
             .iter()
             .map(|i| (i.category_id.clone(), flat(&i.children)))
@@ -181,8 +222,19 @@ pub fn compare(
             .collect();
         let mut rows = merge(flat(&ra.items), flat(&rb.items));
         for r in &mut rows {
-            let ca = children_a.get(&r.key).cloned().unwrap_or_default();
-            let cb = children_b.remove(&r.key).unwrap_or_default();
+            r.spending = spending.remove(&r.key);
+            let mut ca = children_a.remove(&r.key).unwrap_or_default();
+            let mut cb = children_b.remove(&r.key).unwrap_or_default();
+            // Если подкатегории были лишь в одном периоде, второй период
+            // целиком относится к строке «без подкатегории».
+            if ca.is_empty() != cb.is_empty() && r.presence == "both" {
+                let name = format!("{} (без подкатегории)", r.name);
+                if ca.is_empty() {
+                    ca.insert(r.key.clone(), (name, r.a));
+                } else {
+                    cb.insert(r.key.clone(), (name, r.b));
+                }
+            }
             let mut ch = merge(ca, cb);
             sort(&mut ch);
             r.children = ch;
@@ -254,7 +306,7 @@ mod tests {
                 })
                 .unwrap()
         }
-        fn op(&self, date: &str, amount: i64, cat: &str, payee: &str, account: &str) {
+        fn op(&self, date: &str, amount: i64, cat: &str, payee: &str, account: &str) -> String {
             transactions::create(
                 self.db.conn(),
                 &TxnInput {
@@ -269,7 +321,7 @@ mod tests {
                     note: None,
                 },
             )
-            .unwrap();
+            .unwrap()
         }
         fn september_and_october(&self) {
             // Сентябрь: продукты 10 000, кафе 4 000, такси 2 000.
@@ -287,6 +339,130 @@ mod tests {
         rows.iter()
             .find(|r| r.name == name)
             .unwrap_or_else(|| panic!("нет строки {name}"))
+    }
+
+    fn two_months(conn: &Connection) -> Comparison {
+        compare(
+            conn,
+            "expense",
+            "category",
+            "2026-09-01",
+            "2026-09-30",
+            "2026-10-01",
+            "2026-10-31",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn direct_category_keeps_both_periods_and_excludes_children_in_journal() {
+        let f = Fx::new();
+        let conn = f.db.conn();
+        f.op("2026-09-10", 1200, "Транспорт", "Вокзал", &f.card);
+        f.op("2026-09-10", 300, "Такси", "Такси", &f.card);
+        f.op("2026-10-10", 850, "Транспорт", "Вокзал", &f.card);
+        let report = two_months(conn);
+        let parent = find(&report.rows, "Транспорт");
+        let own = find(&parent.children, "Транспорт (без подкатегории)");
+        assert_eq!((parent.a, parent.b), (1500, 850));
+        assert_eq!((own.a, own.b, own.presence), (1200, 850, "both"));
+        assert_eq!(find(&parent.children, "Такси").presence, "onlyA");
+        let filter = transactions::Filter {
+            compare_category: Some(own.key.clone()),
+            date_from: Some("2026-09-01".into()),
+            date_to: Some("2026-09-30".into()),
+            types: vec!["expense".into()],
+            counted: true,
+            ..Default::default()
+        };
+        let page = transactions::list(conn, &filter).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].amount, own.a);
+        let all = transactions::Filter {
+            compare_category: None,
+            category_id: Some(parent.key.clone()),
+            ..filter
+        };
+        assert_eq!(transactions::list(conn, &all).unwrap().total, 2);
+    }
+
+    #[test]
+    fn frequency_average_and_other_effects_reconcile_receipts_refunds_and_allocations() {
+        use crate::receipts::{self, PartInput, ReceiptInput};
+        use crate::refunds::{self, RefundInput};
+        let f = Fx::new();
+        let conn = f.db.conn();
+        f.op("2026-09-02", 10_001, "Питание", "Магазин", &f.card);
+        receipts::create_in(
+            conn,
+            &ReceiptInput {
+                account_id: f.card.clone(),
+                date: "2026-10-02".into(),
+                payee: Some("Магазин".into()),
+                total: 40_000,
+                parts: ["Магазины", "Рынки"]
+                    .map(|cat| PartInput {
+                        category_id: f.cat(cat),
+                        amount: 20_000,
+                        note: None,
+                    })
+                    .to_vec(),
+                note: None,
+                event_id: None,
+                tags: vec![],
+            },
+        )
+        .unwrap();
+        let long = f.op("2026-10-04", 30_000, "Магазины", "Магазин", &f.card);
+        transactions::set_spread(conn, &long, Some(3)).unwrap();
+        let of = f.op("2026-10-07", 5_000, "Питание", "Магазин", &f.card);
+        refunds::create(
+            conn,
+            &RefundInput {
+                of,
+                date: "2026-11-02".into(),
+                amount: 2_500,
+                account_id: None,
+                in_purchase_month: true,
+                note: None,
+            },
+        )
+        .unwrap();
+        let changes = conn.total_changes();
+        let report = two_months(conn);
+        let food = find(&report.rows, "Питание");
+        assert_eq!((food.a, food.b), (10_001, 52_500));
+        let stats = food.spending.as_ref().unwrap();
+        assert_eq!((stats.count_a, stats.count_b), (1, 3));
+        assert_eq!(
+            (stats.average_a, stats.average_b),
+            (Some(10_001), Some(25_000))
+        );
+        assert_eq!(stats.frequency_effect, Some(20_002));
+        assert_eq!(stats.check_effect, Some(44_997));
+        assert_eq!(stats.other_effect, -22_500);
+        assert_eq!(
+            stats.frequency_effect.unwrap() + stats.check_effect.unwrap() + stats.other_effect,
+            food.diff
+        );
+        assert_eq!(report.summary_b.expense, report.total_b);
+        assert_eq!(conn.total_changes(), changes);
+    }
+
+    #[test]
+    fn absent_baseline_and_missing_currency_do_not_fabricate_check_effects() {
+        let f = Fx::new();
+        let conn = f.db.conn();
+        f.op("2026-10-10", 100, "Транспорт", "Автобус", &f.card);
+        let report = two_months(conn);
+        let change = find(&report.rows, "Транспорт").spending.as_ref().unwrap();
+        assert_eq!((change.count_a, change.count_b), (0, 1));
+        assert_eq!((change.frequency_effect, change.check_effect), (None, None));
+        let foreign = accounts::create(conn, &input("Карта евро", "debit", "EUR", 0)).unwrap();
+        f.op("2026-09-15", 10_000, "Транспорт", "Билет", &foreign);
+        let partial = two_months(conn);
+        assert!(partial.missing_rates.iter().any(|c| c == "EUR"));
+        assert!(find(&partial.rows, "Транспорт").spending.is_none());
     }
 
     #[test]

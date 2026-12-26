@@ -261,6 +261,7 @@ export function Transactions() {
   if (f.budgetMonth) chips.push({ id: "chip-budget", label: `Бюджет · ${monthTitle(f.budgetMonth)}`, clear: () => set({ budgetMonth: undefined }) });
   if (f.accountId) chips.push({ id: "chip-account", label: accounts.find((a) => a.id === f.accountId)?.name ?? "Счёт", clear: () => set({ accountId: undefined }) });
   if (f.categoryId) chips.push({ id: "chip-category", label: categories.find((c) => c.id === f.categoryId)?.name ?? "Категория", clear: () => set({ categoryId: undefined }) });
+  if (f.compareCategory) chips.push({ id: "chip-category-direct", label: (categories.find((c) => c.id === f.compareCategory)?.name ?? "Категория") + " · без подкатегории", clear: () => set({ compareCategory: undefined }) });
   if (f.bankMode && f.bankCategory !== undefined) chips.push({
     id: "chip-bank-category", label: "По выписке · " + (f.bankCategory || "Без категории"), clear: () => set({ bankCategory: undefined }),
   });
@@ -436,7 +437,7 @@ export function Transactions() {
         {panelOpen && (
           <div className="filters-row" data-testid="filters-panel">
             <AccountSelect name="filterAccount" accounts={accounts} value={f.accountId ?? ""} onChange={(v) => set({ accountId: v || undefined })} placeholder="Все счета" />
-            <CategorySelect name="filterCategory" categories={categories} value={f.categoryId ?? ""} onChange={(v) => set({ categoryId: v || undefined })} placeholder="Все категории" />
+            <CategorySelect name="filterCategory" categories={categories} value={f.categoryId ?? f.compareCategory ?? ""} onChange={(v) => set({ categoryId: v || undefined, compareCategory: undefined })} placeholder="Все категории" />
             <select name="filterType" aria-label="Тип" value={allExceptTransfers ? "withoutTransfers" : f.types && f.types.length > 1 ? "multiple" : f.types?.[0] ?? ""} onChange={(e) => {
               const value = e.target.value;
               set(value === "withoutTransfers"

@@ -15,6 +15,15 @@ use std::collections::{BTreeMap, BTreeSet};
 mod refunds;
 pub use refunds::{confirm, preview, Preview};
 
+/// Дополнительная пара карточек для противоположного режима за те же даты.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardTotals {
+    pub whole: bool,
+    pub expense: i64,
+    pub income: i64,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
@@ -26,6 +35,7 @@ pub struct Input {
     pub whole: bool,
     pub expense: i64,
     pub income: i64,
+    pub other: Option<CardTotals>,
 }
 
 #[derive(Serialize, Debug)]
@@ -78,6 +88,26 @@ struct Snapshot {
     accounts: String,
 }
 
+fn card_scale(tx: &Connection, input: &Input) -> Result<i64> {
+    let scale = if input.whole {
+        10i64
+            .checked_pow(currencies::minor_units(tx, &input.currency)?)
+            .ok_or_else(super::sum_overflow)?
+    } else {
+        1
+    };
+    for v in [input.income, input.expense] {
+        safe(i128::from(v))?;
+        if v < 0 {
+            return invalid("Проверьте суммы банка");
+        }
+        if v % scale != 0 {
+            return invalid("Для сравнения с копейками включите точное сравнение");
+        }
+    }
+    Ok(scale)
+}
+
 fn snapshot(tx: &Connection, input: &Input) -> Result<Snapshot> {
     time::check_date(&input.from)?;
     time::check_date(&input.to)?;
@@ -86,24 +116,10 @@ fn snapshot(tx: &Connection, input: &Input) -> Result<Snapshot> {
         || input.to < input.from
         || input.accounts.is_empty()
         || input.accounts.iter().collect::<BTreeSet<_>>().len() != input.accounts.len()
-        || input.expense < 0
-        || input.income < 0
     {
         return invalid("Проверьте валюту, счета, даты и суммы банка");
     }
-    let scale = if input.whole {
-        10i64
-            .checked_pow(currencies::minor_units(tx, &base)?)
-            .ok_or_else(super::sum_overflow)?
-    } else {
-        1
-    };
-    for v in [input.income, input.expense] {
-        safe(i128::from(v))?;
-        if v % scale != 0 {
-            return invalid("Для сравнения с копейками включите точное сравнение");
-        }
-    }
+    let scale = card_scale(tx, input)?;
     for id in &input.accounts {
         accounts::head(tx, id)?;
     }
@@ -291,6 +307,7 @@ mod tests {
             currency: "RUB".into(),
             without_transfers: false,
             whole: true,
+            other: None,
             expense: 7800,
             income: 0,
         };
@@ -304,6 +321,7 @@ mod tests {
             currency: "RUB".into(),
             without_transfers: true,
             whole: false,
+            other: None,
             expense: 10051,
             income: 0,
         };
@@ -345,6 +363,7 @@ mod tests {
                     currency: "RUB".into(),
                     without_transfers: false,
                     whole,
+                    other: None,
                     expense,
                     income: 0,
                 },

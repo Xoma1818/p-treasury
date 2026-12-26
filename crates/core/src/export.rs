@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use rusqlite::Connection;
-use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
+use rust_xlsxwriter::{utility::cell_autofit_width, ExcelDateTime, Format, Workbook, Worksheet};
 
 use crate::error::invalid;
 use crate::transactions::{self, Filter, Txn};
@@ -61,9 +61,78 @@ fn xlsx_err(e: rust_xlsxwriter::XlsxError) -> Error {
     Error::Validation(format!("не удалось записать файл Excel: {e}"))
 }
 
+pub(crate) const STREAM_ROWS: usize = 4096;
+
+/// В потоковом режиме autofit() видит только последнюю строку. Сохраняем
+/// максимум ширины по каждому столбцу, пока пишем строки по порядку.
+pub(crate) struct SheetWidths(Option<Vec<u32>>);
+
+impl SheetWidths {
+    pub(crate) fn start(wb: &mut Workbook, large: bool) -> Result<(&mut Worksheet, Self)> {
+        if large {
+            let ws = wb.add_worksheet_with_constant_memory().map_err(xlsx_err)?;
+            Ok((ws, Self(Some(Vec::new()))))
+        } else {
+            Ok((wb.add_worksheet(), Self(None)))
+        }
+    }
+
+    pub(crate) fn text(&mut self, col: u16, text: &str) {
+        if self.0.is_some() {
+            // Длинный комментарий не должен раздвигать весь лист.
+            self.widen(col, cell_autofit_width(text).min(380));
+        }
+    }
+
+    pub(crate) fn widen(&mut self, col: u16, pixels: u32) {
+        if let Some(widths) = &mut self.0 {
+            let index = usize::from(col);
+            if widths.len() <= index {
+                widths.resize(index + 1, 84);
+            }
+            widths[index] = widths[index].max(pixels);
+        }
+    }
+
+    pub(crate) fn finish(self, ws: &mut Worksheet) -> Result<()> {
+        if let Some(widths) = self.0 {
+            for (col, width) in widths.into_iter().enumerate() {
+                ws.set_column_width_pixels(col as u16, width)
+                    .map_err(xlsx_err)?;
+            }
+        } else {
+            ws.autofit();
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn write_excel_file(
+    path: &Path,
+    fill: impl FnOnce(&mut Workbook) -> Result<()>,
+) -> Result<()> {
+    let tmp = path.with_extension("xlsx.part");
+    // rust_xlsxwriter 0.100 пишет XML потоковых листов во временные файлы.
+    // При заполнении диска библиотека может вызвать panic в write!/rewind.
+    // Книга собирается локально, исходный файл заменяем только после успеха.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut wb = Workbook::new();
+        fill(&mut wb)?;
+        wb.save(&tmp).map_err(xlsx_err)
+    }))
+    .map_err(|_| {
+        Error::Validation("Не удалось записать Excel. Проверьте свободное место на диске.".into())
+    })??;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Записать книгу `.xlsx`. Пишется во временный файл и переименовывается.
 pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
-    let mut wb = Workbook::new();
+    write_excel_file(path, |wb| write_sheets(wb, sheets))
+}
+
+fn write_sheets(wb: &mut Workbook, sheets: &[Sheet]) -> Result<()> {
     let bold = Format::new().set_bold();
     let date = Format::new().set_num_format("dd.mm.yyyy");
     let percent = Format::new().set_num_format("0%");
@@ -78,13 +147,14 @@ pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
         })
         .collect();
     for sheet in sheets {
-        let ws = wb.add_worksheet();
+        let (ws, mut widths) = SheetWidths::start(wb, sheet.rows.len() >= STREAM_ROWS)?;
         ws.set_name(&sheet.name).map_err(xlsx_err)?;
         let mut r = 0u32;
         if !sheet.headers.is_empty() {
             for (c, h) in sheet.headers.iter().enumerate() {
                 ws.write_string_with_format(0, c as u16, h, &bold)
                     .map_err(xlsx_err)?;
+                widths.text(c as u16, h);
             }
             ws.set_freeze_panes(1, 0).map_err(xlsx_err)?;
             r = 1;
@@ -95,12 +165,14 @@ pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
                 match cell {
                     Cell::Text(s) => {
                         ws.write_string(r, c, s).map_err(xlsx_err)?;
+                        widths.text(c, s);
                     }
                     Cell::Money(v, mu) => {
                         let mu = (*mu).min(4);
                         let n = *v as f64 / 10f64.powi(mu as i32);
                         ws.write_number_with_format(r, c, n, &money[mu as usize])
                             .map_err(xlsx_err)?;
+                        widths.widen(c, 168);
                     }
                     Cell::Percent(Some(p)) => {
                         ws.write_number_with_format(r, c, *p as f64 / 100.0, &percent)
@@ -113,17 +185,15 @@ pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
                     }
                     Cell::Int(n) => {
                         ws.write_number(r, c, *n as f64).map_err(xlsx_err)?;
+                        widths.widen(c, 152);
                     }
                     Cell::Percent(None) | Cell::Empty => {}
                 }
             }
             r += 1;
         }
-        ws.autofit();
+        widths.finish(ws)?;
     }
-    let tmp = path.with_extension("xlsx.part");
-    wb.save(&tmp).map_err(xlsx_err)?;
-    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -831,6 +901,34 @@ mod tests {
         )
         .unwrap();
         db
+    }
+
+    #[test]
+    fn streamed_excel_preserves_types_and_last_row_in_a_mixed_book() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Операции.xlsx");
+        let mut sheet = Sheet::new("Операции", &["Дата", "Получатель", "Сумма"]);
+        for n in 1..=STREAM_ROWS {
+            sheet.rows.push(vec![
+                Cell::Date("2026-10-05".into()),
+                Cell::text(format!("=Тест & <чек> № {n}")),
+                Cell::Money(-(n as i64), 2),
+            ]);
+        }
+        write_xlsx(&path, &[Sheet::new("Сводка", &["Малый лист"]), sheet]).unwrap();
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        let range = book.worksheet_range("Операции").unwrap();
+        assert_eq!(range.height(), STREAM_ROWS + 1);
+        let first = range.rows().nth(1).unwrap();
+        assert!(matches!(first[0], Data::DateTime(_)));
+        assert_eq!(first[1], Data::String("=Тест & <чек> № 1".into()));
+        assert_eq!(first[2], Data::Float(-0.01));
+        let last = range.rows().nth(STREAM_ROWS).unwrap();
+        assert_eq!(
+            last[1],
+            Data::String(format!("=Тест & <чек> № {STREAM_ROWS}"))
+        );
+        assert_eq!(last[2], Data::Float(-(STREAM_ROWS as f64) / 100.0));
     }
 
     #[test]

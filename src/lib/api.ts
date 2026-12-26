@@ -280,6 +280,8 @@ export interface Payoff {
 }
 
 export interface TxnFilter {
+  /** Строка отчёта без включения подкатегорий. */
+  compareCategory?: string;
   bankMode?: boolean;
   /** Точная категория из выписки. Пустая строка означает «Без категории». */
   bankCategory?: string;
@@ -371,6 +373,10 @@ export interface ComparePeriods {
 }
 
 export interface CompareRow {
+  spending?: {
+    countA: number; countB: number; averageA: number | null; averageB: number | null;
+    frequencyEffect: number | null; checkEffect: number | null; otherEffect: number;
+  } | null;
   key: string;
   name: string;
   a: number;

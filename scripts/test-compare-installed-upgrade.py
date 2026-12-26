@@ -68,6 +68,33 @@ class CompareUpgrade(unittest.TestCase):
                     verify(self.db, source, 48)
                 self.db.rollback()
 
+    def test_same_schema_48_new_history_cursor_only(self):
+        with closing(sqlite3.connect(":memory:")) as candidate:
+            candidate.deserialize(self.db.serialize(name="candidate"))
+            for n in (46, 47, 48):
+                sql, = (here.parent / "crates/core/migrations").glob(f"{n:04d}_*.sql")
+                candidate.executescript(sql.read_text(encoding="utf-8") + f"\nPRAGMA user_version={n};")
+            candidate.execute("INSERT INTO home_free_view VALUES(1,?)", ('{"at":{"free":700},"accounts":{}}',))
+            candidate.commit()
+            for name in ("original", "preinstall", "candidate"):
+                self.db.deserialize(candidate.serialize(), name=name)
+        verify(self.db, 48, 48, app_backup=True)
+        self.db.execute("""UPDATE candidate.home_free_view SET snapshot=json_set(
+            snapshot,'$.checkpoint',json('{"history":0,"tail":[1,"t"]}'))""")
+        verify(self.db, 48, 48, app_backup=True)
+        for sql in [
+            "UPDATE candidate.home_free_view SET snapshot=json_set(snapshot,'$.at.free',0)",
+            "UPDATE candidate.home_free_view SET snapshot=json_set(snapshot,'$.checkpoint.history',128)",
+            "UPDATE candidate.transactions SET amount=701",
+            "UPDATE preinstall.home_free_view SET snapshot='{}'",
+        ]:
+            self.db.execute("SAVEPOINT edit")
+            self.db.execute(sql)
+            with self.assertRaises(ValueError, msg=sql):
+                verify(self.db, 48, 48, app_backup=True)
+            self.db.execute("ROLLBACK TO edit")
+            self.db.execute("RELEASE edit")
+
     def test_free_view_after_restart(self):
         self.apply_salary_migration()
         for name in ("original", "saved", "preinstall"):

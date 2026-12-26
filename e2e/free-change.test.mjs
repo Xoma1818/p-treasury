@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { waitText, money } from "./app.mjs";
+import { waitCount, waitText, money } from "./app.mjs";
 import { byTest, capture, moneyBudget, press } from "./money-budget.mjs";
 
 test("Главная сравнивает только видимые суммы и отделяет поздние правки после перезапуска", async t => {
@@ -12,7 +12,8 @@ test("Главная сравнивает только видимые суммы
   let b = await home();
   await waitText(b, selector, /следующем просмотре/);
   await invoke("set_setting", { key: "hide_amounts", value: "1" });
-  await record({ type: "expense", accountId: ids.Карта, categoryId, amount: 10_001, date: day(-7), payee: "Кофе" });
+  const coffee = { type: "expense", accountId: ids.Карта, categoryId, amount: 10_001, date: day(-7), payee: "Кофе" };
+  const id = await record(coffee);
   b = await home();
   await b.$(byTest("home-free")).waitForDisplayed();
   assert.equal((await b.$$(selector)).length, 0);
@@ -25,5 +26,25 @@ test("Главная сравнивает только видимые суммы
   await waitText(b, selector, /Покупки/);
   await waitText(b, selector + " .free-change-total", money("42 499,99"));
   await capture(b, "pulse24-free-change");
+  assert.equal((await ledger()).items.length, 2);
+  const edits = '//*[@data-testid="free-change"]//summary[span="Поздние правки"]';
+  await press(b, edits);
+  const link = `${selector} button[data-txn-id="${id}"]`;
+  await waitText(b, link, /Кофе/);
+  await press(b, link);
+  await b.$('[role="dialog"][data-side] form.txn-editor').waitForDisplayed();
+  await b.keys("Escape");
+  await waitCount(b, '[role="dialog"]', 0);
+  await b.waitUntil(async () => await b.$(link).isFocused());
+  await invoke("update_transaction", { id, input: { ...coffee, amount: 12_003 } });
+  b = await home();
+  await waitText(b, selector, /С прошлого просмотра/);
+  await press(b, selector + " > details > summary");
+  await press(b, edits);
+  await waitText(b, link, /Кофе/);
+  await waitText(b, ".free-change-values", money("−100,01"));
+  await waitText(b, ".free-change-values", money("−120,03"));
+  await waitText(b, ".free-change-operations", money("−20,02"));
+  await capture(b, "pulse25-free-change");
   assert.equal((await ledger()).items.length, 2);
 });

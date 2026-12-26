@@ -45,6 +45,24 @@ fn edits_of_seen_rows_are_distinct_from_new_purchases_on_that_same_day() {
         .unwrap();
     add_item(db.conn(), "after", day, 777, false, false);
     let change = visit(&mut db, "2026-11-05");
+    let edits = change
+        .changes
+        .iter()
+        .find(|line| line.title == "Поздние правки")
+        .unwrap();
+    assert_eq!(edits.details.len(), 2);
+    let left = &edits.details[0].operations[0];
+    let right = &edits.details[1].operations[0];
+    assert_eq!(
+        (left.before, left.after, left.amount),
+        (Some(-10_000), None, 10_000)
+    );
+    assert_eq!(
+        (right.before, right.after, right.amount),
+        (None, Some(-20_000), -20_000)
+    );
+    assert_eq!(left.id.as_deref(), Some("seen"));
+    assert_eq!(right.id, left.id);
     let lines: BTreeMap<_, _> = change
         .changes
         .into_iter()
@@ -53,6 +71,118 @@ fn edits_of_seen_rows_are_distinct_from_new_purchases_on_that_same_day() {
     assert_eq!(lines["Покупки"], -777);
     assert_eq!(lines["Поздние правки"], -10_000);
     assert_eq!(change.delta, Some(-10_777));
+}
+
+#[test]
+fn history_uses_first_before_and_last_after_even_after_moving_into_current_window() {
+    let mut db = budget();
+    visit(&mut db, "2026-11-02");
+    let c = db.conn();
+    c.execute(
+        "UPDATE transactions SET date='2026-11-03', amount=30000 WHERE id='old'",
+        [],
+    )
+    .unwrap();
+    c.execute("UPDATE transactions SET amount=9999 WHERE id='old'", [])
+        .unwrap();
+    let shown = visit(&mut db, "2026-11-04");
+    assert_eq!(shown.changes.len(), 1);
+    assert_eq!(shown.changes[0].title, "Поздние правки");
+    assert_eq!(shown.delta, Some(1));
+    let details = &shown.changes[0].details[0];
+    assert_eq!(details.operations.len(), 1);
+    assert_eq!(details.remainder, None);
+    let edit = &details.operations[0];
+    assert_eq!(edit.id.as_deref(), Some("old"));
+    assert_eq!(
+        (edit.before, edit.after, edit.amount),
+        (Some(-10_000), Some(-9_999), 1)
+    );
+    assert!(visit(&mut db, "2026-11-04").changes.is_empty());
+}
+
+#[test]
+fn backdated_insert_and_deletion_use_actual_movements_and_only_existing_links() {
+    let mut db = budget();
+    let day = "2026-11-02";
+    visit(&mut db, day);
+    add_item(db.conn(), "late", "2026-10-25", 10_500, false, false);
+    db.conn()
+        .execute(
+            "UPDATE transactions SET amount=10001, payee='Чай' WHERE id='late'",
+            [],
+        )
+        .unwrap();
+    let added = visit(&mut db, day);
+    let op = &added.changes[0].details[0].operations[0];
+    assert_eq!(op.id.as_deref(), Some("late"));
+    assert_eq!(op.payee.as_deref(), Some("Чай"));
+    assert_eq!(
+        (op.before, op.after, op.amount),
+        (None, Some(-10_001), -10_001)
+    );
+    db.conn()
+        .execute("DELETE FROM transactions WHERE id='late'", [])
+        .unwrap();
+    let removed = visit(&mut db, day);
+    let op = &removed.changes[0].details[0].operations[0];
+    assert!(op.id.is_none());
+    assert_eq!(
+        (op.before, op.after, op.amount),
+        (Some(-10_001), None, 10_001)
+    );
+    assert_eq!(removed.delta, Some(10_001));
+}
+
+#[test]
+fn old_snapshot_preserves_totals_without_inventing_operation_details() {
+    let mut db = budget();
+    let day = "2026-11-02";
+    visit(&mut db, day);
+    db.conn()
+        .execute(
+            "UPDATE home_free_view SET snapshot=json_remove(snapshot,'$.checkpoint')",
+            [],
+        )
+        .unwrap();
+    db.conn()
+        .execute("UPDATE transactions SET amount=17555 WHERE id='old'", [])
+        .unwrap();
+    let change = visit(&mut db, day);
+    assert!(!change.reset);
+    assert_eq!(change.delta, Some(-7_555));
+    let detail = &change.changes[0].details[0];
+    assert!(detail.operations.is_empty());
+    assert_eq!(detail.remainder, Some(-7_555));
+    db.conn()
+        .execute("UPDATE transactions SET amount=17554 WHERE id='old'", [])
+        .unwrap();
+    let next = visit(&mut db, day);
+    assert_eq!(
+        next.changes[0].details[0].operations[0].before,
+        Some(-17_555)
+    );
+}
+
+#[test]
+fn bounded_drilldown_reconciles_every_cent_of_a_large_batch() {
+    let mut db = budget();
+    let day = "2026-11-02";
+    visit(&mut db, day);
+    for i in 0..103 {
+        add_item(db.conn(), &format!("t{i}"), day, 123, false, false);
+    }
+    let change = visit(&mut db, day);
+    let detail = &change.changes[0].details[0];
+    assert!(change.limited);
+    assert_eq!(detail.operations.len(), movements::LIMIT);
+    let shown: i64 = detail.operations.iter().map(|op| op.amount).sum();
+    assert_eq!(detail.remainder, Some(-369));
+    assert_eq!(shown + detail.remainder.unwrap(), -12_669);
+    assert_eq!(change.delta, Some(-12_669));
+    let again = visit(&mut db, day);
+    assert!(again.changes.is_empty());
+    assert!(!again.limited);
 }
 
 #[test]

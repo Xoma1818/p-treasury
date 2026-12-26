@@ -1,7 +1,7 @@
 //! В расходах учитываются доли и возвраты на отчётную дату. Для частоты,
 //! среднего чека и мелких трат нужна сама покупка на дату списания, один раз.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::Duration;
 use rusqlite::{params, Connection};
@@ -191,11 +191,13 @@ struct PeriodData {
     categories: BTreeMap<String, Category>,
     receipts: BTreeMap<String, Receipt>,
     accounts: BTreeSet<String>,
+    direct: HashMap<String, i64>,
 }
 
 enum SampleMode<'a> {
     Report,
     Categories,
+    Comparison,
     Goal(goal::Filter<'a>),
 }
 
@@ -221,7 +223,8 @@ fn collect(
     let mut stmt = conn.prepare(&format!(
         "SELECT t.date, t.amount, a.currency_code, COALESCE(c.parent_id, c.id),
                 COALESCE(p.name, c.name), t.id, t.split_id, t.payee, t.part,
-                t.spread_months IS NOT NULL, t.debt_id IS NOT NULL, tx.refund, tx.amount, t.account_id
+                t.spread_months IS NOT NULL, t.debt_id IS NOT NULL, tx.refund, tx.amount, t.account_id,
+                t.category_id
            FROM txn_by_month t JOIN transactions tx ON tx.id = t.id
            JOIN accounts a ON a.id = t.account_id
            JOIN categories c ON c.id = t.category_id
@@ -259,6 +262,9 @@ fn collect(
             missing.insert(currency);
             continue;
         };
+        if matches!(mode, SampleMode::Comparison) {
+            add(data.direct.entry(row.get(14)?).or_default(), value)?;
+        }
         let cat = data.categories.entry(group).or_default();
         if goal.is_none() {
             cat.name = row.get(4)?;
@@ -290,6 +296,16 @@ fn collect(
             value
         };
         add(&mut s.purchases, paid)?;
+        // В сравнении для обычной покупки достаточно счётчика. Храним
+        // только ключи разбитых чеков, чтобы не считать их дважды.
+        if matches!(mode, SampleMode::Comparison) {
+            if let Some(split) = row.get::<_, Option<String>>(6)? {
+                cat.receipts.insert(split);
+            } else {
+                s.count += 1;
+            }
+            continue;
+        }
         let id: String = row.get(5)?;
         let key = row
             .get::<_, Option<String>>(6)?
@@ -312,7 +328,7 @@ fn collect(
     }
     for cat in data.categories.values_mut() {
         let s = &mut cat.spending;
-        s.count = cat.receipts.len() as i64;
+        s.count += cat.receipts.len() as i64;
         s.average = (s.count > 0)
             .then(|| share(s.purchases, 1, s.count))
             .transpose()?;
@@ -320,6 +336,40 @@ fn collect(
             money(i128::from(s.total - s.purchases + s.refunds - s.interest))?;
     }
     Ok(data)
+}
+
+/// Произвольные отрезки из «Сравнения». Не сдвигаем даты и не загружаем
+/// календарь, подписки и детализацию всех платежей из «Привычек».
+pub(crate) fn compare_categories(
+    conn: &Connection,
+    a: (&str, &str),
+    b: (&str, &str),
+) -> Result<(
+    reports::CategoryReport,
+    reports::CategoryReport,
+    Vec<HabitCategory>,
+)> {
+    let base = currencies::base_currency(conn)?;
+    let period = |(from, to)| {
+        let mut missing = BTreeSet::new();
+        let mut data = collect(conn, from, to, &base, &mut missing, SampleMode::Comparison)?;
+        let report = reports::group_categories(
+            conn,
+            "expense",
+            base.clone(),
+            std::mem::take(&mut data.direct),
+            missing.into_iter().collect(),
+        )?;
+        Ok::<_, crate::Error>((report, data))
+    };
+    let (first, previous) = period(a)?;
+    let (second, current) = period(b)?;
+    let details = if first.missing_rates.is_empty() && second.missing_rates.is_empty() {
+        category_diffs(previous, current, 1, false, true)?
+    } else {
+        Vec::new()
+    };
+    Ok((first, second, details))
 }
 
 fn category_row(

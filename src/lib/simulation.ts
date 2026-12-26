@@ -27,8 +27,10 @@ export interface SimulationInput {
   baseCurrency: string;
   until?: string;
   purchases?: Charge[];
+  adviceIndex?: number;
   delayDays?: number;
   incomeCutPct?: number;
+  salary?: { original: DuePayment; amount: number };
   payment?: { original: DuePayment; amount: number };
   savings?: { change: Charge; original: PlannedDeposit | null };
   targetAccountId?: string;
@@ -68,10 +70,18 @@ export interface TransferPlan {
 export interface Simulation {
   forecast: AccountForecast;
   salaryDate: string | null;
+  salaries: DuePayment[];
   shiftedDate: string | null;
   payments: DuePayment[];
   deposits: PlannedDeposit[];
   purchaseTotal: number;
+  advice: {
+    maxPrice: number;
+    limitingDate: string;
+    affordableDate: string | null;
+    existingGap: Gap | null;
+    gapAccountId: string | null;
+  } | null;
   dailyImpact: DailyImpact | null;
   before: Outlook;
   after: Outlook;

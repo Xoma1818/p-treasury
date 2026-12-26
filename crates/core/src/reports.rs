@@ -216,6 +216,17 @@ pub fn by_category_in(
             None => {}
         }
     }
+    group_categories(conn, kind, base, by_cat, missing_rates)
+}
+
+/// Сравнение расходов получает те же суммы за один проход вместе с чеками.
+pub(crate) fn group_categories(
+    conn: &Connection,
+    kind: &str,
+    base: String,
+    by_cat: HashMap<String, i64>,
+    missing_rates: Vec<String>,
+) -> Result<CategoryReport> {
     let cats = categories::list(conn, true)?;
     let total: i64 = by_cat.values().sum();
     let mut items: Vec<CategoryItem> = Vec::new();

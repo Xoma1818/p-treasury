@@ -28,6 +28,7 @@ fn statement(path: &Path) -> (Storage, Input) {
         without_transfers: false,
         currency: "RUB".into(),
         whole: false,
+        other: None,
         expense: 81_135,
         income: 0,
     };
@@ -47,6 +48,35 @@ fn marks(c: &Connection) -> Vec<(String, bool)> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+}
+
+#[test]
+fn both_bank_cards_share_one_snapshot_and_have_independent_precision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, mut input) = statement(&dir.path().join("cards.csv"));
+    let c = db.conn_mut();
+    let ids = both(c, &input);
+    let changes = c.total_changes();
+    input.other = Some(super::super::CardTotals {
+        whole: true,
+        expense: 76_000,
+        income: 0,
+    });
+    let q = preview(c, input.clone(), ids.clone()).unwrap();
+    assert_eq!((q.result.expense_gap, q.after_gap), (14_040, 0));
+    let other = q.other.unwrap();
+    assert_eq!((other.expense_gap, other.income_gap), (14_100, 0));
+    assert_eq!(q.other_after_gap, Some(0));
+    assert!(other.hints.iter().any(|h| h.matches));
+    input.other.as_mut().unwrap().expense += 1;
+    assert!(preview(c, input.clone(), ids.clone()).is_err());
+    input.other.as_mut().unwrap().whole = false;
+    let exact = preview(c, input.clone(), ids.clone()).unwrap();
+    assert_eq!(exact.other_after_gap, Some(94));
+    assert!(confirm(c, input.clone(), ids.clone(), &q.revision, None).is_err());
+    input.other.as_mut().unwrap().income = -1;
+    assert!(preview(c, input, ids).is_err());
+    assert_eq!(changes, c.total_changes());
 }
 
 #[test]
@@ -242,6 +272,7 @@ fn split_purchase_uses_its_rate_and_credited_card_keeps_the_actual_date() {
         without_transfers: false,
         currency: "RUB".into(),
         whole: false,
+        other: None,
         expense: 7_150,
         income: 0,
     };

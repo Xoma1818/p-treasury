@@ -7,6 +7,7 @@ import { formatMoney } from "../lib/money";
 import type { Gap, Simulation, TransferPlan } from "../lib/simulation";
 import { DailyImpact } from "./DailyImpact";
 import { ErrorText } from "./Modal";
+import { SimulationChart } from "./SimulationChart";
 import "./Simulation.css";
 
 export function TransferSuggestion({ result, forecast }: { result: TransferPlan; forecast: AccountForecast }) {
@@ -63,8 +64,8 @@ export function FindTransfers({ plan, target, refreshing }: {
   </div>;
 }
 
-export function SimulationResult({ data, currency, basket }: {
-  data: Simulation; currency: Currency; basket?: boolean;
+export function SimulationResult({ data, currency, basket, compare }: {
+  data: Simulation; currency: Currency; basket?: boolean; compare?: boolean;
 }) {
   const { forecast, before, after, dailyImpact, transfers } = data;
   const code = useFine().code;
@@ -78,16 +79,28 @@ export function SimulationResult({ data, currency, basket }: {
     ? <>{formatDate(risk.date)}{risk.beforeInflows && " до зачислений"} · {id ? cardMoney(id, risk.amount) : money(risk.amount)}</>
     : "Нет";
   const risks = after.accounts.filter(a => a.firstGap).sort((a, b) => a.firstGap!.date.localeCompare(b.firstGap!.date));
+  const until = data.shiftedDate;
+  const earlyRisk = until && risks.find(a => a.firstGap!.date < until);
+  const earlyTotal = until && after.firstGap && after.firstGap.date < until ? after.firstGap : null;
   const incomplete = incompleteForecast(forecast);
   if (!forecast.accounts.length) return <p className="hint warn">В прогнозе нет денежных счетов. Выберите их во вкладке «Прогноз и „что если“».</p>;
   if (forecast.missingRates.length) return <p className="hint warn">Нет курса для {forecast.missingRates.join(", ")}. Добавьте курс и повторите расчёт.</p>;
   return <div className="sim-block purchase-result" data-testid="simulation-result">
     {basket && <strong>Покупки в расчёте · {money(data.purchaseTotal)}</strong>}
+    {compare && data.purchaseTotal > 0 && <strong data-testid="daily-charge-total">Разовые траты · {money(data.purchaseTotal)}</strong>}
     {incomplete && <p className="hint warn">Прогноз по счетам неполный. Проверьте счета, сверку и платежи без привязки.</p>}
+    {until && <section className="sim-block sim-advice" data-testid="daily-delay-summary">
+      <strong>До перенесённой зарплаты · по {formatDate(addDays(until, -1))} включительно</strong>
+      {earlyRisk && (!earlyTotal || earlyRisk.firstGap!.date <= earlyTotal.date)
+        ? <p className="warn">Первая нехватка на «{account(earlyRisk.id).name}» · {gap(earlyRisk.firstGap, earlyRisk.id)}</p>
+        : earlyTotal ? <p className="warn">Первая нехватка по всем счетам · {gap(earlyTotal)}</p>
+        : !incomplete && !transfers?.blockedCredits && <p className="plus">До зарплаты хватит на все включённые траты, платежи и резервы.</p>}
+      <p className="hint">Выплата учтена {formatDate(until)}. Ниже — прогноз до {formatDate(addDays(forecast.until, -1))}.</p>
+    </section>}
     {risks.map(a => <strong key={a.id} className="warn" data-testid="simulation-card-gap">
       «{account(a.id).name}» · первая нехватка {gap(a.firstGap, a.id)}
     </strong>)}
-    {!risks.length && !after.firstGap && !incomplete && <strong className="plus">На известные платежи и резервы хватит.</strong>}
+    {!risks.length && !after.firstGap && !incomplete && !transfers?.blockedCredits && <strong className="plus">На известные платежи и резервы хватит.</strong>}
     <table>
       <thead><tr><th scope="col">Все счета</th><th scope="col">Как сейчас</th><th scope="col">{basket ? "С корзиной" : "Что если"}</th></tr></thead>
       <tbody>
@@ -97,6 +110,7 @@ export function SimulationResult({ data, currency, basket }: {
       </tbody>
     </table>
     {dailyImpact && <DailyImpact impact={dailyImpact} money={money} />}
+    {compare && <SimulationChart data={data} money={money} minorUnits={currency.minorUnits} />}
     <p className="hint">Доступно сегодня с учётом будущих обязательств и без ожидаемых сегодня поступлений. В последующие дни учитываем зачисления по прогнозу.</p>
     <details>
       <summary>По счетам к {formatDate(addDays(forecast.until, -1))}</summary>

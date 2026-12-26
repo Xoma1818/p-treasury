@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "budget-app"
-version = "0.64.0"
+version = "0.65.0"
 dependencies = [
  "budget-core",
  "chrono",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "budget-core"
-version = "0.64.0"
+version = "0.65.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -3647,6 +3647,7 @@ version = "0.100.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c44904ffb6c57b148ffcc8ce3011c28bc49b97e1a8343b2d632283cd566e1393"
 dependencies = [
+ "tempfile",
  "zip 9.9.0",
 ]
 

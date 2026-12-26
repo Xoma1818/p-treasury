@@ -29,10 +29,11 @@ pub(super) fn credits(schedule: &[ScheduledItem]) -> Credits {
 /// Сначала снимаем все ожидаемые входящие переводы. Засчитываем их по
 /// цепочке, только когда у отправителя уже достаточно денег с учётом
 /// обязательств. Непокрытый перевод не появляется у получателя и позже.
-fn reliable_balances(
+pub(super) fn reliable_balances(
     forecast: &AccountForecast,
     cards: &[Series],
     credits: &Credits,
+    purchasing: Option<usize>,
 ) -> Result<(Vec<Series>, bool)> {
     let ids: HashMap<_, _> = forecast
         .accounts
@@ -46,6 +47,7 @@ fn reliable_balances(
     for (day, row) in cards[0].days.iter().enumerate() {
         let mut pending = Vec::new();
         let start = held.clone();
+        let mut purchase_limit = None;
         if let Some(transfers) = credits.get(&row.date) {
             for (sender, receivers) in transfers {
                 for (id, amount) in receivers {
@@ -57,17 +59,27 @@ fn reliable_balances(
                     }
                 }
             }
-            // Каждое зачисление освобождается максимум один раз.
+            // Сначала зачисляем всё, что не зависит от переводов с карты
+            // покупки. При цикле А → Б → А на А должна остаться сумма,
+            // позволяющая запустить первый перевод без денег от Б.
+            let mut defer = purchasing;
             loop {
                 let before = pending.len();
                 pending.retain(|&(i, j, amount)| {
-                    if i128::from(cards[i].days[day].free) < held[i] {
+                    if Some(i) == defer || i128::from(cards[i].days[day].free) < held[i] {
                         return true;
                     }
                     held[j] -= i128::from(amount);
                     false
                 });
                 if before == pending.len() {
+                    if let Some(i) = defer.take() {
+                        if pending.iter().any(|&(from, _, _)| from == i) {
+                            purchase_limit =
+                                Some(exact(i128::from(cards[i].days[day].free) - held[i])?);
+                            continue;
+                        }
+                    }
                     break;
                 }
             }
@@ -76,11 +88,15 @@ fn reliable_balances(
             let d = &card.days[day];
             let free = exact(i128::from(d.free) - held[i])?;
             blocked |= held[i] > 0;
+            let mut spendable = exact(i128::from(d.spendable) - start[i])?.min(free);
+            if purchasing == Some(i) {
+                spendable = spendable.min(purchase_limit.unwrap_or(spendable));
+            }
             results[i].push(super::DayBalance {
                 date: d.date.clone(),
                 free,
                 closing: exact(i128::from(d.closing) - held[i])?,
-                spendable: exact(i128::from(d.spendable) - start[i])?.min(free),
+                spendable,
             });
         }
     }
@@ -127,7 +143,7 @@ pub(super) fn plan(
     let (cards, blocked_credits) = if credits.is_empty() {
         (cards, false)
     } else {
-        adjusted = reliable_balances(forecast, cards, credits)?;
+        adjusted = reliable_balances(forecast, cards, credits, None)?;
         (adjusted.0.as_slice(), adjusted.1)
     };
     let index = if let Some(id) = requested {

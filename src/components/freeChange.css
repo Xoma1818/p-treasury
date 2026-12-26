@@ -45,6 +45,26 @@
 .free-change-line { padding-inline-start: 31px; font-size: .86rem; color: var(--muted); }
 .free-change-total { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 8px; font-weight: 650; }
 .free-change-body p { margin: 5px 8px; font-size: .86rem; }
+.free-change-operations {
+  list-style: none;
+  margin: 0 8px 8px clamp(8px, 6cqi, 32px);
+  padding: 0;
+  border-inline-start: 2px solid var(--border);
+  max-height: 16rem;
+  overflow: auto;
+  font-size: .87rem;
+}
+.free-change-operations li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 5px 8px;
+}
+.free-change-operations li > div { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.free-change-operations .link { text-align: start; white-space: normal; }
+.free-change-values { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); }
+.free-change-values .money { margin-left: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .free-change summary > svg { transition: transform 160ms ease-out; }
 }

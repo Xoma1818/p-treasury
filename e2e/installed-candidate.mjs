@@ -60,6 +60,11 @@ async function checkBudget() {
   await openSection(browser, "Счета");
   await waitText(browser, `//tr[@data-testid="account-row"][.//*[normalize-space()="${accountName}"]]`, money("2 600 ₽"));
   await openSection(browser, "Главная");
+  if (schema === 48 && (isOld || Number(sourceSchema) === 48)) {
+    // Дожидаемся записи снимка после покупки с обеих сторон перехода 48 → 48.
+    const { before } = await command("preview_purchase", {});
+    assert.ok(await command("observe_free_money", { expected: before }));
+  }
   const page = await command("list_transactions", { filter: { limit: 10 } });
   assert.equal(page.total, 1);
   assert.deepEqual(page.items.map(row => [row.accountId, row.payee, row.type, row.amount]),

@@ -10,6 +10,8 @@ use super::purchase::{self, exact, DailyImpact, Timeline};
 use super::{salary, AccountForecast, Horizon, Plan, LOOK_AHEAD_DAYS};
 use crate::{error::invalid, forecast::ScheduledItem, goals, time, Error, Result};
 
+mod advice;
+pub use advice::Advice;
 mod transfers;
 pub use transfers::TransferPlan;
 
@@ -30,10 +32,13 @@ pub struct SimulationInput {
     pub until: Option<String>,
     #[serde(default)]
     pub purchases: Vec<Charge>,
+    /// Индекс во включённых покупках, в том числе при одинаковых суммах.
+    pub advice_index: Option<usize>,
     #[serde(default)]
     pub delay_days: u8,
     #[serde(default)]
     pub income_cut_pct: u8,
+    pub salary: Option<Replacement>,
     pub payment: Option<Replacement>,
     pub savings: Option<Deposit>,
     pub target_account_id: Option<String>,
@@ -89,10 +94,12 @@ pub struct PlannedDeposit {
 pub struct Simulation {
     pub forecast: AccountForecast,
     pub salary_date: Option<String>,
+    pub salaries: Vec<Payment>,
     pub shifted_date: Option<String>,
     pub payments: Vec<Payment>,
     pub deposits: Vec<PlannedDeposit>,
     pub purchase_total: i64,
+    pub advice: Option<Advice>,
     pub daily_impact: Option<DailyImpact>,
     pub before: Outlook,
     pub after: Outlook,
@@ -224,6 +231,7 @@ struct Basis {
     changed: Option<Timeline>,
     credits: transfers::Credits,
     salary_date: Option<String>,
+    salaries: Vec<Payment>,
     shifted_date: Option<String>,
     payments: Vec<Payment>,
 }
@@ -232,8 +240,10 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
     if input.delay_days > 31 || input.income_cut_pct > 100 {
         return invalid("Выберите задержку до 31 дня и снижение дохода от 0 до 100 %");
     }
-    let edit_schedule =
-        input.delay_days != 0 || input.income_cut_pct != 0 || input.payment.is_some();
+    let edit_schedule = input.delay_days != 0
+        || input.income_cut_pct != 0
+        || input.payment.is_some()
+        || input.salary.is_some();
     if input.mode == Mode::Basket {
         if edit_schedule || input.savings.is_some() {
             return invalid("Для изменений платежей и доходов откройте сценарий по дням");
@@ -245,6 +255,7 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
             changed: None,
             credits: transfers::credits(&schedule),
             salary_date,
+            salaries: vec![],
             shifted_date: None,
             payments: vec![],
         });
@@ -273,6 +284,26 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
         .filter(|i| eligible(i, &plan.base))
         .map(payment)
         .collect::<Result<Vec<_>>>()?;
+    // Разные части зарплаты могут приходить на разные карты. Сумму меняем
+    // только у выбранного поступления в основной валюте, переносим все части.
+    let mut salaries = Vec::new();
+    let mut salary_index = None;
+    for &index in &payday {
+        let item = &schedule[index];
+        if salary_date.is_none() || item.currency != plan.base {
+            continue;
+        }
+        let salary = Payment {
+            date: item.date.clone(),
+            title: item.title.clone(),
+            account_id: item.account_id.clone(),
+            amount: exact(i128::from(item.amount))?,
+        };
+        if input.salary.as_ref().is_some_and(|s| s.original == salary) {
+            salary_index.get_or_insert(index);
+        }
+        salaries.push(salary);
+    }
     let original = purchase::timeline(conn, plan.clone(), until.clone(), None, &schedule, None)?;
     let changed = if edit_schedule {
         if let Some(replacement) = &input.payment {
@@ -302,6 +333,17 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
                 item.amount = exact((i128::from(item.amount) * remaining + 50) / 100)?;
             }
         }
+        // Точная сумма уже учитывает изменение дохода. К ней процентное
+        // снижение повторно не применяем.
+        if let Some(replacement) = &input.salary {
+            let Some(index) = salary_index else {
+                return invalid("Поступление изменилось. Выберите зарплату заново.");
+            };
+            if replacement.amount < 0 {
+                return invalid("Сумма зарплаты не может быть отрицательной");
+            }
+            schedule[index].amount = exact(i128::from(replacement.amount))?;
+        }
         Some(purchase::timeline(
             conn, plan, until, None, &schedule, None,
         )?)
@@ -313,6 +355,7 @@ fn prepare(conn: &Connection, mut plan: Plan<'_>, input: &SimulationInput) -> Re
         changed,
         credits: transfers::credits(&schedule),
         salary_date,
+        salaries,
         shifted_date,
         payments,
     })
@@ -420,11 +463,18 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     if today != input.today || plan.base != input.base_currency {
         return invalid("Дата или основная валюта изменилась. Обновите прогноз.");
     }
+    if input
+        .advice_index
+        .is_some_and(|i| input.mode != Mode::Basket || i >= input.purchases.len())
+    {
+        return invalid("Выберите включённую покупку в корзине");
+    }
     let Basis {
         original,
         changed,
         credits,
         salary_date,
+        salaries,
         shifted_date,
         payments,
     } = prepare(conn, plan, input)?;
@@ -463,15 +513,19 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
         None
     };
     let mut trial = changed.unwrap_or(original);
-    for charge in &input.purchases {
-        trial.total.add(&charge.date, "Покупка", -charge.amount)?;
-        trial
-            .book
-            .schedules
-            .get_mut(&charge.account_id)
-            .expect("счёт проверен")
-            .add(&charge.date, "Покупка", -charge.amount)?;
+    for (i, charge) in input.purchases.iter().enumerate() {
+        if Some(i) != input.advice_index {
+            apply_purchase(&mut trial, charge)?;
+        }
     }
+    let advice = if let Some(index) = input.advice_index {
+        let selected = &input.purchases[index];
+        let advice = advice::suggest(&trial, selected, &credits)?;
+        apply_purchase(&mut trial, selected)?;
+        advice
+    } else {
+        None
+    };
     if let Some(savings) = &input.savings {
         apply_savings(&mut trial, savings, &deposits)?;
     }
@@ -496,13 +550,25 @@ pub fn simulate(conn: &Connection, today: &str, input: &SimulationInput) -> Resu
     Ok(Simulation {
         forecast,
         salary_date,
+        salaries,
         shifted_date,
         payments,
         deposits,
         purchase_total,
+        advice,
         daily_impact,
         before,
         after,
         transfers,
     })
+}
+
+fn apply_purchase(trial: &mut Timeline, charge: &Charge) -> Result<()> {
+    trial.total.add(&charge.date, "Покупка", -charge.amount)?;
+    trial
+        .book
+        .schedules
+        .get_mut(&charge.account_id)
+        .expect("счёт проверен")
+        .add(&charge.date, "Покупка", -charge.amount)
 }

@@ -26,6 +26,7 @@ export type TxnFormState =
 
 /** Фильтр перехода в «Операции»; без дат — за всё время. */
 export interface TxnJump {
+  compareCategory?: string;
   subscription?: Pick<Subscription, "key" | "currencyCode">;
   /** Точная выборка чеков или платежей из отчёта на выбранную дату. */
   paymentIds?: string[];
@@ -63,7 +64,7 @@ export interface TxnJump {
 }
 
 export interface ReportContext {
-  comparison?: { periods: ComparePeriods; by: CompareBy; kind: CategoryKind; preset: number };
+  comparison?: { periods: ComparePeriods; by: CompareBy; kind: CategoryKind; preset: number; expanded?: string[] };
   showHiddenSubscriptions?: boolean;
   habits?: { categoryId?: string; fewerVisits?: number; smallLimit?: number };
   tab: "structure" | "months" | "balances" | "compare" | "fx" | "subs" | "year" | "tag" | "networth" | "habits";
@@ -175,7 +176,7 @@ export const useUi = create<UiState>((set, get) => ({
   bankOrigin: null,
   openBankOperations: (bankOrigin, paymentIds) => set({
     // В журнале нужны обе даты и обе карты, даже если зачисление за границами сверки.
-    txnFilter: { paymentIds, bankMode: true, bankWithoutTransfers: bankOrigin.input.withoutTransfers },
+    txnFilter: { paymentIds, bankMode: true, bankWithoutTransfers: bankOrigin.inspectWithoutTransfers ?? bankOrigin.input.withoutTransfers },
     section: "transactions", bankOrigin, operationReview: false,
     reportOrigin: null, dailyOrigin: null, balanceOrigin: null,
   }),
