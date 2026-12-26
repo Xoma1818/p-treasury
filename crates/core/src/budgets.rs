@@ -1840,8 +1840,8 @@ mod tests {
         assert_eq!(line(&b, "Питание").carried, 0, "перерасход не переносится");
         assert_eq!(b.planned_expense, 1_700_000, "перенос входит в план");
 
-        // Ноябрь: бюджета ещё нет — строк нет; после создания пришло 6 000.
-        let nov = create(f.db.conn_mut(), "2026-11", true).unwrap();
+        // При создании ноябрьского бюджета переносится 6 000.
+        create(f.db.conn_mut(), "2026-11", true).unwrap();
         let c = f.db.conn();
         assert_eq!(
             line(&get(c, "2026-11", "2026-11-01").unwrap(), "Подарки").carried,
@@ -1853,7 +1853,6 @@ mod tests {
             line(&get(c, "2026-11", "2026-11-01").unwrap(), "Подарки").carried,
             0
         );
-        let _ = nov;
     }
 
     #[test]

@@ -135,9 +135,10 @@ export async function start(dataDir = mkdtempSync(join(tmpdir(), "p-treasury-e2e
   // чтобы настоящие курсы не меняли суммы (cbr.test.mjs ставит свой сервер).
   const cbr = { PTREASURY_CBR_URL: "http://127.0.0.1:9/scripts/XML_daily.asp", NO_PROXY: "127.0.0.1,localhost" };
   const wv2 = {};
-  // Windows: msedgedriver напрямую (как его вызывает tauri-driver), с подробным журналом —
-  // если сессия не создаётся, его хвост объясняет почему.
-  const edgeLog = WIN && verboseDriver ? join(mkdtempSync(join(tmpdir(), "p-treasury-edgelog-")), "msedgedriver.log") : null;
+  // При сбое запуска нужен только конец журнала. Полный протокол каждой
+  // сессии занимал гигабайты и содержал ответы приложения.
+  let startupLog = "";
+  const capture = chunk => { startupLog = (startupLog + chunk).slice(-32_768); };
   const appArgs = args ?? [`--data-dir=${dataDir}`];
   // WebKit хранит личное меню вне SQLite. У каждой учебной базы свой профиль,
   // который сохраняется при перезапуске той же базы.
@@ -146,8 +147,10 @@ export async function start(dataDir = mkdtempSync(join(tmpdir(), "p-treasury-e2e
     if (WIN) await winCleanup();
     const childEnv = { ...process.env, ...cbr, ...wv2, ...webkitProfile, ...env };
     driver = WIN
-      ? spawn("msedgedriver", ["--port=4444", ...(edgeLog ? ["--verbose", `--log-path=${edgeLog}`] : [])], { stdio: ["ignore", "ignore", "inherit"], env: childEnv })
+      ? spawn("msedgedriver", ["--port=4444", ...(verboseDriver ? ["--verbose"] : [])],
+          { stdio: ["ignore", "ignore", verboseDriver ? "pipe" : "inherit"], env: childEnv })
       : spawn("tauri-driver", [], { stdio: ["ignore", "ignore", "inherit"], env: childEnv });
+    driver.stderr?.setEncoding("utf8").on("data", capture);
     await new Promise((r) => setTimeout(r, 1500));
     return remote({
       hostname: "127.0.0.1",
@@ -160,14 +163,6 @@ export async function start(dataDir = mkdtempSync(join(tmpdir(), "p-treasury-e2e
         : // `args: []` — запуск без своей папки данных (переносная версия).
           { "tauri:options": { application: bin, args: appArgs } },
     });
-  };
-  const edgeTail = () => {
-    if (!edgeLog) return "подробный журнал отключён для длительного замера";
-    try {
-      return readFileSync(edgeLog, "utf8").split(/\r?\n/).slice(-80).join("\n");
-    } catch (e) {
-      return `журнала нет: ${e.message}`;
-    }
   };
   const failureMark = winFailureMark(bin);
   if (WIN && existsSync(failureMark)) {
@@ -184,8 +179,8 @@ export async function start(dataDir = mkdtempSync(join(tmpdir(), "p-treasury-e2e
     browser = await open();
   } catch (e) {
     if (!WIN) throw e;
-    // Первый запуск WebView2 на чистой машине бывает дольше таймаута msedgedriver: одна повторная попытка.
-    console.error(`# сессия не создана (${e.message}); процессы: ${WIN_IMAGES.filter(winRunning).join(", ") || "нет"}; журнал msedgedriver:\n${edgeTail()}`);
+    const tail = verboseDriver ? startupLog.split(/\r?\n/).slice(-80).join("\n") : "подробный журнал отключён";
+    console.error(`# сессия не создана (${e.message}); процессы: ${WIN_IMAGES.filter(winRunning).join(", ") || "нет"}; журнал msedgedriver:\n${tail}`);
     await winCleanup();
     await winProbeDevtools(bin, { ...process.env, ...cbr, ...wv2, ...env });
     await winCleanup();
@@ -195,6 +190,9 @@ export async function start(dataDir = mkdtempSync(join(tmpdir(), "p-treasury-e2e
       // метка не обязательна
     }
     throw e;
+  } finally {
+    // Дальше только опустошаем канал, чтобы драйвер не ждал чтения.
+    driver?.stderr?.off("data", capture).resume();
   }
   // С 0.21 на Главной по умолчанию пять карточек. Старые сценарии проверяют все
   // карточки, поэтому включаем их (как у пользователя, который их включил);

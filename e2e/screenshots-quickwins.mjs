@@ -1,7 +1,7 @@
 // Снимки 0.16 «Быстрые победы» на примере данных, 1280 и 1920, тёмная и светлая темы:
 // node e2e/screenshots-quickwins.mjs <папка> (под xvfb-run -s "-screen 0 1920x1080x24").
 // Имена файлов — русские слова латиницей: 01-glavnaya-proverte-1280-temnaya.png и т. п.
-import { start, stop, resizeAppWindow, selectTheme, setDate } from "./app.mjs";
+import { start, stop, resizeAppWindow, selectTheme, setDate, openSection } from "./app.mjs";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -19,9 +19,7 @@ const pause = (ms = 600) => browser.pause(ms);
 // Нажатия через страницу: при большом окне WebKitWebDriver промахивается координатами.
 const js = (fn, ...args) => browser.execute(fn, ...args);
 const section = async (title) => {
-  await js(() => document.querySelector('[role="dialog"]') && document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  await js((t) => [...document.querySelectorAll("nav button")].find((b) => b.textContent.trim().startsWith(t))?.click(), title);
-  await browser.$(`//main//h1[normalize-space()="${title}"]`).waitForDisplayed({ timeout: 5000 });
+  await openSection(browser, title);
   await pause(800);
 };
 const button = (text, scope = "document") =>
@@ -71,7 +69,6 @@ try {
   for (const [size, w, h] of SIZES) {
     await resizeAppWindow(browser, w, h);
     for (const [themeName, theme] of THEMES) {
-      // Тема — кнопкой в боковом меню, как у пользователя.
       await selectTheme(browser, theme);
       await pause(400);
       let n = 0;

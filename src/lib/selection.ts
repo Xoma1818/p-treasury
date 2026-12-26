@@ -50,8 +50,3 @@ export function keepExisting(sel: SelState, known: Set<string>): SelState {
   const ids = new Set([...sel.ids].filter((id) => known.has(id)));
   return ids.size === sel.ids.size ? sel : { ids, anchor: sel.anchor };
 }
-
-/** «Выбрано 12: расходы 18 450 ₽, доходы 0 ₽, итог −18 450 ₽». */
-export function selectionTitle(count: number, selected: boolean) {
-  return selected ? `Выбрано ${count}` : `Найдено ${count}`;
-}

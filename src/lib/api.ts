@@ -1,6 +1,7 @@
 // Типизированный доступ к командам ядра. UI не пишет SQL и не знает о базе.
 import { invoke } from "./reconciledEdit";
-import { bankPreviewApi } from "./bankPreview";
+import type { BankPreview } from "./bankPreview";
+import type { BankScreen } from "./guidance";
 import { rememberSavedSetting } from "./settingsDirectory";
 import type { UiPalette } from "./look";
 import type { Theme } from "./theme";
@@ -2258,7 +2259,6 @@ export interface NetWorthHistory {
 export const isTauri = () => "__TAURI_INTERNALS__" in window;
 
 export const api = {
-  ...bankPreviewApi,
   observeFreeMoney: (expected: Pick<FreeMoney, "today" | "until" | "baseCurrency" | "free" | "liquid" | "paymentsTotal" | "inflowTotal" | "reservedTotal">) =>
     invoke<import("./freeView").Comparison | null>("observe_free_money", { expected }),
   simulateDays: (input: import("./simulation").SimulationInput) => invoke<import("./simulation").Simulation>("simulate_days", { input }),
@@ -2305,7 +2305,11 @@ export const api = {
     invoke<string | null>("adjust_balance", { id, actualBalance, date, note }),
   statementPreview: (input: StatementInput) => invoke<StatementRow[]>("statement_preview", { input }),
   completeStatement: (input: StatementInput) => invoke<void>("complete_statement", { input }),
-  compareBankScreen: (input: import("./guidance").BankScreen) =>
+  previewBankRefunds: (input: BankScreen, selected: string[]) =>
+    invoke<BankPreview>("preview_bank_refunds", { input, selected }),
+  confirmBankRefunds: (input: BankScreen, selected: string[], revision: string) =>
+    invoke<void>("confirm_bank_refunds", { input, selected, revision }),
+  compareBankScreen: (input: BankScreen) =>
     invoke<import("./guidance").BankMatch>("compare_bank_screen", { input }),
   dailyOutlook: (excluded?: string[]) => invoke<import("./guidance").Outlook>("daily_outlook", { excluded: excluded ?? null }),
   weeklyDigest: () => invoke<import("./guidance").Digest>("weekly_digest"),

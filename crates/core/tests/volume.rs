@@ -62,7 +62,7 @@ fn fill(db: &mut Storage) -> usize {
     settings::set(c, "onboarding_done", "1").unwrap();
     let card = accounts::create(c, &account("Карта", "debit", "RUB", 5_000_000)).unwrap();
     let cash = accounts::create(c, &account("Наличные", "cash", "RUB", 1_000_000)).unwrap();
-    let usd = accounts::create(c, &account("Вклад USD", "savings", "USD", 100_000)).unwrap();
+    accounts::create(c, &account("Вклад USD", "savings", "USD", 100_000)).unwrap();
     let cats = |kind: &str| -> Vec<String> {
         let mut st = c
             .prepare("SELECT id FROM categories WHERE kind = ?1 AND parent_id IS NULL")
@@ -175,7 +175,6 @@ fn fill(db: &mut Storage) -> usize {
         }
     }
     tx.commit().unwrap();
-    let _ = usd;
     // Бюджет на последний месяц с лимитами.
     let month = chrono::Local::now().format("%Y-%m").to_string();
     let budget = budgets::create(db.conn_mut(), &month, false).unwrap();
@@ -345,7 +344,7 @@ fn ten_years_of_records_stay_fast() {
     timed("Прогноз на 12 месяцев", sec, || {
         budget_core::forecast::forecast(c, &today, None).unwrap()
     });
-    // 7б/7в (тред 35): горизонт 5 лет, отбор отчётов, «Год», остатки дня,
+    // Горизонт 5 лет, отбор отчётов, «Год», остатки дня,
     // готовые фильтры, погашение долгов. Тег — на каждой десятой операции.
     timed("Прогноз на 60 месяцев", sec, || {
         budget_core::forecast::forecast_for(c, &today, None, 60).unwrap()
@@ -581,16 +580,13 @@ fn ten_years_of_records_stay_fast() {
         Duration::from_secs(5),
         || budget_core::csv_import::import(db.conn_mut(), &csv, true, None).unwrap(),
     );
-    let mut db = timed(
+    timed(
         "Восстановление из копии (проверка + обновление)",
         Duration::from_secs(10),
         || {
-            let mut db = db;
             db.restore_from(&dir.join("копия.db"), &opts).unwrap();
-            db
         },
     );
-    let _ = db.conn_mut();
     let size = std::fs::metadata(&path).unwrap().len()
         + std::fs::metadata(dir.join("budget.db-wal"))
             .map(|m| m.len())

@@ -1,6 +1,6 @@
 import { brandMark } from "../lib/brandMark";
 
-export function Brand({ large = false, iconOnly = false }: { large?: boolean; iconOnly?: boolean }) {
+export function Brand({ large = false }: { large?: boolean }) {
   const mark = brandMark();
   return (
     <div className={large ? "brand big" : "brand"} role="img" aria-label="Kazna">
@@ -8,7 +8,7 @@ export function Brand({ large = false, iconOnly = false }: { large?: boolean; ic
         <path d={mark.plate} fill="var(--palette-accent)" />
         <path d={mark.fold} fill="var(--palette-on-accent)" />
       </svg>
-      {!iconOnly && <span className="brand-wordmark" aria-hidden="true">Kazna</span>}
+      <span className="brand-wordmark" aria-hidden="true">Kazna</span>
     </div>
   );
 }

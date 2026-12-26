@@ -167,7 +167,6 @@
   --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--card));
   --accent-hover: color-mix(in srgb, var(--accent) 90%, var(--text));
   --accent-press: color-mix(in srgb, var(--accent) 78%, var(--text));
-  --accent-shadow: transparent;
 }
 
 :root:not([data-theme="dark"]):is(:not([data-accent]), [data-accent="lime"]) {
@@ -176,7 +175,6 @@
   --accent-hover: #375510;
   --accent-press: #2a410b;
   --on-accent: white;
-  --accent-shadow: transparent;
   --action: #b9ed77;
   --action-ink: #19260d;
   --action-hover: #aee266;
@@ -188,7 +186,6 @@
   --accent-hover: #c9fa88;
   --accent-press: #a5d95e;
   --on-accent: #18230f;
-  --accent-shadow: transparent;
 }
 :root[data-theme="dark"][data-accent="mint"] {
   --accent: #8ce5be;
@@ -211,7 +208,7 @@
   border-color: var(--border);
   border-radius: var(--radius);
 }
-.btn, .chip-btn, .tab, .icon-btn, .menu-item, .theme-switch button {
+.btn, .chip-btn, .tab, .icon-btn, .menu-item {
   border-radius: var(--control-radius);
 }
 :root .btn:not(.primary):not(.danger) {
@@ -230,7 +227,7 @@
 }
 :root .btn.primary:hover:not(:disabled) { background-color: var(--action-hover); border-color: var(--action-hover); }
 :root .btn.primary:active:not(:disabled) { background-color: var(--action-press); border-color: var(--action-press); }
-:root .tabs, :root .theme-switch {
+:root .tabs {
   border: 1px solid var(--border);
   border-radius: calc(var(--control-radius) + 2px);
 }
@@ -250,11 +247,12 @@
   background-color: var(--card);
 }
 .modal-head, .palette-foot { border-block-end: 1px solid var(--border); }
-.modal-head { padding-block-end: .65rem; gap: .65rem; }
+.modal-head { padding-block-end: .65rem; gap: 9px; }
+.modal-head h2 { flex: 1; min-width: 0; }
 .modal-head .icon-btn { background: var(--fill); }
 .modal.side { border-inline-start-color: var(--border-strong); }
 .menu-item:focus-visible, .menu-item:hover { background-color: var(--hover); }
-.modal .actions, .form-footer { flex-wrap: wrap; }
+.modal .actions { flex-wrap: wrap; }
 .wizard {
   background: radial-gradient(ellipse at 50% 0%, var(--fill-strong), transparent 65%), var(--bg);
 }
@@ -280,13 +278,9 @@
   .settings-topics > button[aria-selected="true"], .btn.primary { border-color: Highlight; }
 }
 
-.layout > .sidebar { border-inline-end: 1px solid var(--border); }
 .layout > .content { padding-inline: var(--page-gutter); }
 .screen-head > *, .screen-title > * { min-width: 0; }
 .screen-head, .btn-group { flex-wrap: wrap; }
-.sidebar .nav-item { gap: 9px; }
-.sidebar .nav-item.active { background: var(--accent-soft); }
-.sidebar .nav-item.active::before { display: block; left: -5px; width: 2px; border-radius: 2px; }
 
 /* Pointer feedback stays on the control. Rows and charts keep their geometry. */
 :where(button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]) {
@@ -299,19 +293,19 @@
   filter: brightness(.9);
 }
 
-:is(.btn, .tab, .nav-item, .nav-search, .icon-btn, .foot-btn, .chip-btn, .menu-item,
-  .settings-topics > button, .theme-switch > button):active:not(:disabled):not([aria-disabled="true"]) {
+:is(.btn, .tab, .icon-btn, .foot-btn, .chip-btn, .menu-item,
+  .settings-topics > button):active:not(:disabled):not([aria-disabled="true"]) {
   filter: brightness(.9);
   transition-duration: var(--motion-press);
 }
 .btn.primary:active:not(:disabled):not([aria-disabled="true"]) { filter: none; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-:is(.icon-btn, .foot-btn, .nav-search, .theme-switch > button):not(:disabled) {
+button:is(.icon-btn, .foot-btn):not(:disabled) {
   transition: background-color var(--motion-feedback) var(--ease), color var(--motion-feedback) var(--ease),
     transform var(--motion-feedback) var(--ease-selection), filter var(--motion-press) ease-out;
 }
-:is(.icon-btn, .foot-btn, .nav-search, .theme-switch > button):active:not(:disabled):not([aria-disabled="true"]) {
+button:is(.icon-btn, .foot-btn):active:not(:disabled):not([aria-disabled="true"]) {
   transform: none;
 }
 
@@ -329,16 +323,13 @@ input[type="range"]:active:not(:disabled)::-moz-range-thumb { transform: scale(1
 
 /* A decorative indicator follows the selected tab with no layout reads or event hooks. */
 @supports selector(:has(> button)) {
-  :is(.theme-switch, .motion-segments) {
+  .motion-segments {
     --segment-count: 3;
     --segment-pad: 3px;
     --segment-index: 0;
     position: relative;
     isolation: isolate;
     background: var(--fill);
-  }
-  .sidebar-foot .theme-switch { padding: var(--segment-pad); gap: 0; }
-  .motion-segments {
     display: inline-grid;
     grid-template-columns: repeat(var(--segment-count), minmax(0, 1fr));
     padding: var(--segment-pad);
@@ -347,10 +338,10 @@ input[type="range"]:active:not(:disabled)::-moz-range-thumb { transform: scale(1
   }
   .motion-segments:has(> button:nth-child(2):last-child) { --segment-count: 2; }
   .motion-segments:has(> button:nth-child(4):last-child) { --segment-count: 4; }
-  :is(.theme-switch, .motion-segments):has(> button:nth-child(2):is(.active, [aria-selected="true"], [aria-pressed="true"])) { --segment-index: 1; }
-  :is(.theme-switch, .motion-segments):has(> button:nth-child(3):is(.active, [aria-selected="true"], [aria-pressed="true"])) { --segment-index: 2; }
+  .motion-segments:has(> button:nth-child(2):is(.active, [aria-selected="true"], [aria-pressed="true"])) { --segment-index: 1; }
+  .motion-segments:has(> button:nth-child(3):is(.active, [aria-selected="true"], [aria-pressed="true"])) { --segment-index: 2; }
   .motion-segments:has(> button:nth-child(4):is(.active, [aria-selected="true"], [aria-pressed="true"])) { --segment-index: 3; }
-  :is(.theme-switch, .motion-segments):has(> button:is(.active, [aria-selected="true"], [aria-pressed="true"]))::before {
+  .motion-segments:has(> button:is(.active, [aria-selected="true"], [aria-pressed="true"]))::before {
     content: "";
     position: absolute;
     pointer-events: none;
@@ -362,8 +353,7 @@ input[type="range"]:active:not(:disabled)::-moz-range-thumb { transform: scale(1
     transform: translateX(calc(100% * var(--segment-index)));
     transition: transform var(--motion-selection) var(--ease-selection);
   }
-  :root .motion-segments > .tab:is(.active, :hover),
-  :root .theme-switch > button[aria-pressed="true"] { background: transparent; }
+  :root .motion-segments > .tab:is(.active, :hover) { background: transparent; }
   :root .motion-segments > .tab { white-space: normal; font-weight: 500; }
   :root .motion-segments > .tab.active:not(:focus-visible) { box-shadow: none; }
   :root .motion-segments > .tab:is(.active, [aria-selected="true"], [aria-pressed="true"]) { color: var(--text); }
@@ -371,18 +361,18 @@ input[type="range"]:active:not(:disabled)::-moz-range-thumb { transform: scale(1
 
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-press: 0ms; --motion-selection: 0ms; }
-  :root :is(.icon-btn, .foot-btn, .nav-search, .theme-switch > button):active { transform: none; }
+  :root button:is(.icon-btn, .foot-btn):active { transform: none; }
   input[type="range"]:active::-webkit-slider-thumb { transform: none; }
   input[type="range"]:active::-moz-range-thumb { transform: none; }
 }
 
 @media (forced-colors: active) {
   .btn:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
-  :is(.theme-switch, .motion-segments) > button:is(.active, [aria-selected="true"], [aria-pressed="true"]) {
+  .motion-segments > button:is(.active, [aria-selected="true"], [aria-pressed="true"]) {
     outline: 1px solid Highlight;
     outline-offset: -2px;
   }
-  :is(.theme-switch, .motion-segments) > button:focus-visible {
+  .motion-segments > button:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 1px;
   }
