@@ -29,7 +29,11 @@ pub(super) fn suggest(
         .iter()
         .position(|a| a.id == selected.account_id)
         .expect("карта покупки проверена");
-    let (total, mut cards) = project(trial)?;
+    let super::Projection {
+        full: total,
+        mut cards,
+        ..
+    } = project(trial, None)?;
     if !credits.is_empty() {
         cards = transfers::reliable_balances(plan, &cards, credits, Some(index))?.0;
     }

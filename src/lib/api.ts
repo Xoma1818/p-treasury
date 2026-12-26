@@ -1538,13 +1538,16 @@ export interface ImportRow {
   linkedTo: string | null;
   /** Возможных совпадений, которые попросят подтверждения. */
   maybe: number;
-  /** Одинаковые покупки в пересекающихся выписках, у которых отличается время банка. */
+  /** Возможный повтор с уточнённым временем или другим описанием банка. */
   timeConflict?: {
     canRemember?: boolean;
     remembered?: boolean;
     incomingStamp: string;
     existingStamp: string;
     existingStamps?: string[];
+    /** Если описания отличаются, каждому existingStamps[i] соответствует своё описание. */
+    existingPayees?: string[];
+    existingDeleted?: boolean[];
     payee: string;
   };
   /** Уже загружена расходом или доходом, а это перевод своих денег: станет переводом. */

@@ -25,7 +25,6 @@
   background: color-mix(in srgb, var(--accent) 6%, var(--card));
 }
 .sim-chart .sim-key b { font-weight: 600; }
-.sim-chart .sim-key span:last-child { color: var(--p-chosen-ink); }
 .sim-block .sim-scroll { max-height: min(45vh, 32rem); }
 .sim-scroll thead th {
   position: sticky;

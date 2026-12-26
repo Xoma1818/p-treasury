@@ -158,6 +158,9 @@ test("исчезнувшая категория и обе суммы откры�
 test("за одинаковое число дней не заходим в соседний месяц", async () => {
   await openCompare();
   await click(browser, "За одинаковое число дней");
+  await waitText(browser, '[data-testid="cmp-equal-days"]', /календарного месяца/);
+  assert.equal(await browser.$('[name="cmp1From"]').getValue(), prev(1));
+  assert.equal(await browser.$('[name="cmp2From"]').getValue(), iso(new Date(now.getFullYear(), now.getMonth(), 1)));
   const elapsed = Math.min(now.getDate(), new Date(now.getFullYear(), now.getMonth(), 0).getDate());
   await waitText(browser, '[data-testid="cmp-equal-days"]', new RegExp(`— ${elapsed}\\.`));
   assert.equal(await browser.$('[name="cmp1To"]').getValue(), prev(elapsed));

@@ -18,6 +18,7 @@ use crate::{money, rules, settings, Error, Result};
 
 mod discovery;
 pub mod late_refunds;
+mod overlap;
 pub(crate) mod own;
 pub(crate) mod roundings;
 pub(crate) use discovery::create_accounts;
@@ -1347,6 +1348,7 @@ fn known_transfer_sides(
         }
     }
     let mut found = HashMap::new();
+    let mut unmatched = Vec::new();
     for (i, op) in ops.iter().enumerate().filter(|(i, _)| own(*i)) {
         let Some((account, amount)) = accounts[i].zip(amounts[i]) else {
             continue;
@@ -1364,6 +1366,33 @@ fn known_transfer_sides(
                 && overrides.get(&op.line).is_none_or(|id| id == other)
         }) {
             found.insert(i, sides.swap_remove(pos));
+        } else if op.source_stamp.is_some() && op.bank_transfer && !overrides.contains_key(&op.line)
+        {
+            unmatched.push((i, key));
+        }
+    }
+    // В выписке с меньшим числом счетов банк меняет формулировку
+    // перевода. Сначала отдаём приоритет точным совпадениям всего файла.
+    if !unmatched.is_empty() {
+        let included: HashSet<_> = accounts.iter().flatten().map(|a| a.id.as_str()).collect();
+        let mut unique = HashMap::new();
+        for (i, key) in unmatched {
+            unique
+                .entry(key)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
+        }
+        for (key, i) in unique {
+            let Some(i) = i else { continue };
+            let [(id, other)] = by_stamp[&key].as_slice() else {
+                continue;
+            };
+            if included.contains(other.as_str())
+                || !overlap::paired_alias(conn, id, &key.0, other, &ops[i], times)?
+            {
+                continue;
+            }
+            found.insert(i, (id.clone(), other.clone()));
         }
     }
     Ok(found)
@@ -2609,9 +2638,14 @@ fn mark_repeats(
             });
     }
     for (stamp_rank, exact_only) in [(0, true), (0, false), (1, true), (1, false)] {
+        if bank == Bank::Tbank && stamp_rank == 0 && !exact_only {
+            // Сначала точное имя из файла, затем спорные описания. Иначе
+            // правило переименования может скрыть вторую покупку.
+            overlap::mark_changed_descriptions(conn, parsed, ops, times, &seen, &extra.refunds)?;
+        }
         for ((row, matches), op) in parsed.iter_mut().zip(&candidates).zip(ops) {
             let Some(input) = &row.input else { continue };
-            if matches.is_empty() {
+            if matches.is_empty() || row.row.time_conflict.is_some() {
                 continue;
             }
             let used = seen.entry(input.account_id.clone()).or_default();
@@ -2638,7 +2672,10 @@ fn mark_repeats(
             let Some(input) = row.input.as_ref() else {
                 continue;
             };
-            if input.kind != "expense" || row.row.transfer_group.is_some() {
+            if row.row.time_conflict.is_some()
+                || input.kind != "expense"
+                || row.row.transfer_group.is_some()
+            {
                 continue;
             }
             row.row.time_conflict = shifted_purchase(
@@ -2741,6 +2778,8 @@ fn shifted_purchase(
     Ok(Some(crate::csv_import::TimeConflict {
         existing_stamp,
         existing_stamps,
+        existing_payees: Vec::new(),
+        existing_deleted: Vec::new(),
         incoming_stamp: stamp.clone(),
         remembered: false,
         can_remember: false,
@@ -2967,6 +3006,34 @@ mod tests {
             in_analytics: None,
         });
         (db, account, category, ops)
+    }
+
+    #[test]
+    fn differing_bank_description_precedes_rename_rule_even_after_delete() {
+        use crate::csv_import;
+        let (mut db, account, _, _) = coffee_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("банк.csv");
+        let data="Имя счёта;Дата операции;Сумма операции;Валюта операции;Статус;Категория;Описание;Учёт в аналитике\nКарта;20.10.2026 10:11:12;-500;RUB;Ок;Кофе;Coffee;Да\n";
+        fs::write(&path, data).unwrap();
+        csv_import::import(db.conn_mut(), &path, false, Some(&account)).unwrap();
+        let id: String = db
+            .conn()
+            .query_row("SELECT id FROM transactions", [], |row| row.get(0))
+            .unwrap();
+        fs::write(&path, data.replace(";Coffee;", ";Coffee B;")).unwrap();
+        for deleted in [false, true] {
+            if deleted {
+                crate::transactions::delete(db.conn(), &id).unwrap();
+            }
+            let p = csv_import::preview(db.conn(), &path, Some(&account)).unwrap();
+            assert!(!p.rows[0].duplicate);
+            let conflict = p.rows[0].time_conflict.as_ref().unwrap();
+            assert_eq!(conflict.existing_deleted, [deleted]);
+            assert_eq!(conflict.existing_payees, ["Coffee"]);
+            assert_eq!(conflict.payee, "Coffee B");
+            assert!(csv_import::import(db.conn_mut(), &path, false, Some(&account)).is_err());
+        }
     }
 
     fn coffee_input(account: &str, category: &str) -> TxnInput {

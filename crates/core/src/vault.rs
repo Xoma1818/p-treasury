@@ -89,6 +89,7 @@ fn migrate_default_with(
 pub const HISTORY: &str = "Копии";
 pub const EXCEL: &str = "Excel";
 pub const ALL_DATA: &str = "Все данные.xlsx";
+const RESTORE_BOOK_LIMIT: u64 = 128 * 1024 * 1024;
 pub const README: &str = "Прочти меня.txt";
 /// Первый лист «Всех данных»: версия программы и схемы.
 const INFO_SHEET: &str = "О файле";
@@ -449,7 +450,7 @@ fn readme() -> String {
          *.{EXT}       полная копия всех данных. Из неё переносят данные на другой компьютер.\r\n\
          {HISTORY}\\          прошлые копии (хранятся последние, сколько выбрано в Настройках).\r\n\
          {EXCEL}\\            те же данные в Excel для просмотра. «{ALL_DATA}» — запасной путь:\r\n\
-         \x20                 из него программа восстановит данные, если копии нет.\r\n\r\n\
+         \x20                 предел восстановления 128 МиБ. Сверьте дату сохранения на листе «О файле».\r\n\r\n\
          Как перенести на другой компьютер\r\n\
          ---------------------------------\r\n\
          1. Установите Kazna на новом компьютере.\r\n\
@@ -466,10 +467,12 @@ fn readme() -> String {
 fn write_excel(conn: &Connection, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     let mut failed = Vec::new();
-    let mut attempt = |file: &str, r: Result<()>| {
-        if r.is_err() {
-            failed.push(file.to_string());
-        }
+    let mut attempt = |file: &str, r: Result<()>| match r {
+        Ok(()) => {}
+        Err(Error::Validation(reason)) => failed.push(format!("{file} — {reason}")),
+        Err(_) => failed.push(format!(
+            "{file} — проверьте доступ к файлу и закройте его в Excel"
+        )),
     };
     attempt(
         "Операции.xlsx",
@@ -487,10 +490,7 @@ fn write_excel(conn: &Connection, dir: &Path) -> Result<()> {
     if failed.is_empty() {
         Ok(())
     } else {
-        invalid(format!(
-            "не обновлены файлы Excel: {} (возможно, они открыты в Excel; обновятся в следующий раз)",
-            failed.join(", ")
-        ))
+        invalid(format!("Не обновлены файлы Excel. {}", failed.join(". ")))
     }
 }
 
@@ -552,7 +552,23 @@ fn xlsx_err(e: rust_xlsxwriter::XlsxError) -> Error {
 /// «Все данные.xlsx»: лист «О файле» и по листу на таблицу, в первой строке
 /// имена столбцов. Целые длиннее 15 цифр хранятся десятичным текстом.
 pub fn write_all_data(conn: &Connection, path: &Path) -> Result<()> {
-    export::write_excel_file(path, |wb| write_tables(conn, wb))
+    write_restorable_book(conn, path, RESTORE_BOOK_LIMIT)
+}
+
+fn write_restorable_book(conn: &Connection, path: &Path, limit: u64) -> Result<()> {
+    export::write_excel_file(
+        path,
+        |wb| write_tables(conn, wb),
+        |part| {
+            if fs::metadata(part)?.len() > limit {
+                return invalid(format!(
+                    "размер книги превышает предел восстановления {} МиБ. Для восстановления выберите копию .{EXT}.",
+                    limit / (1024 * 1024)
+                ));
+            }
+            Ok(())
+        },
+    )
 }
 
 fn write_tables(conn: &Connection, wb: &mut Workbook) -> Result<()> {
@@ -638,11 +654,10 @@ type Rows = Vec<Vec<calamine::Data>>;
 /// буфер, даже если исходник в облачной папке успели заменить.
 fn excel_bytes(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
-    const LIMIT: u64 = 128 * 1024 * 1024;
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
+    file.take(RESTORE_BOOK_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > RESTORE_BOOK_LIMIT {
         return invalid(
             "Книга Excel превышает 128 МиБ. Выберите копию бюджета. Текущий бюджет сохранён.",
         );
@@ -1378,6 +1393,23 @@ mod tests {
         column.primary_key = false;
         column.not_null = true;
         assert!(book_integer(None, &column, "t", 2).is_err());
+    }
+
+    #[test]
+    fn oversized_book_keeps_previous_restore_point() {
+        let db = Storage::open_in_memory().unwrap();
+        sample(db.conn());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(ALL_DATA);
+        write_all_data(db.conn(), &path).unwrap();
+        let previous = fs::read(&path).unwrap();
+        settings::set(db.conn(), "autobackup_keep", "2").unwrap();
+        // Уменьшаем порог только для этой записи, чтобы не создавать 128 МиБ.
+        let err = write_restorable_book(db.conn(), &path, 1).unwrap_err();
+        assert!(err.to_string().contains(".ptreasury"));
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert!(!path.with_extension("xlsx.part").exists());
+        inspect_excel(&path).unwrap();
     }
 
     #[test]

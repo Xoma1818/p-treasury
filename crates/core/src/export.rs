@@ -110,6 +110,7 @@ impl SheetWidths {
 pub(crate) fn write_excel_file(
     path: &Path,
     fill: impl FnOnce(&mut Workbook) -> Result<()>,
+    validate: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let tmp = path.with_extension("xlsx.part");
     // rust_xlsxwriter 0.100 пишет XML потоковых листов во временные файлы.
@@ -123,13 +124,17 @@ pub(crate) fn write_excel_file(
     .map_err(|_| {
         Error::Validation("Не удалось записать Excel. Проверьте свободное место на диске.".into())
     })??;
+    if let Err(error) = validate(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
     fs::rename(&tmp, path)?;
     Ok(())
 }
 
 /// Записать книгу `.xlsx`. Пишется во временный файл и переименовывается.
 pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
-    write_excel_file(path, |wb| write_sheets(wb, sheets))
+    write_excel_file(path, |wb| write_sheets(wb, sheets), |_| Ok(()))
 }
 
 fn write_sheets(wb: &mut Workbook, sheets: &[Sheet]) -> Result<()> {

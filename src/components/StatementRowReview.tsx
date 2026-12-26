@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { BankImportDecision, ImportRow, MatchSide } from "../lib/api";
 import { formatDate } from "../lib/dates";
+import { changedDescription, statementDescription } from "../lib/importRowExplanation";
 import { HIDDEN_AMOUNT } from "../lib/money";
 import { useCurrencies } from "../lib/queries";
 import { Modal } from "./Modal";
@@ -29,13 +30,16 @@ export function validStatementChoice(choice: BankImportDecision | undefined, mat
 
 function decisionSummary(row: ImportRow, decision: BankImportDecision) {
   if (decision.action === "rememberSkip") return "Повтор не изменит остаток. При следующей загрузке того же файла выбор можно пересмотреть.";
+  if (decision.action === "skip" && changedDescription(row)) return "Журнал и остаток не изменятся. Эту строку пропустим в текущей загрузке.";
   if (decision.action === "skip") return row.timeConflict
     ? "Сохраним прежнюю покупку без изменений. Эту строку пропустим в текущей загрузке."
     : "Эта строка не изменит учёт.";
   if (decision.action === "link") return row.rounding
     ? "Покупка уже записана. Добавим только перевод округления в Инвесткопилку."
     : "Строка подтвердит проведённую операцию. Повторного движения по счёту не будет.";
-  if (row.rounding) return "Добавим покупку и перевод округления в Инвесткопилку.";
+  if (row.rounding) return changedDescription(row)
+    ? "Добавим операцию и перевод округления в Инвесткопилку."
+    : "Добавим покупку и перевод округления в Инвесткопилку.";
   return "Добавим отдельную операцию.";
 }
 
@@ -50,8 +54,11 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
   const sign = row.type === "Расход" ? "−" : row.type === "Доход" ? "+" : "";
   const fullTransfer = bank && row.type === "Перевод";
   const conflict = row.timeConflict;
+  const different = changedDescription(row);
+  const previous = conflict?.existingStamps?.length ? conflict.existingStamps : conflict ? [conflict.existingStamp] : [];
   const canLink = bank && !fullTransfer && !conflict;
-  const decision = validStatementChoice(choice, matches, used, canLink);
+  const decision = choice?.action === "rememberSkip" && !conflict?.canRemember
+    ? undefined : validStatementChoice(choice, matches, used, canLink);
   const hiddenMoney = <><span aria-hidden="true">{HIDDEN_AMOUNT}</span><span className="sr-only">Сумма скрыта</span></>;
   const amount = sign ? sign + row.amount.replace(/^[+−-]/, "") : row.amount;
   const shownAmount = showAmounts ? `${amount} ${currencySymbol ?? ""}`.trim() : hiddenMoney;
@@ -62,31 +69,35 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
         <header className="statement-review-entry">
           <div>
             <span className="muted small">{conflict && "В новой выписке · "}Строка {row.line} · {row.unpairedOwnTransfer ? "Свой перевод" : row.type}</span>
-            <h3 ref={heading} tabIndex={-1}>{conflict?.payee || row.payee || row.category || row.type}</h3>
+            <h3 ref={heading} tabIndex={-1}>{different
+              ? statementDescription(row, showAmounts) : conflict?.payee || row.payee || row.category || row.type}</h3>
             <div>{conflict ? statementTime(conflict.incomingStamp) : formatDate(row.date)} · {row.account}</div>
             {showAmounts && row.sourceNote && <div className="hint">{row.sourceNote}</div>}
           </div>
           <strong className="statement-review-amount">{shownAmount}</strong>
         </header>
-        {conflict && (conflict.existingStamps ?? [conflict.existingStamp]).map((stamp, index, list) => (
+        {conflict && previous.map((stamp, index, list) => (
           <div className="statement-review-entry" key={index} data-testid="statement-previous">
             <div>
-              <span className="muted small">В прошлой выписке{list.length > 1 && ` · Покупка ${index + 1}`}</span>
-              <h3>{conflict.payee}</h3>
+              <span className="muted small">В прошлой выписке{list.length > 1 && ` · ${different ? "Операция" : "Покупка"} ${index + 1}`}</span>
+              {conflict.existingDeleted?.[index] && <span className="hint"> · Удалена из журнала</span>}
+              <h3>{different ? statementDescription(row, showAmounts, index) : conflict.payee}</h3>
               <div>{statementTime(stamp)} · {row.account}</div>
             </div>
             <strong className="statement-review-amount">{shownAmount}</strong>
           </div>
         ))}
         <fieldset>
-          <legend>{conflict ? "Это повтор или новая покупка?" : "Как учесть строку?"}</legend>
-          <p className="hint">{conflict
+          <legend>{different ? "Это повтор или новая операция?" : conflict ? "Это повтор или новая покупка?" : "Как учесть строку?"}</legend>
+          <p className="hint">{different
+            ? "Счёт, дата, время и сумма совпадают. В новой выписке другое описание."
+            : conflict
             ? "Счёт, дата, сумма и описание совпадают. Время отличается на одну секунду."
             : fullTransfer
             ? "Совпали оба счёта, направление и суммы перевода, но отличаются даты. Если это тот же перевод, пропустите строку."
             : bank ? "Совпали счёт и сумма операции или её стороны. Сравните даты и получателей." : "Совпали счёт, дата и сумма."}</p>
           {conflict && row.rounding && <p className="hint">
-            Округление в Инвесткопилку {showAmounts ? `${row.rounding} ${currencySymbol ?? ""}`.trim() : hiddenMoney} добавим только вместе с новой покупкой.
+            Округление в Инвесткопилку {showAmounts ? `${row.rounding} ${currencySymbol ?? ""}`.trim() : hiddenMoney} добавим только вместе с новой {different ? "операцией" : "покупкой"}.
           </p>}
           {!conflict && matches.map((s, index) => {
             const credit = s.type === "transfer" && s.toAccountId === row.accountId && s.toAmount != null && !!s.toCurrency;
@@ -120,7 +131,7 @@ export function StatementRowReview({ row, currencySymbol, matches, bank, showAmo
           {!conflict && row.maybe > matches.length && <p className="hint">Показаны ближайшие варианты. Если нужной записи здесь нет, строку можно пропустить.</p>}
           <label className="statement-review-option">
             <input type="radio" name="statement-choice" value="add" checked={decision?.action === "add"} onChange={() => onChoose({ action: "add" })} />
-            <span>{conflict ? "Добавить как новую покупку" : "Добавить отдельную операцию"}</span>
+            <span>{different ? "Добавить как новую операцию" : conflict ? "Добавить как новую покупку" : "Добавить отдельную операцию"}</span>
           </label>
           <label className="statement-review-option">
             <input type="radio" name="statement-choice" value="skip" checked={decision?.action === "skip"} onChange={() => onChoose({ action: "skip" })} />

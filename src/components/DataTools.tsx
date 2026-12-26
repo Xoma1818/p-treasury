@@ -4,7 +4,7 @@ import { FileUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type BankImportDecision, type CsvMapping, type ImportPreview, type ImportRow, type ImportSaved } from "../lib/api";
 import { CsvProfileEditor } from "./CsvProfileEditor";
-import { groupImportProblems, importProblem, importRowExplanation, transferPartnerLine } from "../lib/importRowExplanation";
+import { changedDescription, groupImportProblems, importProblem, importRowExplanation, statementDescription, transferPartnerLine } from "../lib/importRowExplanation";
 import { ImportHistoryDialog, MatchesDialog, StatementMatchSide } from "./ImportHistory";
 import { ImportRefundChoices } from "./ImportRefundChoices";
 import { formatDate, monthBounds, today } from "../lib/dates";
@@ -136,7 +136,7 @@ function importActionLabel(add: number, link: number, convert: number) {
 function previewRowStatus(row: ImportRow, bank: boolean, mapped: boolean, showAmounts: boolean, accountMessages: ReadonlySet<string>, decision?: BankImportDecision) {
   if (decision?.action === "rememberSkip") return row.timeConflict?.remembered ? "Повтор. Применён ваш выбор для этого файла." : "Повтор. Запомним для этого файла.";
   if (row.timeConflict && decision?.action === "skip") return "Повтор. Пропустим эту строку.";
-  if (row.timeConflict && decision?.action === "add") return "Добавим как новую покупку.";
+  if (row.timeConflict && decision?.action === "add") return changedDescription(row) ? "Добавим как новую операцию." : "Добавим как новую покупку.";
   if (decision?.action === "link") return "Свяжем с выбранной операцией.";
   if (decision?.action === "add") return "Добавим отдельную операцию.";
   if (decision?.action === "skip") return "Пропустим в этой загрузке.";
@@ -656,7 +656,8 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
               {preview.toTransfers > 0 && <div><span>Исправить переводы</span><strong>{preview.toTransfers}</strong></div>}
               {preview.errors > 0 && <div><span>С ошибками</span><strong>{preview.errors}</strong></div>}
               {unresolved > 0 && <p role="status">Требуют решения: {unresolved}
-                {remaining.some(row => row.timeConflict) && " · Есть покупки с разницей в одну секунду."}
+                {remaining.some(changedDescription) && " · Есть операции с совпадающими временем и суммой, но разными описаниями."}
+                {remaining.some(row => row.timeConflict && !changedDescription(row)) && " · Есть покупки с разницей в одну секунду."}
               </p>}
               {reviewRows.some(r => r.timeConflict?.remembered && decisions[r.line]?.action === "rememberSkip") &&
                 <p className="hint">Для повторов применён ваш выбор из прошлой загрузки этого файла. Его можно пересмотреть.</p>}
@@ -665,7 +666,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                   <select name="statementReviewLine" value="" disabled={pending || saving} onChange={(e) => setReviewLine(Number(e.target.value))}>
                     <option value="" disabled>Выберите строку</option>
                     {reviewRows.filter((r) => decisions[r.line]).map((r) => (
-                      <option value={r.line} key={r.line}>Строка {r.line} · {r.payee || r.category || r.type} · {decisions[r.line].action === "link" ? "связать" : decisions[r.line].action === "add" ? "добавить" : "пропустить"}</option>
+                      <option value={r.line} key={r.line}>Строка {r.line} · {statementDescription(r, showAmounts) || r.category || r.type} · {decisions[r.line].action === "link" ? "связать" : decisions[r.line].action === "add" ? "добавить" : "пропустить"}</option>
                     ))}
                   </select>
                 </label>
@@ -734,7 +735,7 @@ export function ImportDialog({ onClose, initialPath, saveGuard: suppliedSaveGuar
                     </td>
                     {(preview.bank || activeMapping) && (
                       <td className="import-payee">
-                        {r.payee}
+                        {statementDescription(r, showAmounts)}
                         {showAmounts && r.sourceNote && <div className="muted">{r.sourceNote}</div>}
                       </td>
                     )}

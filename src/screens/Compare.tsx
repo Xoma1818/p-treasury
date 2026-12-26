@@ -48,12 +48,12 @@ export function Compare({ restored, openOperations }: { restored?: ComparisonVie
   // своему ключу. Ручные даты и вернувшийся из журнала вид не перезаписываем.
   const pair = useQuery({
     queryKey: ["comparePair", preset, current, day],
-    enabled: !!current && !custom && preset >= 0,
+    enabled: (!!current || !!sameDays) && !custom && preset >= 0,
     queryFn: async () => {
+      if (sameDays) return equalDays(day);
       const [, k, back] = PRESETS[preset];
       const [b, a] = await Promise.all([api.reportPeriod(k, current!.month), api.reportPeriod(k, shiftMonth(current!.month, -back))]);
-      const full = { aFrom: a.start, aTo: a.end, bFrom: b.start, bTo: b.end };
-      return sameDays ? equalDays(full, day) : full;
+      return { aFrom: a.start, aTo: a.end, bFrom: b.start, bTo: b.end };
     },
   });
   const periods = custom ?? pair.data;
@@ -99,7 +99,7 @@ export function Compare({ restored, openOperations }: { restored?: ComparisonVie
         )}
         {periods && !valid && <p className="error">Конец периода раньше начала.</p>}
         {periods && sameDays && <p className="hint" data-testid="cmp-equal-days">
-          С начала каждого бюджетного месяца · дней в сравнении — {periodDays(periods.bFrom, periods.bTo)}.
+          С начала каждого календарного месяца · дней в сравнении — {periodDays(periods.bFrom, periods.bTo)}.
           {periods.bTo < day && " Прошлый месяц короче, поэтому последние дни текущего месяца пропущены."}
         </p>}
         {periods && !sameDays && periods.bTo >= day && periods.bFrom <= day && (

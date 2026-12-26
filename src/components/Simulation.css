@@ -81,6 +81,18 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.sim-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 12px;
+}
+.sim-windows .sim-block {
+  align-content: start;
+  gap: 6px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sim-windows .sim-block + .sim-block { background: var(--card); }
 .sim-advice {
   background: var(--accent-soft);
   padding: 12px 14px;

@@ -54,6 +54,11 @@ pub struct TimeConflict {
     pub(crate) fingerprint: Option<String>,
     pub existing_stamp: String,
     pub existing_stamps: Vec<String>,
+    /// Другие подписи банка при том же времени. Порядок соответствует existing_stamps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub existing_payees: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub existing_deleted: Vec<bool>,
     pub incoming_stamp: String,
     pub payee: String,
     // Включены в контрольный отпечаток плана, но не нужны окну.
@@ -85,7 +90,7 @@ pub struct Row {
     pub linked_to: Option<String>,
     /// Возможных совпадений, которые попросят подтверждения.
     pub maybe: usize,
-    /// Возможный повтор покупки, если Т-Банк уточнил время на секунду.
+    /// Возможный повтор при уточнении времени или описания операции.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_conflict: Option<TimeConflict>,
     /// Строка уже загружена расходом или доходом, а это перевод своих денег:
@@ -1957,7 +1962,7 @@ fn apply_parsed(
         ));
     }
     // Не меняем даже временно счета и категории, пока не решены все
-    // расхождения времени. Это важно и при загрузке «без строк с ошибками».
+    // расхождения времени и описания. Это важно и при загрузке «без строк с ошибками».
     if parsed.iter().any(|p| {
         p.row.time_conflict.is_some()
             && !matches!(

@@ -16,25 +16,17 @@ const row = (name: string, a: number, b: number): CompareRow => ({
 
 describe("сравнение периодов", () => {
   const pair = { aFrom: "2025-11-25", aTo: "2025-12-24", bFrom: "2025-12-25", bTo: "2026-01-24" };
-  it("сравнивает равное число дней бюджетного месяца с обеими границами", () => {
-    expect(equalDays(pair, "2025-12-25")).toEqual({ ...pair, aTo: pair.aFrom, bTo: pair.bFrom });
-    expect(equalDays(pair, "2026-01-12")).toEqual({ ...pair, aTo: "2025-12-13", bTo: "2026-01-12" });
-    expect(periodDays(pair.bFrom, "2026-01-12")).toBe(19);
-    expect(equalDays(pair, "2026-01-24")).toEqual({ ...pair, bTo: "2026-01-23" });
-  });
-
   it.each([
-    ["2026-01-29", "2026-02-27", "2026-02-28", "2026-03-28", "2026-01-31"],
-    ["2026-01-30", "2026-02-27", "2026-02-28", "2026-03-29", "2026-02-01"],
-    ["2026-01-31", "2026-02-27", "2026-02-28", "2026-03-30", "2026-02-02"],
-    ["2024-01-31", "2024-02-28", "2024-02-29", "2024-03-30", "2024-02-02"],
-  ])("перенос старта с %s на конец февраля", (aFrom, aTo, bFrom, bTo, last) => {
-    const p = { aFrom, aTo, bFrom, bTo };
-    const short = equalDays(p, bFrom === "2024-02-29" ? "2024-03-02" : "2026-03-02");
-    expect(short.aTo).toBe(last);
-    const full = equalDays(p, bTo);
-    expect(periodDays(full.aFrom, full.aTo)).toBe(periodDays(full.bFrom, full.bTo));
-    expect(full.aTo < full.bFrom && full.bTo <= bTo).toBe(true);
+    ["2026-01-01", "2025-12-01", "2026-01-01"],
+    ["2026-01-12", "2025-12-12", "2026-01-12"],
+    ["2026-03-31", "2026-02-28", "2026-03-28"],
+    ["2024-03-31", "2024-02-29", "2024-03-29"],
+    ["2026-12-26", "2026-11-26", "2026-12-26"],
+    ["2026-12-31", "2026-11-30", "2026-12-30"],
+  ])("с первого числа календарного месяца по %s с учётом длины прошлого", (day, aTo, bTo) => {
+    const p = equalDays(day);
+    expect(p).toEqual({ aFrom: aTo.slice(0, 8) + "01", aTo, bFrom: day.slice(0, 8) + "01", bTo });
+    expect(periodDays(p.aFrom, p.aTo)).toBe(periodDays(p.bFrom, p.bTo));
   });
 
   it("каждая колонка ведёт к своему периоду и точной строке журнала", () => {

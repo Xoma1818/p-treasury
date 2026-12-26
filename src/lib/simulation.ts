@@ -48,6 +48,12 @@ export interface Outlook {
   accounts: { id: string; closing: number; free: number; firstGap: Gap | null }[];
 }
 
+export interface SalaryWindow {
+  before: Outlook;
+  after: Outlook;
+  purchaseTotal: number;
+}
+
 export interface TransferPlan {
   targetAccountId: string;
   blockedCredits: boolean;
@@ -70,6 +76,7 @@ export interface TransferPlan {
 export interface Simulation {
   forecast: AccountForecast;
   salaryDate: string | null;
+  delay: { main: SalaryWindow; extra: SalaryWindow } | null;
   salaries: DuePayment[];
   shiftedDate: string | null;
   payments: DuePayment[];

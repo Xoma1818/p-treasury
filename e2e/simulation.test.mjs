@@ -82,11 +82,21 @@ test("корзина учитывается один раз, произволь�
   await press(browser, byTest("daily-submit"));
   const shortage = await waitText(browser, byTest("daily-delay-summary"), money("200 ₽"));
   assert.ok(shortage.includes(localDate(b.day(3))) && shortage.includes(localDate(b.day(5))));
+  const main = await waitText(browser, byTest("daily-main-summary"), /резервы хватит/);
+  assert.ok(main.includes(localDate(b.day(1))) && !main.includes(localDate(b.day(3))));
+  assert.ok(!main.includes("нехватка") && !shortage.includes("Разовые траты"));
+  await waitText(browser, byTest("daily-main-summary"), money("300 ₽"));
   await waitText(browser, byTest("daily-charge-total"), money("300 ₽"));
   await waitText(browser, byTest("simulation-tip"), money("−200 ₽"));
+  const legend = await browser.execute(() => Array.from(
+    document.querySelectorAll('[data-testid="simulation-tip"] span'), el => getComputedStyle(el).color));
+  assert.equal(legend.length, 2);
+  assert.equal(legend[0], legend[1]);
   await waitText(browser, byTest("simulation-days") + " tbody tr:nth-child(6) td:nth-child(3)", money("700 ₽"));
   await capture(browser, "daily-basket");
   const graph = await browser.$('[data-testid="simulation-chart"] [role="slider"]');
+  await browser.$(byTest("daily-main-summary")).scrollIntoView({ block: "center" });
+  await capture(browser, "pulse25-periods");
   await graph.scrollIntoView({ block: "center" });
   await browser.execute(target => target.focus(), graph);
   await browser.keys("Home");

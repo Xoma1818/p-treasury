@@ -1,5 +1,5 @@
 import type { CategoryKind, CompareBy, ComparePeriods, CompareRow } from "./api";
-import { addDays } from "./dates";
+import { addDays, monthBounds } from "./dates";
 import type { TxnJump } from "./store";
 
 /** ISO без времени разбирается в UTC. Переход на летнее время не меняет счёт дней. */
@@ -7,11 +7,12 @@ export function periodDays(start: string, end: string): number {
   return (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1;
 }
 
-/** Границы обоих бюджетных месяцев уже получены из ядра. Не захватываем
- * следующий месяц, даже если в феврале меньше дней, чем в марте. */
-export function equalDays(p: ComparePeriods, today: string): ComparePeriods {
-  const count = Math.min(periodDays(p.aFrom, p.aTo), periodDays(p.bFrom, today < p.bTo ? today : p.bTo));
-  return { ...p, aTo: addDays(p.aFrom, count - 1), bTo: addDays(p.bFrom, count - 1) };
+/** У этой пары всегда календарные границы, независимо от дня начала бюджета. */
+export function equalDays(today: string): ComparePeriods {
+  const [bFrom] = monthBounds(today);
+  const [aFrom, last] = monthBounds(addDays(bFrom, -1));
+  const count = Math.min(periodDays(aFrom, last), periodDays(bFrom, today));
+  return { aFrom, aTo: addDays(aFrom, count - 1), bFrom, bTo: addDays(bFrom, count - 1) };
 }
 
 export type CompareSide = "a" | "b";

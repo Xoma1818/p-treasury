@@ -180,6 +180,67 @@ fn basket_does_not_spend_today_pending_money_or_hide_a_gap_on_another_card() {
 }
 
 #[test]
+fn delay_splits_payments_and_purchases_at_both_boundaries_but_carries_balances() {
+    let db = Storage::open_in_memory().unwrap();
+    let c = db.conn();
+    crate::categories::seed_defaults(c).unwrap();
+    let card = acc(c, "Карта", "debit", 100_000);
+    reserve(c, &card, SECOND, 5_000);
+    planned(c, "expense", SECOND, &card, 20_000);
+    planned(c, "income", THIRD, &card, 80_000);
+    planned(c, "expense", THIRD, &card, 70_000);
+    let writes = c.total_changes();
+    let mut request = input(Mode::Scenario);
+    request.purchases = vec![
+        charge(&card, TODAY, 10_000),
+        charge(&card, THIRD, 2_100),
+        charge(&card, "2026-11-04", 1),
+        charge(&card, PAYDAY, 100_000),
+    ];
+    let normal = simulate(c, TODAY, &request).unwrap();
+    assert!(normal.delay.is_none());
+    request.delay_days = 2;
+    let sim = simulate(c, TODAY, &request).unwrap();
+    let split = sim.delay.unwrap();
+    // 1–2 ноября. Платёж и покупка в день прежней зарплаты входят только
+    // в задержку, дефицит 5 ноября — только в полный прогноз.
+    assert_eq!(split.main.purchase_total, 10_000);
+    assert_eq!(split.main.after.days.len(), 2);
+    assert_eq!(split.main.after.days[1].date, SECOND);
+    assert_eq!(split.main.before.days[0].available, 75_000);
+    assert_eq!(split.main.after.days[0].available, 65_000);
+    assert_eq!(split.main.after.accounts[0].closing, 70_000);
+    assert_eq!(split.main.after.accounts[0].free, 65_000);
+    assert!(split.main.after.first_gap.is_none());
+    assert!(split.main.after.accounts[0].first_gap.is_none());
+    // 3–4 ноября. Пришли с остатком 65 000 после резерва. Без задержки
+    // к концу 3 ноября было бы 75 000 + 80 000 − 70 000.
+    assert_eq!(split.extra.purchase_total, 2_101);
+    assert_eq!(split.extra.after.days.len(), 2);
+    assert_eq!(split.extra.before.days[0].available, 85_000);
+    assert!(split.extra.before.first_gap.is_none());
+    assert_eq!(split.extra.after.days[0].free, -7_100);
+    assert_eq!(split.extra.after.days[1].date, "2026-11-04");
+    let gap = split.extra.after.first_gap.unwrap();
+    assert_eq!((gap.date.as_str(), gap.amount), (THIRD, 7_100));
+    let account = &split.extra.after.accounts[0];
+    assert_eq!(account.first_gap.as_ref().unwrap().amount, 7_100);
+    assert_eq!((account.closing, account.free), (-2_101, -7_101));
+    assert_eq!(sim.purchase_total, 112_101);
+    assert_eq!(sim.after.days[4].free, -27_101);
+    assert_eq!(sim.after.days[4].free, normal.after.days[4].free);
+
+    // Если до прежней зарплаты ушли в минус, этот минус тоже переносится.
+    request.purchases[0].amount = 90_000;
+    let negative = simulate(c, TODAY, &request).unwrap().delay.unwrap();
+    assert_eq!(negative.main.after.first_gap.unwrap().amount, 15_000);
+    let gap = negative.extra.after.first_gap.unwrap();
+    assert_eq!((gap.date.as_str(), gap.amount), (THIRD, 87_100));
+    assert_eq!(negative.extra.after.accounts[0].free, -87_101);
+    assert_eq!(c.total_changes(), writes);
+}
+
+#[test]
 fn scenario_overrides_one_salary_once_and_includes_purchases_during_the_delay() {
     let db = Storage::open_in_memory().unwrap();
     let c = db.conn();
@@ -238,6 +299,14 @@ fn delayed_salary_moves_only_the_pending_part_today_and_preserves_the_next_payda
     let sim = simulate(c, TODAY, &request).unwrap();
     assert_eq!(sim.salary_date.as_deref(), Some(TODAY));
     assert_eq!(sim.shifted_date.as_deref(), Some("2026-11-06"));
+    let split = sim.delay.as_ref().unwrap();
+    assert!(split.main.after.days.is_empty());
+    assert!(split.main.before.accounts.is_empty());
+    assert!(split.main.after.first_gap.is_none());
+    assert_eq!(split.main.purchase_total, 0);
+    assert_eq!(split.extra.after.days.len(), 5);
+    assert_eq!(split.extra.after.days[0].date, TODAY);
+    assert_eq!(split.extra.after.days[4].free, 210_000);
     assert_eq!(sim.before.days[0].free, 160_000);
     assert_eq!(sim.after.days[0].free, 120_000);
     assert_eq!(sim.after.days[4].free, 210_000);

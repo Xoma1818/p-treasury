@@ -111,6 +111,71 @@ test("Сдвиг времени покупки на секунду требуе�
   assert.deepEqual(await ledger(), saved);
 });
 
+test("Новое описание покупки при совпадении времени и суммы требует решения без дубля", async t => {
+  const { home, today, ledger, invoke } = await moneyBudget(t, { Карта: 100_000 });
+  const browser = await home();
+  const dir = await mkdtemp(join(tmpdir(), "kazna-description-"));
+  const dialog = '//*[@role="dialog"]';
+  const open = async (label, payee, summary) => {
+    const path = join(dir, label + ".csv");
+    await writeFile(path, [
+      "Имя счёта;Дата операции;Сумма в валюте счёта;Валюта счёта;Статус;Категория;Описание;Учёт в аналитике",
+      `Карта;${localDate(today)} 10:11:12;-731,42;RUB;Ок;Продукты;${payee};Да`,
+    ].join("\n"));
+    await click(browser, "Импорт выписки или CSV");
+    await browser.execute(p => { window.__ptPick = [p]; }, path);
+    await click(browser, "Выбрать файл", dialog);
+    await waitText(browser, byTest("import-summary"), summary);
+  };
+  const review = async () => {
+    await open("Уточнение", "Учебная лавка", /возможные совпадения 1/);
+    await press(browser, byTest("statement-start-review"));
+    await waitText(browser, ".statement-review", /Это повтор или новая операция/);
+    assert.equal(await browser.$(".statement-review button.primary").isEnabled(), false);
+  };
+  await openSettings(browser, "data");
+  await open("Покупка", "Учебный магазин", /строк 1, без ошибок 1/);
+  await press(browser, byTest("statement-save"));
+  await waitText(browser, byTest("import-done"), /Загружено операций: 1/);
+  await click(browser, "Закрыть", dialog);
+  const before = await ledger();
+  assert.equal(before.items.length, 1);
+  assert.equal(before.balances.Карта, 26_858);
+
+  await review();
+  for (const [selector, name] of [
+    ["header.statement-review-entry", /Учебная лавка/],
+    [byTest("statement-previous"), /Учебный магазин/],
+  ]) {
+    await waitText(browser, selector, name);
+    await waitText(browser, selector, /10:11:12/);
+    await waitText(browser, selector, /731,42/);
+  }
+  if (process.env.KAZNA_QA_SCREENSHOTS) {
+    // В настройках за диалогом виден путь к локальной папке. Снимаем только разбор.
+    const box = await browser.$('[role="dialog"]:has(.statement-review):not(:has([role="dialog"]))');
+    await box.saveScreenshot(join(process.env.KAZNA_QA_SCREENSHOTS, "pulse25-description.png"));
+  }
+  await press(browser, 'input[name="statement-choice"][value="skip"]');
+  await click(browser, "К итогу", dialog);
+  await waitText(browser, byTest("import-impact"), /Остатки на счетах не изменятся/);
+  await press(browser, byTest("statement-save"));
+  await waitText(browser, byTest("import-done"), /Загружено операций: 0/);
+  await click(browser, "Закрыть", dialog);
+  assert.deepEqual(await ledger(), before);
+
+  await invoke("set_setting", { key: "hide_amounts", value: "1" });
+  await home();
+  await openSettings(browser, "data");
+  await review();
+  const masked = await browser.$(".statement-review").getProperty("textContent");
+  assert.equal(masked.match(/Описание скрыто/g)?.length, 2);
+  assert.doesNotMatch(masked, /Учебная лавка|Учебный магазин|731,42/);
+  await click(browser, "Назад", dialog);
+  await click(browser, "Закрыть", dialog);
+  assert.deepEqual(await ledger(), before);
+});
+
 test("Ручная покупка с округлением и повторная загрузка новых отметок банка", async t => {
   const { home, today, ids, record, invoke, ledger } = await moneyBudget(t, { Карта: 100_000 });
   const categories = await invoke("list_categories", { includeArchived: false });
