@@ -1,5 +1,4 @@
 import type { BankMatch, BankScreen } from "./guidance";
-import { invoke } from "./reconciledEdit";
 import type { TxnJump } from "./store";
 
 export interface LinkedRefund {
@@ -51,10 +50,3 @@ export interface BankOrigin {
   scrollTop: number;
   returning?: boolean;
 }
-
-export const bankPreviewApi = {
-  previewBankRefunds: (input: BankScreen, selected: string[]) =>
-    invoke<BankPreview>("preview_bank_refunds", { input, selected }),
-  confirmBankRefunds: (input: BankScreen, selected: string[], revision: string) =>
-    invoke<void>("confirm_bank_refunds", { input, selected, revision }),
-};

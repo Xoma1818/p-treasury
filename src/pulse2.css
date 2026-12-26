@@ -72,7 +72,7 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
   letter-spacing: -.025em;
   line-height: 1.18;
 }
-.layout :is(.money, .tile-value, .amount, .cal-day) { font-variant-numeric: tabular-nums; }
+.layout :is(.money, .tile-value, .amount) { font-variant-numeric: tabular-nums; }
 .layout .screen .card:not(.modal *, .pulse-hero, .pulse-shortcuts, .home-budget-today, .budget-today) {
   background-color: var(--p-panel);
   border-color: color-mix(in srgb, var(--border) 72%, transparent);
@@ -82,11 +82,11 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
   border-color: transparent;
 }
 .layout .screen .card .card { border-radius: 16px; }
-.layout :is(.btn, .chip-btn, .icon-btn, .tab, .theme-switch button, .month-switch button),
+.layout :is(.btn, .chip-btn, .icon-btn, .tab, .month-switch button),
 .wizard .btn, .quick-window .btn { border-radius: 999px; }
 .layout .btn { min-height: 35px; padding-inline: 16px; }
 .layout .btn.small { min-height: 29px; padding-inline: 11px; }
-.layout :is(.tabs, .theme-switch, .motion-segments) {
+.layout :is(.tabs, .motion-segments) {
   border-radius: 21px;
   background-color: var(--fill);
 }

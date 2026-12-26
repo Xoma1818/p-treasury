@@ -1,32 +1,3 @@
-/* На узком экране у Kazna уже есть горизонтальная навигация. */
-.app-nav .rail-size-switch {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  inline-size: 35px;
-  block-size: 31px;
-  margin-block-end: 6px;
-  border: 0;
-  border-radius: var(--control-radius);
-  background: transparent;
-  cursor: pointer;
-  color: var(--muted);
-}
-.rail-size-switch svg { inline-size: 18px; block-size: 18px; }
-.app-nav .rail-size-switch:is(:hover, :focus-visible) { background: var(--fill); color: var(--accent); }
-@media (width > 700px) {
-  .layout > .app-nav[data-icons-only] { --rail-size: 68px; padding-inline: 3px; }
-  .app-nav[data-icons-only] :is(.brand-wordmark, .rail-label) { display: none; }
-  .app-nav[data-icons-only] .nav-item { padding-block: 4px; min-height: 38px; }
-  .app-nav[data-icons-only] .nav-item svg { width: 21px; height: 21px; }
-  .app-nav[data-icons-only] > .sidebar-foot { flex-direction: column; padding-inline: 0; gap: 3px; }
-}
-@media (width <= 700px) { .app-nav .rail-size-switch { display: none; } }
-@media (width > 700px) and (height < 500px) {
-  .layout > .app-nav { padding-block: 5px; }
-  .app-nav > .brand { margin-block-end: 4px; }
-  .app-nav > ul > .nav-break { margin-block-start: 0; }
-}
 .home-screen .home-composed-balance .home-balance-main { row-gap: 5px; }
 .home-screen .home-composed-balance .home-flows { gap: 12px clamp(12px, 3cqi, 24px); }
 .home-screen .home-composed-balance .home-flow .tile-value.tile-explain { margin-block: 5px; }
@@ -75,7 +46,6 @@
 .settings-finder-menu button[aria-selected=true] { color: var(--accent); background: var(--accent-soft); }
 .settings-screen #set-storage:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 18px; }
 @media (prefers-reduced-motion: no-preference) {
-  .layout > .app-nav { transition: width 180ms var(--ease-selection); }
   .txn-actions-menu { transition: opacity var(--motion-feedback) var(--ease); }
   .settings-finder-menu, .settings-screen .settings-panel:not([hidden]),
   .card details[open] > :not(summary, [role=dialog]), .txn-table .receipt-part {

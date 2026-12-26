@@ -3956,7 +3956,7 @@ mod tests {
     fn own_transfers_go_to_chosen_account() {
         let mut db = Storage::open_in_memory().unwrap();
         crate::categories::seed_defaults(db.conn()).unwrap();
-        let premium = account(db.conn(), "Premium");
+        account(db.conn(), "Premium");
         let savings = account(db.conn(), "Накопительный");
         let path = testdata("tbank-operations.xlsx");
 
@@ -4016,7 +4016,6 @@ mod tests {
                 .added,
             0
         );
-        let _ = premium;
     }
 
     /// Записанные раньше расходом и доходом переводы себе не удваиваются,
