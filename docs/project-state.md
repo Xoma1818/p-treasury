@@ -6,7 +6,7 @@
 
 **[Kazna 0.64.0 · «Пульс 2.4» опубликована](https://github.com/Xoma1818/p-treasury-releases/releases/tag/v0.64.0)**. [PR №181](https://github.com/Xoma1818/p-treasury/pull/181) слит в `main`. [Тег v0.64.0](https://github.com/Xoma1818/p-treasury/tree/v0.64.0) соответствует `cf2759f`, схема SQLite 48. [План](product/0.64.0.md) · [Что изменилось](../CHANGELOG.md#0640) · [Отчёт со снимками](testing/kazna-0.64.0.md) · [Замеры памяти](testing/kazna-0.64.0-render.md).
 
-[Обновление 0.63.0 → 0.64.0 из публичного канала](testing/in-app-update-0.63.0-to-0.64.0.md) проверено на Windows 11 x64. Очистка кода и отчёт подготовлены после выпуска. [PR и результаты проверок ветки](https://github.com/Xoma1818/p-treasury/pulls?q=is%3Apr+head%3Acodex%2Fkazna-post064-cleanup) относятся к техническому обслуживанию без новой версии. Многочасовые замеры без отдельного поручения не запускаем.
+[Обновление 0.63.0 → 0.64.0 из публичного канала](testing/in-app-update-0.63.0-to-0.64.0.md) проверено на Windows 11 x64. [PR №182](https://github.com/Xoma1818/p-treasury/pull/182) с отчётом и очисткой кода слит в [main](https://github.com/Xoma1818/p-treasury/commit/d19bbc671029bf357d302af2a7c69973f569b0da) без нового выпуска. Дерево проверенного `3ebbe24` совпало с `d19bbc6`. Прошли [ядро и расчёты](https://github.com/Xoma1818/p-treasury/actions/runs/51975842308), [сборка и проверки Windows](https://github.com/Xoma1818/p-treasury/actions/runs/51975842238), [439 Vitest и все 359 оконных сценариев без пропусков](https://github.com/Xoma1818/p-treasury/pull/182/checks). Для следующей задачи использовать актуальный main. Многочасовые замеры без отдельного поручения не запускаем.
 
 ## Три последних задания
 
