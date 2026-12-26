@@ -567,6 +567,11 @@ test("Категории → Теги: переименовать и объед�
   await waitText(browser, '[data-testid="txn-row"]', /#отпуск/);
 });
 
+// Подготовка напрямую через Tauri обходит useAction. Как после записи в другом
+// окне, сообщаем об изменениях до открытия формы. При удалении события во время
+// редактирования намеренно оставляем открытой прежнюю версию списка.
+const notifyFixtureChange = () => invoke("plugin:event|emit", { event: "data-changed", payload: null });
+
 test("событие разбитого чека: создание, смена и снятие сохраняются целиком и отменяются одним Ctrl+Z", async () => {
   // Команды используются для подготовки событий и чтения записанных частей;
   // создание и каждое изменение самого чека проходят через настоящую форму.
@@ -577,6 +582,7 @@ test("событие разбитого чека: создание, смена �
       input: { name, startDate: iso(now), endDate: iso(now), budget: null, note: null },
     }));
   }
+  await notifyFixtureChange();
   const payee = "Чек события E2E";
   const parts = () => invoke("list_transactions", { filter: { search: payee, limit: 100 } });
   const assertEvent = async (expected) => {
@@ -678,6 +684,7 @@ test("правка покупки и события: исчезнувшее со
   const id = await invoke("create_transaction", { eventId: oldEvent, input: {
     type: "expense", accountId: account.id, amount: 100000, categoryId: category.id, date, payee,
   } });
+  await notifyFixtureChange();
   const read = () => invoke("get_transaction", { id });
   await openSection(browser, "Операции");
   await click(browser, "Показать все операции");
@@ -747,6 +754,7 @@ test("замок записи форм: сохранение покупки и �
   const id = await invoke("create_transaction", { eventId: null, input: { type: "expense", date, amount: 100000,
     accountId: accounts.find((a) => a.currencyCode === "RUB").id, categoryId: category.id, payee } });
   const event = await invoke("create_event", { input: { name: "Исчезающее событие формы", startDate: date, endDate: date } });
+  await notifyFixtureChange();
   await openSection(browser, "Операции");
   await click(browser, "Показать все операции");
   await fill(browser, "search", payee);
