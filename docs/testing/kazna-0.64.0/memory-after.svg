@@ -1,0 +1,85 @@
+<svg width="1120" height="552" viewBox="0 0 1120 552" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="heading description" xml:lang="ru">
+<title id="heading">Частная память WebView2 за 100 минут после исправлений</title>
+<desc id="description">11 измерений после сборки мусора. Во время переходов память изменилась с 362 до 501 МиБ. Процессы страницы и графики входят в общую сумму.</desc>
+<style>text{font-family:"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}.axis{fill:#bfd2d4;font-size:17px}.title{font-weight:600;fill:#f4faf9;font-size:28px}.phase{font-weight:600;font-size:18px}.key{font-size:17px}.value{font-size:18px;font-weight:600;paint-order:stroke;stroke:#11262f;stroke-width:5px;stroke-linejoin:round}</style>
+<rect width="1120" height="552" rx="18" fill="#10232c"/>
+<text class="title" x="42" y="49" text-anchor="start" >Частная память WebView2, МиБ</text>
+<text class="axis" x="1076" y="48" text-anchor="end" >Kazna 0.64.0  ·  Windows 11</text>
+<rect x="84" y="98" width="960" height="354" rx="8" fill="#17353b"/>
+<text class="phase" x="564" y="130" text-anchor="middle" fill="#91f1d3">Переходы между Главной, журналом и формой операции   ·   2 993 цикла</text>
+<path d="M84 452H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="457" text-anchor="end" >0</text>
+<path d="M84 402.67H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="407.67" text-anchor="end" >100</text>
+<path d="M84 353.33H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="358.33" text-anchor="end" >200</text>
+<path d="M84 304H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="309" text-anchor="end" >300</text>
+<path d="M84 254.67H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="259.66999999999996" text-anchor="end" >400</text>
+<path d="M84 205.33H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="210.33" text-anchor="end" >500</text>
+<path d="M84 156H1044" stroke="#90a9ac" stroke-opacity="0.28"/>
+<text class="axis" x="70" y="161" text-anchor="end" >600</text>
+<text class="axis" x="84" y="484" text-anchor="middle" >Старт</text>
+<text class="axis" x="276" y="484" text-anchor="middle" >20 мин</text>
+<text class="axis" x="468" y="484" text-anchor="middle" >40 мин</text>
+<text class="axis" x="660" y="484" text-anchor="middle" >60 мин</text>
+<text class="axis" x="852" y="484" text-anchor="middle" >80 мин</text>
+<text class="axis" x="1044" y="484" text-anchor="middle" >100 мин</text>
+<g id="total">
+<path stroke="#91f1d3" stroke-width="4" d="M86 75h25"/>
+<text class="key" x="121" y="81" text-anchor="start" fill="#91f1d3">Все процессы WebView2</text>
+<polyline points="84,273.62 180,256.14 276,247.08 372,243.64 468,237.05 564,228.96 660,225.89 756,217.16 852,214.28 948,210.73 1044,204.79" fill="none" stroke="#91f1d3" stroke-width="3.5" stroke-linejoin="round"/>
+<circle cx="84" cy="273.62" r="4" fill="#91f1d3"/>
+<circle cx="180" cy="256.14" r="4" fill="#91f1d3"/>
+<circle cx="276" cy="247.08" r="4" fill="#91f1d3"/>
+<circle cx="372" cy="243.64" r="4" fill="#91f1d3"/>
+<circle cx="468" cy="237.05" r="4" fill="#91f1d3"/>
+<circle cx="564" cy="228.96" r="4" fill="#91f1d3"/>
+<circle cx="660" cy="225.89" r="4" fill="#91f1d3"/>
+<circle cx="756" cy="217.16" r="4" fill="#91f1d3"/>
+<circle cx="852" cy="214.28" r="4" fill="#91f1d3"/>
+<circle cx="948" cy="210.73" r="4" fill="#91f1d3"/>
+<circle cx="1044" cy="204.79" r="4" fill="#91f1d3"/>
+<text class="value" x="84" y="261.62" text-anchor="middle" fill="#91f1d3">362</text>
+<text class="value" x="276" y="235.08" text-anchor="middle" fill="#91f1d3">415</text>
+<text class="value" x="468" y="225.05" text-anchor="middle" fill="#91f1d3">436</text>
+<text class="value" x="660" y="213.89" text-anchor="middle" fill="#91f1d3">458</text>
+<text class="value" x="852" y="202.28" text-anchor="middle" fill="#91f1d3">482</text>
+<text class="value" x="1044" y="192.79" text-anchor="middle" fill="#91f1d3">501</text>
+</g>
+<g id="renderer">
+<path stroke="#ffb48e" stroke-width="4" d="M430 75h25"/>
+<text class="key" x="465" y="81" text-anchor="start" fill="#ffb48e">Страница</text>
+<polyline points="84,409.09 180,384.78 276,380.05 372,373.99 468,369.33 564,363.39 660,360.3 756,356.37 852,351.02 948,348.95 1044,342.12" fill="none" stroke="#ffb48e" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="84" cy="409.09" r="2.5" fill="#ffb48e"/>
+<circle cx="180" cy="384.78" r="2.5" fill="#ffb48e"/>
+<circle cx="276" cy="380.05" r="2.5" fill="#ffb48e"/>
+<circle cx="372" cy="373.99" r="2.5" fill="#ffb48e"/>
+<circle cx="468" cy="369.33" r="2.5" fill="#ffb48e"/>
+<circle cx="564" cy="363.39" r="2.5" fill="#ffb48e"/>
+<circle cx="660" cy="360.3" r="2.5" fill="#ffb48e"/>
+<circle cx="756" cy="356.37" r="2.5" fill="#ffb48e"/>
+<circle cx="852" cy="351.02" r="2.5" fill="#ffb48e"/>
+<circle cx="948" cy="348.95" r="2.5" fill="#ffb48e"/>
+<circle cx="1044" cy="342.12" r="2.5" fill="#ffb48e"/>
+</g>
+<g id="gpu">
+<path stroke="#86c7ff" stroke-width="4" d="M635 75h25"/>
+<text class="key" x="670" y="81" text-anchor="start" fill="#86c7ff">Графика</text>
+<polyline points="84,344.98 180,354.95 276,351.42 372,355.29 468,355.97 564,354.06 660,357.39 756,351.32 852,354.88 948,354.61 1044,356.76" fill="none" stroke="#86c7ff" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="84" cy="344.98" r="2.5" fill="#86c7ff"/>
+<circle cx="180" cy="354.95" r="2.5" fill="#86c7ff"/>
+<circle cx="276" cy="351.42" r="2.5" fill="#86c7ff"/>
+<circle cx="372" cy="355.29" r="2.5" fill="#86c7ff"/>
+<circle cx="468" cy="355.97" r="2.5" fill="#86c7ff"/>
+<circle cx="564" cy="354.06" r="2.5" fill="#86c7ff"/>
+<circle cx="660" cy="357.39" r="2.5" fill="#86c7ff"/>
+<circle cx="756" cy="351.32" r="2.5" fill="#86c7ff"/>
+<circle cx="852" cy="354.88" r="2.5" fill="#86c7ff"/>
+<circle cx="948" cy="354.61" r="2.5" fill="#86c7ff"/>
+<circle cx="1044" cy="356.76" r="2.5" fill="#86c7ff"/>
+</g>
+<text class="axis" x="42" y="526" text-anchor="start" >Процессы страницы и графики входят в общую сумму. Интервал между измерениями — 10 минут.</text>
+</svg>

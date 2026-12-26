@@ -294,7 +294,7 @@ export async function clickMoreChoice(browser, item) {
     return button.getAttribute("aria-expanded") === "true" && menu?.matches(":popover-open")
       && !!menu.style.top && !!menu.style.left;
   }, trigger, item), { timeout: 5000, interval: 50, timeoutMsg: "Меню «Ещё» не открылось под кнопкой" });
-  await item.scrollIntoView({ block: "nearest", inline: "nearest" });
+  await item.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   await item.waitForStable({ timeout: 5000, interval: 50 });
   await item.waitForClickable({ timeout: 5000 });
   await item.click();
@@ -461,7 +461,9 @@ export async function click(browser, text, scope = "") {
   for (const t of ["Курсовая разница", "Подписки", "Итоги года", "По тегу", "Чистые активы"]) menus[t] = "more-tabs-toggle";
   if (menus[text] && !(await browser.$(`${scope}//button[normalize-space()="${text}"]`).isExisting())) {
     const toggle = await browser.$(`[data-testid="${menus[text]}"]`);
-    if ((await toggle.isExisting()) && (await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    if ((await toggle.isExisting()) && (await toggle.getAttribute("aria-expanded")) !== "true") {
+      await clickControl(browser, toggle, `Меню для «${text}»`);
+    }
   }
   const el = await browser.$(`${scope}//button[normalize-space()="${text}"]`);
   await clickControl(browser, el, text);
@@ -473,7 +475,7 @@ export async function clickControl(browser, el, label) {
   // плашка «Отменить»: сначала ставим её в середину окна, потом ждём доступности.
   await el.waitForExist({ timeout: 5000 });
   await browser.execute((b) => {
-    b.scrollIntoView({ block: "center", inline: "nearest" });
+    b.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     // Внизу короткого экрана прокрутить некуда: плашку «Отменить» над кнопкой закрываем.
     const r = b.getBoundingClientRect();
     const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
@@ -535,7 +537,7 @@ export async function waitText(browser, selector, re, timeout = 5000) {
         last = (await el.isExisting()) ? await el.getText() : "";
         // Ниже края окна WebKit отдаёт пустой текст: прокручиваем к элементу и читаем снова.
         if (!re.test(last) && (await el.isExisting())) {
-          await browser.execute((b) => b.scrollIntoView({ block: "nearest" }), el);
+          await browser.execute((b) => b.scrollIntoView({ block: "nearest", behavior: "instant" }), el);
           last = await el.getText();
         }
         return re.test(last);

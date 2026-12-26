@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, Ellipsis, ListMinus, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowUp, Ban, ChevronDown, ChevronRight, CircleDot, CircleMinus, CopyPlus, Ellipsis, ListMinus, RotateCcw } from "lucide-react";
 import { api, type BankLeg, type Txn } from "../lib/api";
 import type { JournalFilter } from "../lib/journalFilters";
 import { useAction } from "../lib/useAction";
@@ -7,10 +7,10 @@ import { operationInclusion } from "../lib/operationInclusion";
 import { openContextMenu, type CtxItem } from "./ContextMenu";
 import { formatDate } from "../lib/dates";
 import { receiptTitle, rowIds, type TxnRow } from "../lib/receipt";
-import { COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, withAccountingDays, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
+import { canRepeatToday, COL_LABEL, COL_SORT, COMPACT_COLS, DEFAULT_TABLE, groupRows, repeatToday, withAccountingDays, type Col, type SortBy, type TxnTableLayout } from "../lib/txnTable";
 import { isRowSelected, type SelState } from "../lib/selection";
 import { useUi } from "../lib/store";
-import { BaseMoney, Money } from "./Money";
+import { useTableMoney } from "./Money";
 import { LookMark, useCategoryMap } from "./CategoryMark";
 import { lookOf } from "../lib/categoryLook";
 import { ErrorText } from "./Modal";
@@ -108,6 +108,7 @@ export function TxnTable({
   const repeatRow = useRef<HTMLTableRowElement>(null);
   const contextRow = useRef<HTMLTableRowElement | null>(null);
   const catMap = useCategoryMap();
+  const amounts = useTableMoney();
   const remove = useAction((t: Txn) => (t.splitId ? api.deleteReceipt(t.splitId) : api.deleteTransaction(t.id)));
   const setOwnTransfer = useAction(api.setUnpairedOwnTransfer, undefined, { singleSubmit: true });
   const ownTransferRow = useRef<string | null>(null);
@@ -135,16 +136,7 @@ export function TxnTable({
       text: ruleName(t) + "…",
       onClick: () => setSpendingRule(t),
     });
-    if (t.type !== "adjustment" && !t.refund && !t.splitId && !t.unpairedOwnTransfer)
-      items.push({
-        text: "Повторить сегодня",
-        onClick: () =>
-          open({
-            mode: "new",
-            type: t.type,
-            prefill: { amount: t.amount, accountId: t.accountId, toAccountId: t.toAccountId, categoryId: t.categoryId, payee: t.payee, note: t.note, tags: t.tags },
-          }),
-      });
+    if (canRepeatToday(t)) items.push({ text: "Повторить сегодня", onClick: () => open(repeatToday(t)) });
     if (canPlanRepeat(t)) items.push({
       text: <RepeatMenuLabel id={t.id} />,
       onClick: () => { repeatRow.current = row; setRepeatSource(t); },
@@ -206,6 +198,11 @@ export function TxnTable({
       : !bankView && t.unpairedOwnTransfer ? "В режиме «Без переводов» свои переводы исключены из итогов."
       : !bankView && (t.type === "adjustment" || (t.type === "transfer" && t.debtId)) ? "В обычном учёте Kazna это движение остатка."
       : "Даты и остатки на счетах сохраняются.";
+    const actions = <button type="button" className="icon-btn txn-actions-menu" aria-label="Действия с операцией"
+      aria-haspopup="menu" title="Действия с операцией · Shift+F10" data-testid="txn-actions" onClick={e => {
+        const row = e.currentTarget.closest("tr");
+        if (row) openContextMenu(e, menuFor(t, row, r.kind === "receipt"));
+      }}><Ellipsis size={16} aria-hidden /></button>;
     const main = (
       <tr
         key={r.key}
@@ -220,10 +217,16 @@ export function TxnTable({
         onClick={(e) => {
           // С Ctrl или Shift щелчок выделяет строку, без клавиш — открывает операцию.
           if (selection && (e.ctrlKey || e.metaKey || e.shiftKey)) return selection.onToggle(r.key, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey });
+          e.currentTarget.focus({ preventScroll: true });
           open({ mode: "edit", txn: t, wholeReceipt: r.kind === "receipt" });
         }}
         onKeyDown={(e) => {
-          if (e.key !== "Enter" || e.target !== e.currentTarget) return;
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+            openContextMenu(e, menuFor(t, e.currentTarget, r.kind === "receipt"));
+            return;
+          }
+          if (e.key !== "Enter") return;
           // В WebView2 непогашенный Enter продолжает ввод уже в открывшейся форме.
           e.preventDefault();
           if (!e.repeat && !e.nativeEvent.isComposing) open({ mode: "edit", txn: t, wholeReceipt: r.kind === "receipt" });
@@ -236,7 +239,8 @@ export function TxnTable({
           contextRow.current = e.currentTarget;
           openContextMenu(e, menuFor(t, e.currentTarget, r.kind === "receipt"));
         }}
-        tabIndex={movable || compact === "overview" ? 0 : -1}
+        tabIndex={0}
+        aria-keyshortcuts="Enter Shift+F10"
         className={["clickable", movable && "draggable", selected && "selected", r.kind === "receipt" && "receipt"].filter(Boolean).join(" ")}
         data-testid="txn-row"
         data-txn-id={t.id}
@@ -309,6 +313,7 @@ export function TxnTable({
                         #{g}
                       </span>
                     ))}
+                    {!analytics && actions}
                   </div>
                   {overviewPayee && r.kind === "txn" && <div className="sub">{describe(t)}</div>}
                   {!compact && r.kind === "txn" && subLine(t, cols) && <div className="sub">{subLine(t, cols)}</div>}
@@ -341,19 +346,21 @@ export function TxnTable({
                 <td key={c} className="num">
                   {r.kind === "txn" && t.countedShare && <div className="sub">Списано со счёта</div>}
                   {r.kind === "receipt" ? <>
-                    <Money amount={-r.total} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} signed />
+                    {amounts.money({ amount: -r.total, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits, signed: true })}
                     {r.parts.some((p) => p.countedShare) && <div className="sub">Доли периода — внутри чека</div>}
-                  </> : <><Amount t={t} /><PeriodShare t={t} isBudget={isBudgetPeriod} /></>}
+                  </> : <>{renderAmount(t, amounts)}{renderPeriodShare(t, isBudgetPeriod, amounts)}</>}
                 </td>
               );
           }
         })}
         {analytics && inclusion && <td className="txn-menu-cell">
-          <button type="button" className="icon-btn txn-actions-menu" aria-label="Действия с операцией"
-            title="Действия с операцией" data-testid="txn-actions" onClick={e => {
-              const row = e.currentTarget.closest("tr");
-              if (row) openContextMenu(e, menuFor(t, row, r.kind === "receipt"));
-            }}><Ellipsis size={16} aria-hidden /></button>
+          {canRepeatToday(t) && <button type="button" className="icon-btn txn-repeat-today" data-testid="txn-repeat-today"
+            title="Повторить сегодня" aria-label="Повторить сегодня" aria-haspopup="dialog"
+            onClick={event => {
+              event.stopPropagation();
+              if (!useUi.getState().txnForm) open(repeatToday(t));
+            }}><CopyPlus size={16} aria-hidden /></button>}
+          {actions}
         </td>}
         {analytics && inclusion && <td className="txn-inclusion-cell">
           <button type="button" className="icon-btn txn-inclusion" data-testid="txn-analytics-toggle"
@@ -375,7 +382,11 @@ export function TxnTable({
     return [
       main,
       ...r.parts.map((p) => (
-        <tr key={`${r.key}-${p.id}`} className={selected ? "receipt-part clickable selected" : "receipt-part clickable"} data-testid="receipt-part" onClick={() => open({ mode: "edit", txn: p })}>
+        <tr key={`${r.key}-${p.id}`} className={selected ? "receipt-part clickable selected" : "receipt-part clickable"} data-testid="receipt-part"
+          tabIndex={-1} onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            open({ mode: "edit", txn: p });
+          }}>
           {selection && <td className="sel" />}
           {cols.map((c) =>
             c === "what" ? (
@@ -389,8 +400,8 @@ export function TxnTable({
               </td>
             ) : c === "amount" ? (
               <td key={c} className="num">
-                <Money amount={-p.amount} symbol={p.currencySymbol} currencyCode={p.currencyCode} minorUnits={p.minorUnits} signed />
-                <PeriodShare t={p} isBudget={isBudgetPeriod} />
+                {amounts.money({ amount: -p.amount, symbol: p.currencySymbol, currencyCode: p.currencyCode, minorUnits: p.minorUnits, signed: true })}
+                {renderPeriodShare(p, isBudgetPeriod, amounts)}
               </td>
             ) : (
               <td key={c} />
@@ -415,16 +426,18 @@ export function TxnTable({
         repeatRow.current?.focus();
       }} />}
       <table className={selection ? "table txn-table selectable" : "table txn-table"}>
+        {/* В WebView2 каждый новый thead оставлял MediaQuerySet до закрытия страницы.
+            Отдельная группа со scope=col сохраняет заголовки и сортировку. */}
         {onSort && !compact && (
-          <thead>
+          <tbody className="txn-head">
             <tr>
-              {selection && <th className="sel" />}
+              {selection && <th scope="col" className="sel" aria-label="Выделение" />}
               {cols.map((c) => {
                 const by = COL_SORT[c];
                 const on = by !== null && view.sort.by === by;
                 const label = COL_LABEL[c];
                 return (
-                  <th key={c} className={c === "amount" ? "num" : c === "date" ? "date" : undefined} aria-sort={on ? (view.sort.desc ? "descending" : "ascending") : undefined}>
+                  <th key={c} scope="col" className={c === "amount" ? "num" : c === "date" ? "date" : undefined} aria-sort={on ? (view.sort.desc ? "descending" : "ascending") : undefined}>
                     {by ? (
                       <button type="button" className={on ? "th-sort active" : "th-sort"} data-sort={by} onClick={() => onSort(by)} title="Сортировать по этому столбцу">
                         {label}
@@ -439,7 +452,7 @@ export function TxnTable({
               {analytics && <th scope="col" className="txn-menu-cell"><span className="sr-only">Действия</span></th>}
               {analytics && <th scope="col" className="txn-inclusion-cell">Учёт</th>}
             </tr>
-          </thead>
+          </tbody>
         )}
         {groups.map((g) => (
           <tbody key={g.key} data-testid={g.label ? "txn-group" : undefined}>
@@ -454,14 +467,14 @@ export function TxnTable({
                   {view.group === "day" && daySums?.daily && (
                     <span className="group-total" data-testid="txn-day-net" title="Разница доходов и расходов за день по выбранным условиям">
                       {daySums.daily[g.key]?.missingRate && <span className="warn">Нет курса · </span>}
-                      <BaseMoney amount={daySums.daily[g.key]?.total ?? 0} currencyCode={daySums.baseCurrency} signed />
+                      {amounts.baseMoney({ amount: daySums.daily[g.key]?.total ?? 0, currencyCode: daySums.baseCurrency, signed: true })}
                     </span>
                   )}
                   {view.group !== "day" && !bankView && g.total && g.total.amount !== 0 && (
                     <span className="group-total" title={partial ? "Итог загруженных операций без своих переводов. «Показать ещё» загрузит остальные." : "Итог группы по операциям целиком, без своих переводов."}>
                       {g.rows.some((r) => r.kind === "txn" ? r.txn.countedShare : r.parts.some((p) => p.countedShare)) && "По операциям целиком · "}
                       {partial && <span className="muted group-partial">по загруженным </span>}
-                      <Money amount={g.total.amount} symbol={g.total.symbol} currencyCode={g.total.currencyCode} minorUnits={g.total.minorUnits} signed />
+                      {amounts.money({ ...g.total, signed: true })}
                     </span>
                   )}
                 </td>
@@ -494,31 +507,34 @@ function describe(t: Txn): string {
   }
 }
 
-function PeriodShare({ t, isBudget }: { t: Txn; isBudget: boolean }) {
+type TableMoney = ReturnType<typeof useTableMoney>;
+
+function renderPeriodShare(t: Txn, isBudget: boolean, { money, baseMoney }: TableMoney) {
   const share = t.countedShare;
   if (!share || !t.effectiveIncluded) return null;
   return <div className="sub" data-testid={isBudget ? "txn-budget-share" : "txn-period-share"}>
-    {isBudget ? "В бюджете за период" : "Учтено за период"} · <BaseMoney amount={share.budgetAmount} currencyCode={share.budgetCurrency} />
-    {share.budgetCurrency !== t.currencyCode && <> (доля покупки · <Money amount={share.amount} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} />)</>}
+    {isBudget ? "В бюджете за период" : "Учтено за период"} · {baseMoney({ amount: share.budgetAmount, currencyCode: share.budgetCurrency })}
+    {share.budgetCurrency !== t.currencyCode && <> (доля покупки · {money({ amount: share.amount, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits })})</>}
     {share.missingRate && <div className="warn">Доли без курса не вошли</div>}
   </div>;
 }
 
-function Amount({ t }: { t: Txn }) {
+function renderAmount(t: Txn, { money }: TableMoney) {
   if (t.type === "transfer") {
-    const same = t.toCurrencySymbol === t.currencySymbol;
+    // У JPY и CNY один знак, но разная точность.
+    const same = t.toCurrencySymbol === t.currencySymbol && (t.toMinorUnits ?? t.minorUnits) === t.minorUnits;
     return (
       <span className="transfer">
-        <Money amount={t.amount} symbol={t.currencySymbol} minorUnits={t.minorUnits} />
+        {money({ amount: t.amount, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits })}
         {!same && t.toAmount != null && (
           <>
             {" → "}
-            <Money amount={t.toAmount} symbol={t.toCurrencySymbol ?? ""} minorUnits={t.toMinorUnits ?? 2} />
+            {money({ amount: t.toAmount, symbol: t.toCurrencySymbol ?? "", minorUnits: t.toMinorUnits ?? 2 })}
           </>
         )}
       </span>
     );
   }
   const signed = t.type === "expense" ? -t.amount : t.amount;
-  return <Money amount={signed} symbol={t.currencySymbol} currencyCode={t.currencyCode} minorUnits={t.minorUnits} signed className={signed > 0 ? "plus" : ""} />;
+  return money({ amount: signed, symbol: t.currencySymbol, currencyCode: t.currencyCode, minorUnits: t.minorUnits, signed: true, className: signed > 0 ? "plus" : "" });
 }

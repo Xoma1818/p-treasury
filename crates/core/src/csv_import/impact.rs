@@ -1,12 +1,9 @@
 //! Изменение журнала Kazna и фактических остатков при загрузке правильных строк.
-//! Применяем обычный план на изолированной копии в памяти. Повтор и новая
+//! Применяем обычный план на изолированной копии. Повтор и новая
 //! операция сравниваются на одном и том же состоянии, без служебных записей в базе.
 
 use super::{profiles, BankImportDecision, BankImportDecisions, BankReview};
-use crate::{
-    accounts, bank_analytics, error::invalid, settings, storage::Storage, transactions, Error,
-    Result,
-};
+use crate::{accounts, bank_analytics, settings, storage::Storage, transactions, Error, Result};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -141,23 +138,34 @@ impl Snapshot {
     }
 }
 
+fn preview_error(error: Error) -> Error {
+    use rusqlite::ErrorCode::{CannotOpen, DiskFull, SystemIoFailure};
+    let Error::Db(cause) = &error else {
+        return error;
+    };
+    match cause.sqlite_error_code() {
+        Some(DiskFull) => Error::Validation(
+            "Недостаточно места для временной копии бюджета. Освободите место на диске и повторите расчёт.".into(),
+        ),
+        Some(CannotOpen | SystemIoFailure) => Error::Validation(
+            "Ошибка доступа к диску. Проверьте доступ к временной папке и повторите расчёт.".into(),
+        ),
+        _ => error,
+    }
+}
+
 /// Держим блокировку рабочей базы только до окончания копирования. Долгий
 /// разбор выписки и пересчёт журнала выполняются уже без неё.
-pub struct Simulation(Storage);
+pub struct Simulation(Connection);
 
 impl Simulation {
     pub fn capture(db: &Storage) -> Result<Self> {
-        let bytes: i64 = db.conn().query_row(
-            "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
-            [],
-            |r| r.get(0),
-        )?;
-        if bytes > 256 * 1024 * 1024 {
-            return invalid("Бюджет слишком большой для расчёта на временной копии");
-        }
-        let scratch = db.working_copy()?;
-        scratch.conn().pragma_update(None, "temp_store", "MEMORY")?;
-        transactions::register_lower(scratch.conn())?;
+        Self::capture_with_limit(db, 256 * 1024 * 1024)
+    }
+
+    fn capture_with_limit(db: &Storage, memory_limit: i64) -> Result<Self> {
+        let scratch = db.working_copy(memory_limit).map_err(preview_error)?;
+        transactions::register_lower(&scratch)?;
         Ok(Self(scratch))
     }
 
@@ -171,13 +179,13 @@ impl Simulation {
         review_line: Option<usize>,
     ) -> Result<Impact> {
         let statement = review.expected_plan.is_some() && mapping.is_none();
-        let before = Snapshot::read(self.0.conn(), statement)?;
+        let before = Snapshot::read(&self.0, statement).map_err(preview_error)?;
         let mut decisions = review.decisions.clone();
         if let Some(line) = review_line {
             decisions.entry(line).or_insert(BankImportDecision::Skip);
         }
         let mut simulate = |choices: &BankImportDecisions| -> Result<Snapshot> {
-            let tx = self.0.conn_mut().transaction()?;
+            let tx = self.0.transaction()?;
             if let Some(mapping) = mapping {
                 let account =
                     account_id.ok_or_else(|| Error::Validation("Выберите счёт для CSV".into()))?;
@@ -211,19 +219,21 @@ impl Simulation {
             tx.rollback()?;
             Ok(after)
         };
-        let current = simulate(&decisions)?;
+        let current = simulate(&decisions).map_err(preview_error)?;
         let row = if let Some(line) = review_line {
             Some(match review.decisions.get(&line) {
                 None => {
                     decisions.insert(line, BankImportDecision::Add);
-                    current.changes(&simulate(&decisions)?)?
+                    current.changes(&simulate(&decisions).map_err(preview_error)?)?
                 }
                 Some(BankImportDecision::Skip | BankImportDecision::RememberSkip) => {
                     current.changes(&current)?
                 }
                 Some(BankImportDecision::Add | BankImportDecision::Link { .. }) => {
                     decisions.insert(line, BankImportDecision::Skip);
-                    simulate(&decisions)?.changes(&current)?
+                    simulate(&decisions)
+                        .map_err(preview_error)?
+                        .changes(&current)?
                 }
             })
         } else {
@@ -274,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_accepts_nondefault_database_page_size() {
+    fn both_copies_preserve_page_size_and_read_committed_wal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("budget.sqlite");
         Connection::open(&path)
@@ -286,13 +296,129 @@ mod tests {
             keep_backups: 1,
         };
         let db = Storage::open(&path, &options).unwrap();
-        let copy = Simulation::capture(&db).unwrap();
-        let size: i64 = copy
-            .0
-            .conn()
-            .query_row("PRAGMA page_size", [], |r| r.get(0))
+        db.conn()
+            .execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")
             .unwrap();
-        assert_eq!(size, 8192);
+        let disk = fs::read(&path).unwrap();
+        let card = accounts::create(db.conn(), &input("Карта", "debit", "RUB", 80_000)).unwrap();
+        for (limit, mode) in [(i64::MAX, "memory"), (0, "delete")] {
+            let copy = Simulation::capture_with_limit(&db, limit).unwrap();
+            let size: i64 = copy
+                .0
+                .query_row("PRAGMA page_size", [], |r| r.get(0))
+                .unwrap();
+            let journal: String = copy
+                .0
+                .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(size, 8192);
+            assert_eq!(journal, mode);
+            assert_eq!(accounts::balance(&copy.0, &card, None).unwrap(), 80_000);
+            assert!(db.conn().is_autocommit());
+        }
+        assert_eq!(fs::read(path).unwrap(), disk);
+    }
+
+    // Уменьшаем порог только в тесте. Оставляем несколько страниц для обычных
+    // вставок. Триггер на выбранном шаге вызывает настоящий SQLITE_FULL.
+    fn full_copy(db: &Storage, target: &str) -> Simulation {
+        let copy = Simulation::capture_with_limit(db, 0).unwrap();
+        let pages: i64 = copy
+            .0
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        copy.0
+            .execute_batch(&format!(
+                "CREATE TABLE padding(value BLOB);
+                 CREATE TRIGGER fill_copy AFTER INSERT ON {target} BEGIN
+                     INSERT INTO padding VALUES (zeroblob(1048576));
+                 END;
+                 PRAGMA max_page_count={};",
+                pages + 8
+            ))
+            .unwrap();
+        copy
+    }
+
+    fn estimate_file(
+        copy: Simulation,
+        file: &Path,
+        self_id: Option<&str>,
+        expected_plan: Option<&str>,
+    ) -> Result<Impact> {
+        copy.estimate(
+            file,
+            None,
+            self_id,
+            None,
+            BankReview {
+                restore_archived_accounts: false,
+                expected_plan,
+                decisions: &BTreeMap::new(),
+                overrides: &BTreeMap::new(),
+            },
+            None,
+        )
+    }
+
+    #[test]
+    fn disk_full_during_estimate_leaves_source_intact_and_allows_retry() {
+        let db = setup();
+        let card = accounts::create(db.conn(), &input("Карта", "debit", "RUB", 80_000)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("операции.csv");
+        fs::write(
+            &file,
+            "Дата;Тип;Счёт;Сумма;Категория;Получатель;Счёт зачисления\n\
+            01.10.2026;Расход;Карта;100;Питание;Маркет;\n\
+            02.10.2026;Возврат;Карта;25;Питание;Маркет;\n",
+        )
+        .unwrap();
+        let changes = db.conn().total_changes();
+        let run = |copy| estimate_file(copy, &file, None, None);
+        for target in [
+            "transactions WHEN NEW.refund=0",
+            "transactions WHEN NEW.refund=1",
+        ] {
+            let error = run(full_copy(&db, target)).unwrap_err();
+            assert!(error.to_string().contains("Недостаточно места"), "{error}");
+            assert_eq!(db.conn().total_changes(), changes);
+            assert_eq!(accounts::balance(db.conn(), &card, None).unwrap(), 80_000);
+            assert!(crate::import_log::history(db.conn(), 1).unwrap().is_empty());
+        }
+        let retry = run(Simulation::capture_with_limit(&db, 0).unwrap()).unwrap();
+        assert_eq!((retry.totals.expense, retry.totals.income), (7_500, 0));
+        assert_eq!(retry.totals.accounts[0].after, 72_500);
+        assert_eq!(db.conn().total_changes(), changes);
+        assert_eq!(accounts::balance(db.conn(), &card, None).unwrap(), 80_000);
+    }
+
+    #[test]
+    fn disk_full_while_converting_existing_rows_preserves_import_history() {
+        let mut db = setup();
+        accounts::create(db.conn(), &input("Premium", "debit", "RUB", 0)).unwrap();
+        let savings =
+            accounts::create(db.conn(), &input("Накопительный", "debit", "RUB", 0)).unwrap();
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tbank-operations-analytics.csv");
+        let saved = csv_import::import_with(db.conn_mut(), &file, false, None, Some("")).unwrap();
+        let changes = db.conn().total_changes();
+        let plan = csv_import::preview_with(db.conn(), &file, None, Some(&savings)).unwrap();
+        assert_eq!(plan.to_transfers, 3);
+        let digest = plan.bank_plan_digest.as_deref();
+        let run = |copy| estimate_file(copy, &file, Some(&savings), digest);
+        let error = run(full_copy(&db, "import_converts")).unwrap_err();
+        assert!(error.to_string().contains("Недостаточно места"), "{error}");
+        let history = crate::import_log::history(db.conn(), 2).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, saved.import_id);
+        assert_eq!(history[0].present, 9);
+        assert_eq!(accounts::balance(db.conn(), &savings, None).unwrap(), 0);
+        let retry = run(Simulation::capture_with_limit(&db, 0).unwrap()).unwrap();
+        assert_eq!(retry.totals.accounts.len(), 1);
+        assert_eq!(retry.totals.accounts[0].id, savings);
+        assert_eq!(retry.totals.accounts[0].delta, 7_252_100);
+        assert_eq!(db.conn().total_changes(), changes);
     }
 
     #[test]

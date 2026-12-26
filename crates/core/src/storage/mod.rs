@@ -126,11 +126,31 @@ impl Storage {
         Ok(conn)
     }
 
-    /// Копируем в пустую базу, чтобы SQLite сохранила размер страницы источника.
-    pub(crate) fn working_copy(&self) -> Result<Self> {
-        let mut copy = Connection::open_in_memory()?;
+    /// Размер и страницы берём из одного снимка с учётом подтверждённого WAL.
+    /// Пустая база назначения сохраняет размер страниц источника.
+    pub(crate) fn working_copy(&self, memory_limit: i64) -> Result<Connection> {
+        let source = self.conn.unchecked_transaction()?;
+        let bytes: i64 = source.query_row(
+            "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut copy = if bytes <= memory_limit {
+            let conn = Connection::open_in_memory()?;
+            conn.pragma_update(None, "temp_store", "MEMORY")?;
+            conn
+        } else {
+            // Пустое имя — личная временная база SQLite. Страницы сверх кеша
+            // уходят на диск. SQLite удаляет файл при закрытии, в том числе
+            // при выходе по ошибке. Размер кеша задаём в КиБ.
+            let conn = Connection::open("")?;
+            conn.pragma_update(None, "temp_store", "FILE")?;
+            conn.pragma_update(None, "cache_size", -8192)?;
+            conn
+        };
         self.copy_into(&mut copy)?;
-        Self::upgrade_snapshot(copy)
+        source.rollback()?;
+        Ok(Self::upgrade_snapshot(copy)?.conn)
     }
 
     pub(crate) fn upgrade_snapshot(mut conn: Connection) -> Result<Self> {
@@ -245,9 +265,9 @@ impl Storage {
         let backup = rusqlite::backup::Backup::new(&self.conn, dest)?;
         match backup.step(-1)? {
             rusqlite::backup::StepResult::Done => Ok(()),
-            _ => crate::error::invalid(
-                "рабочая база занята, данные не изменены. Повторите восстановление",
-            ),
+            _ => {
+                crate::error::invalid("рабочая база занята, данные не изменены. Повторите попытку")
+            }
         }
     }
 

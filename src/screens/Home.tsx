@@ -95,14 +95,17 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   const syncVault = useAction(api.vaultSync);
   const accountList = useAccounts();
   const accounts = accountList.data ?? [];
-  const { showTransactions, go, openSettings, homeEditorRequested, clearHomeEditorRequest } = useUi();
+  const homeEditorRequested = useUi(s => s.homeEditorRequested);
+  const { showTransactions, go, openSettings, clearHomeEditorRequest } = useUi.getState();
   const [draft, setDraft] = useState<HomeDraft | null>(null);
   const editing = draft !== null;
   const [announcement, setAnnouncement] = useState("");
   const openButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
-  const [overspendSlot, setOverspendSlot] = useState<HTMLDivElement | null>(null);
+  // Портал уже заполнен к первому показу сетки. Иначе при каждом возврате
+  // предупреждения сначала попадают в «Проверьте», затем сдвигают баланс.
+  const [overspendSlot] = useState(() => document.createElement("div"));
   const [explain, setExplain] = useState<ExplainKind | null>(null);
   const settings = useSettings().data;
   const includeOwnTransfers = settings?.home_show_transfer_turnover === "1";
@@ -272,7 +275,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
           view={includeOwnTransfers ? "turnover" : undefined} />)}
     </div>
   );
-  const freeBalance = !visible("free") && <FreeBalance date={date} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
+  const freeBalance = !visible("free") && <FreeBalance date={date} editing={editing} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />;
   const balanceNotes = (
     <>
       {totals.data && (totals.data.missingRates.length > 0 || cbrUsed) && (
@@ -403,7 +406,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
   );
 
   const blocks: Record<HomeBlock, React.ReactNode> = {
-    free: <PulseFree date={date} showForecast={!visible("accounts")} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />,
+    free: <PulseFree date={date} editing={editing} showForecast={!visible("accounts")} onExplain={() => setExplain("free")} onPurchase={() => setPurchase(true)} />,
     actions: <PulseActions date={date} onPayments={() => setExplain("free")} />,
     quick: (
           <div className="card quick-card">
@@ -672,7 +675,7 @@ function BudgetHome({ generation, replacing }: { generation: number; replacing: 
         </div>
       )}
 
-      <HomeCardGrid layout={layout} childrenByBlock={blocks} overspendRef={setOverspendSlot}
+      <HomeCardGrid layout={layout} childrenByBlock={blocks} overspendSlot={overspendSlot}
         toolbar={pulse && !editing && actions}
         edit={draft?.preview ? null : edit} preview={draft?.preview ? draft.variant : undefined} />
       {purchase && !replacing && <PurchaseDialog date={date} onClose={() => setPurchase(false)} />}

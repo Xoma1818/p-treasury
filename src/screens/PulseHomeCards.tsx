@@ -7,6 +7,7 @@ import { useState } from "react";
 import { AccountForecastControl } from "../components/AccountForecast";
 import { accountLook, LookMark } from "../components/CategoryMark";
 import { DailyOutlook } from "../components/DailyOutlook";
+import { FreeChange } from "../components/FreeChange";
 import { Hint } from "../components/Hint";
 import { BaseMoney, Money } from "../components/Money";
 import { ErrorText } from "../components/Modal";
@@ -31,7 +32,8 @@ function AccountMark({ account }: { account: Account }) {
   return <span className="pulse-account-icon" data-type={account.type} aria-hidden="true"><Icon size={18} /></span>;
 }
 
-export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
+export function PulseFree({ date, showForecast, onExplain, onPurchase, editing }: {
+  editing: boolean;
   date: string; showForecast: boolean; onExplain: () => void; onPurchase: () => void;
 }) {
   const { data: plan, error, isFetching } = useQuery(freeBalanceQuery(date));
@@ -50,6 +52,7 @@ export function PulseFree({ date, showForecast, onExplain, onPurchase }: {
             <span>Свободно {hasSalary ? "до зарплаты" : "до конца бюджетного месяца"}</span>
             <BaseMoney amount={free.free} currencyCode={free.baseCurrency} animate />
           </button>
+          <FreeChange free={free} busy={isFetching} editing={editing} />
           <div data-testid="home-free-facts">
             <div className="pulse-free-period">
               <strong>{free.days} {form === "one" ? "день" : form === "few" ? "дня" : "дней"}

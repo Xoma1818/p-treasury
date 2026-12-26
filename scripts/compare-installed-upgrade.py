@@ -11,7 +11,8 @@ def quoted(name):
 
 
 def verify(db, source, target, app_backup=False):
-    if (source, target) not in ((31, 32), (43, 44), (44, 44), (44, 45), (44, 46), (45, 45), (45, 46), (46, 46)):
+    if (source, target) not in ((31, 32), (43, 44), (44, 44), (44, 45), (44, 46), (45, 45), (45, 46), (46, 46),
+                                 (44, 47), (45, 47), (46, 47), (44, 48), (45, 48), (46, 48)):
         raise ValueError("Нет проверенного перехода между указанными схемами")
     add_review = source < 45 <= target
     add_salary = source < 46 <= target
@@ -64,9 +65,20 @@ def verify(db, source, target, app_backup=False):
                     "habit_goal": ["cycle_id", "repeat_accounts", "scope_kind", "tag_id"],
                     "month_reviews": ["closing_snapshot"],
                 }
+            if source < 47 <= target:
+                added = added | {"home_free_view"}
         if tables(schema) != names | added:
             raise ValueError(f"{schema}: изменился состав таблиц с данными")
         for table in sorted(added):
+            if table == "home_free_view":
+                # После автоперезапуска Главная уже могла показать сумму.
+                if columns(schema, table) != ["singleton", "snapshot"] or db.execute(
+                    "SELECT 1 FROM candidate.home_free_view WHERE singleton IS NOT 1 "
+                    "OR NOT json_valid(snapshot) OR json_type(snapshot,'$.at.free') IS NOT 'integer' "
+                    "OR json_type(snapshot,'$.accounts') IS NOT 'object' LIMIT 1"
+                ).fetchone():
+                    raise ValueError("Повреждён снимок свободных денег")
+                continue
             if db.execute(f"SELECT 1 FROM {schema}.{quoted(table)} LIMIT 1").fetchone():
                 raise ValueError(f"{schema}.{table}: миграция создала лишние строки")
         for table in sorted(names):

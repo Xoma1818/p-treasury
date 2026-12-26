@@ -1262,6 +1262,17 @@ fn statement_dates(
     Ok(dates)
 }
 
+// Номер строки помогает исправить данные в файле. Системные ошибки
+// передаём без преобразования, чтобы расчёт распознал код SQLite.
+fn row_error(line: usize, error: Error) -> Error {
+    match error {
+        Error::Validation(_) | Error::InvalidAmount(_) | Error::NotFound(_) => {
+            Error::Validation(format!("строка {line}: {error}"))
+        }
+        _ => error,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn save_reviewed_rows(
     conn: &Connection,
@@ -1434,7 +1445,7 @@ fn save_reviewed_rows(
                     note: t.note.clone(),
                 },
             )
-            .map_err(|e| Error::Validation(format!("строка {line}: {e}")))?
+            .map_err(|e| row_error(line, e))?
         };
         conn.execute(
             "UPDATE transactions SET import_id = ?2 WHERE id = ?1",
@@ -1461,7 +1472,7 @@ fn save_reviewed_rows(
         let date = t.date.clone();
         let amount = t.amount;
         import_log::convert_to_transfer(conn, &saved.import_id, &id, t, absorb.as_deref())
-            .map_err(|e| Error::Validation(format!("строка {line}: {e}")))?;
+            .map_err(|e| row_error(line, e))?;
         import_log::save_transfer_sides(conn, &saved.import_id, &id, &date, amount, &sides)?;
         statement_ids.push((line, id));
         saved.converted += 1;

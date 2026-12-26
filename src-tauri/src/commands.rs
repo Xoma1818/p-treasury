@@ -76,7 +76,7 @@ type CmdResult<T> = Result<T, String>;
 mod perf_trace;
 
 #[track_caller]
-fn with_db<T>(
+pub(crate) fn with_db<T>(
     state: &State<AppState>,
     f: impl FnOnce(&mut Storage) -> budget_core::Result<T>,
 ) -> CmdResult<T> {
@@ -545,6 +545,50 @@ pub fn compare_bank_screen(
 ) -> CmdResult<bank_analytics::control::ResultView> {
     with_db(&state, |db| {
         bank_analytics::control::compare(db.conn(), input)
+    })
+}
+
+#[tauri::command(async)]
+pub fn preview_bank_refunds(
+    state: State<AppState>,
+    input: bank_analytics::control::Input,
+    selected: Vec<String>,
+) -> CmdResult<bank_analytics::control::Preview> {
+    with_db(&state, |db| {
+        bank_analytics::control::preview(db.conn(), input, selected)
+    })
+}
+
+#[tauri::command(async)]
+pub fn confirm_bank_refunds(
+    state: State<AppState>,
+    input: bank_analytics::control::Input,
+    selected: Vec<String>,
+    revision: String,
+    confirmed_revision: Option<String>,
+) -> CmdResult<()> {
+    with_undo(
+        &state,
+        "Возвраты в банковской сверке",
+        |c| {
+            bank_analytics::control::confirm(
+                c,
+                input,
+                selected,
+                &revision,
+                confirmed_revision.as_deref(),
+            )
+        },
+    )
+}
+
+#[tauri::command(async)]
+pub fn observe_free_money(
+    state: State<AppState>,
+    expected: budget_core::free_view::Expected,
+) -> CmdResult<Option<budget_core::free_view::Comparison>> {
+    with_db(&state, |db| {
+        budget_core::free_view::observe(db.conn_mut(), &time::today_local(), &expected)
     })
 }
 

@@ -8,6 +8,7 @@ import { useUi } from "../lib/store";
 import { Hint } from "./Hint";
 import { Modal } from "./Modal";
 import { BaseMoney } from "./Money";
+import { TxnOperationLink } from "./TxnOperationLink";
 import "./DailyPlan.css";
 
 const labels = {
@@ -46,8 +47,13 @@ function DayRows({ rows, currency, open, focusId }: {
               <BaseMoney amount={row.counted} currencyCode={currency} wholeUnits={false} />
               {row.currency !== currency && <div className="hint">{original}</div>}
             </>}
-            <button type="button" className="link" onClick={() => open(row.id)}
-              aria-label={`Открыть в журнале · ${kind} · ${row.title} · ${row.account}`}>В журнал</button>
+            <div className="daily-row-actions">
+              <button type="button" className="link" onClick={() => open(row.id)}
+                aria-label={`Открыть в журнале · ${kind} · ${row.title} · ${row.account}`}>В журнал</button>
+              <TxnOperationLink id={row.id} label={`Открыть операцию · ${kind} · ${row.title} · ${row.account}`}>
+                Открыть
+              </TxnOperationLink>
+            </div>
           </div>
         </li>;
       })}
@@ -79,7 +85,7 @@ export function DailyDetails({ plan, view, open, focusId }: {
       <DayRows focusId={focusId} rows={excluded} open={open} currency={currency} />
     </details>}
   </>;
-  return <div className="daily-details" data-testid="daily-details">
+  return <div className="daily-details" data-testid="daily-details" data-txn-focus tabIndex={-1}>
     {view === "spent" ? <>
       <div className="daily-pair"><b>Покупки за вычетом возвратов</b><strong>{money(daily.spent)}</strong></div>
       {spend}

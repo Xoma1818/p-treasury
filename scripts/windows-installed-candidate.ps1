@@ -25,6 +25,11 @@ if ((Get-Content (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).versi
 }
 # Разрешённые пары, номера схем и проверенные исходные установщики.
 switch ("$OldVersion-$CandidateVersion") {
+    '0.63.0-0.64.0' {
+        $sourceHash = '0e4157ef62861afd046dbab611d2c848a34b14c1014f019286114c826a706e9e'
+        $oldSchema = 46
+        $newSchema = 48
+    }
     '0.42.1-0.42.8' {
         $sourceHash = 'e546c60af79e121677d10536aec1f7ca371a3bb5d8bf956f233c97cccf7d62bf'
         $oldSchema = 31
@@ -35,24 +40,25 @@ switch ("$OldVersion-$CandidateVersion") {
         $oldSchema = 43
         $newSchema = 44
     }
-    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0','0.55.0-0.58.0','0.55.0-0.62.0' } {
+    { $_ -in '0.55.0-0.55.1','0.55.0-0.56.0','0.55.0-0.57.0','0.55.0-0.58.0','0.55.0-0.62.0','0.55.0-0.64.0' } {
         $sourceHash = '96d2996b3993d7f2231a420fcced4b1adbb7f7e8784e3f6a9ede73e9e8c5065b'
         $oldSchema = 44
         $newSchema = switch ($CandidateVersion) {
             '0.55.1' { 44 }
             '0.62.0' { 46 }
+            '0.64.0' { 48 }
             default { 45 }
         }
     }
-    '0.58.0-0.62.0' {
+    { $_ -in '0.58.0-0.62.0','0.58.0-0.64.0' } {
         $sourceHash = 'aec16a2eed328a21a967be09b67118489aba868c6a3cd3a47be4606ddb504855'
         $oldSchema = 45
-        $newSchema = 46
+        $newSchema = if ($CandidateVersion -eq '0.64.0') { 48 } else { 46 }
     }
-    { $_ -in '0.57.0-0.58.0','0.57.0-0.62.0' } {
+    { $_ -in '0.57.0-0.58.0','0.57.0-0.62.0','0.57.0-0.64.0' } {
         $sourceHash = '5eceeb7fcc03bb1393fa37983398d8ea224f7171130e611cf458d41ccbf3f251'
         $oldSchema = 45
-        $newSchema = if ($CandidateVersion -eq '0.62.0') { 46 } else { 45 }
+        $newSchema = if ($CandidateVersion -eq '0.64.0') { 48 } elseif ($CandidateVersion -eq '0.62.0') { 46 } else { 45 }
     }
     default { throw "Для перехода $OldVersion → $CandidateVersion нет проверенного сценария." }
 }
@@ -112,7 +118,7 @@ foreach ($variable in 'PTREASURY_DATA_DIR','PTREASURY_DB','PTREASURY_BIN','PTREA
 if ($Mode -ne 'clean' -and (!$OldInstaller -or (Get-FileHash -LiteralPath $OldInstaller).Hash -ne $sourceHash)) {
     throw "Нужен официальный установщик Kazna $OldVersion с ожидаемой контрольной суммой."
 }
-if ($Mode -eq 'inapp' -and ($newSchema -notin 45,46 -or
+if ($Mode -eq 'inapp' -and ($newSchema -notin 45,46,47,48 -or
     !(Test-Path -LiteralPath "$CandidateInstaller.sig" -PathType Leaf))) {
     throw "Для проверки в настройках нужен поддерживаемый переход и подписанный установщик $CandidateVersion."
 }
@@ -160,6 +166,7 @@ if ($Mode -eq 'clean') {
             '0.55.0' { 3 }
             '0.57.0' { 1 }
             '0.58.0' { 1 }
+            '0.63.0' { 1 }
             default { throw "Неизвестный порядок копирования для $OldVersion." }
         }
         if ($saved.Count -ne [int]($oldSchema -lt $newSchema) -or $appBackup.Count -ne $expectedBackups) {

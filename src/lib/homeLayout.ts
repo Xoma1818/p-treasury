@@ -24,6 +24,8 @@ export const HOME_BLOCKS = {
 } as const;
 
 export type HomeBlock = keyof typeof HOME_BLOCKS;
+export type CardWidth = "third" | "half" | "twoThirds" | "full";
+type Thirds = Partial<Record<HomeBlock, 1 | 2>>;
 
 export interface HomeLayout {
   order: HomeBlock[];
@@ -34,6 +36,8 @@ export interface HomeLayout {
   groupedMain?: boolean;
   /** Г7: карточки в половину ширины (две в ряд); остальные — во всю строку. */
   half?: HomeBlock[];
+  /** Явные доли широкой строки. Старая настройка half остаётся без изменений. */
+  thirds?: Thirds;
   /** Явный выбор в редакторе имеет приоритет над пропорциями верхних рядов. */
   manualWidths?: HomeBlock[];
 }
@@ -49,6 +53,16 @@ export const LEGACY_LAYOUT: HomeLayout = { order: CLASSIC, hidden: CLASSIC.filte
 
 const OVERVIEW_TOP: HomeBlock[] = ["tiles", "accounts", "recent"];
 
+function keepThirds(source: unknown, blocks: HomeBlock[]): Pick<HomeLayout, "thirds"> {
+  if (!source || typeof source !== "object") return {};
+  const thirds: Thirds = {};
+  for (const id of blocks) {
+    const value = (source as Record<string, unknown>)[id];
+    if (value === 1 || value === 2) thirds[id] = value;
+  }
+  return Object.keys(thirds).length ? { thirds } : {};
+}
+
 /** Поднимает три основные карточки. Остальные сохраняют относительный порядок,
  * ширину и видимость; слоты временно отключённых модулей остаются на месте. */
 export function overviewLayout(layout: HomeLayout, editable = layout.order): HomeLayout {
@@ -58,7 +72,7 @@ export function overviewLayout(layout: HomeLayout, editable = layout.order): Hom
   const order = reorderSlots(layout.order, editable, [...top, ...rest]).filter(classic);
   const hidden = layout.hidden.filter(block => classic(block) && !top.includes(block));
   const half = [...top.filter(block => block !== "recent"), ...(layout.half ?? []).filter(block => classic(block) && !top.includes(block))];
-  return { composition: "overview", order, hidden, half };
+  return { composition: "overview", order, hidden, half, ...keepThirds(layout.thirds, order.filter(b => !top.includes(b))) };
 }
 
 const PULSE_PAIR: HomeBlock[] = ["free", "accounts"];
@@ -73,7 +87,7 @@ function inPulseRow(block: HomeBlock) {
  * подчиняется обычным правилам. Второй ряд остаётся независимым. */
 export function pulseRows(layout: HomeLayout, grid: (HomeBlock | "overspend")[]) {
   const automatic = (row: HomeBlock[], start: number) => layout.composition === "pulse"
-    && row.every((block, index) => grid[start + index] === block && !layout.manualWidths?.includes(block));
+    && row.every((block, index) => grid[start + index] === block && !layout.manualWidths?.includes(block) && !layout.thirds?.[block]);
   const pair = automatic(PULSE_PAIR, 0) && PULSE_PAIR.every(block => layout.half?.includes(block));
   const trio = automatic(PULSE_TRIO, 2) && PULSE_TRIO.every(block => !layout.half?.includes(block));
   const fitted = (block: HomeBlock) => (pair && PULSE_PAIR.includes(block)) || (trio && PULSE_TRIO.includes(block));
@@ -91,7 +105,8 @@ export function pulseLayout(layout: HomeLayout, editable = layout.order): HomeLa
   const hidden = order.filter(block => !top.includes(block) && layout.hidden.includes(block));
   const half = order.filter(block => top.includes(block)
     ? PULSE_PAIR.includes(block) : layout.half?.includes(block));
-  return { composition: "pulse", order, hidden, ...(half.length && { half }) };
+  return { composition: "pulse", order, hidden, ...(half.length && { half }),
+    ...keepThirds(layout.thirds, order.filter(b => !top.includes(b))) };
 }
 
 export const DEFAULT_LAYOUT = pulseLayout(LEGACY_LAYOUT);
@@ -142,18 +157,23 @@ export function parseLayout(raw: string | undefined | null): HomeLayout {
   };
   const order = known(saved.order);
   const hidden = known(saved.hidden);
-  const half = known(saved.half);
+  const { thirds } = keepThirds(legacy ? null : saved.thirds, supported);
+  const half = known(saved.half).filter(block => !thirds?.[block]);
   const manualWidths = composition === "pulse" ? known(saved.manualWidths).filter(inPulseRow) : [];
+  for (const block of supported) {
+    if (composition === "pulse" && thirds?.[block] && inPulseRow(block) && !manualWidths.includes(block)) manualWidths.push(block);
+  }
   for (const b of supported) {
     if (order.includes(b)) continue;
     if ((saved.v === 2 || saved.v === 3) && !DEFAULT_SHOWN.includes(b) && !hidden.includes(b)) hidden.push(b);
     const prev = supported.slice(0, supported.indexOf(b)).reverse().find((p) => order.includes(p));
     order.splice(prev ? order.indexOf(prev) + 1 : 0, 0, b);
   }
-  const grouped = !composition && (legacy || saved.groupedMain === true) && mainTogether(order) && half.includes("accounts") === half.includes("recent");
+  const grouped = !composition && (legacy || saved.groupedMain === true) && mainTogether(order)
+    && !thirds?.accounts && !thirds?.recent && half.includes("accounts") === half.includes("recent");
   return {
     order, hidden, ...(composition && { composition }), ...(grouped && { groupedMain: true }),
-    ...(half.length && { half }), ...(manualWidths.length && { manualWidths }),
+    ...(half.length && { half }), ...(thirds && { thirds }), ...(manualWidths.length && { manualWidths }),
   };
 }
 
@@ -218,28 +238,36 @@ export function toggleHalf(l: HomeLayout, block: HomeBlock): HomeLayout {
   return setCardWidth(l, block, !l.half?.includes(block));
 }
 
+export function cardWidth(layout: HomeLayout, block: HomeBlock): CardWidth {
+  const thirds = layout.thirds?.[block];
+  return thirds ? (thirds === 1 ? "third" : "twoThirds") : layout.half?.includes(block) ? "half" : "full";
+}
+
 /** У макета «Пульс» явный выбор ширины имеет смысл даже при том же флаге half.
  * Например, график из тройки можно сразу развернуть на всю строку. */
-export function setCardWidth(l: HomeLayout, block: HomeBlock, useHalf: boolean): HomeLayout {
+export function setCardWidth(l: HomeLayout, block: HomeBlock, target: CardWidth | boolean): HomeLayout {
   if (!l.order.includes(block)) return l;
+  const width = typeof target === "boolean" ? (target ? "half" : "full") : target;
+  const useHalf = width === "half";
   const cur = l.half ?? [];
-  const same = cur.includes(block) === useHalf;
-  const half = same ? cur : useHalf ? [...cur, block] : cur.filter(b => b !== block);
+  const half = cur.includes(block) === useHalf ? cur : useHalf ? [...cur, block] : cur.filter(b => b !== block);
   const base = block === "accounts" || block === "recent" ? independentMain(l) : l;
-  const { half: _, ...rest } = base;
+  const { half: _, thirds, ...rest } = base;
   if (l.composition === "pulse" && inPulseRow(block) && !l.manualWidths?.includes(block)) {
     rest.manualWidths = [...(l.manualWidths ?? []), block];
-  } else if (same) return base;
-  return half.length ? { ...rest, half } : rest;
+  } else if (cardWidth(l, block) === width) return base;
+  const fraction = width === "third" ? 1 : width === "twoThirds" ? 2 : undefined;
+  return { ...rest, ...(half.length && { half }), ...keepThirds({ ...thirds, [block]: fraction }, l.order) };
 }
 
 /** Вернуть карточку к пропорциям макета, не стирая остальные ручные правки. */
 export function restorePulseWidth(layout: HomeLayout, block: HomeBlock): HomeLayout {
   if (!layout.manualWidths?.includes(block)) return layout;
-  const { half, manualWidths, ...rest } = layout;
+  const { half, manualWidths, thirds, ...rest } = layout;
   const manual = manualWidths.filter(item => item !== block);
   const widths = layout.order.filter(item => item === block ? PULSE_PAIR.includes(block) : half?.includes(item));
-  return { ...rest, ...(widths.length && { half: widths }), ...(manual.length && { manualWidths: manual }) };
+  return { ...rest, ...(widths.length && { half: widths }), ...(manual.length && { manualWidths: manual }),
+    ...keepThirds(thirds, layout.order.filter(b => b !== block)) };
 }
 
 /** Сброс действующих карточек оставляет персональные настройки выключенных модулей. */
@@ -251,7 +279,8 @@ export function resetLayout(layout: HomeLayout, editable = layout.order): HomeLa
   const order = reorderSlots([...layout.order, ...additions], [...active], defaults);
   const hidden = order.filter((block) => (active.has(block) ? DEFAULT_LAYOUT.hidden : layout.hidden).includes(block));
   const half = order.filter((block) => (active.has(block) ? DEFAULT_LAYOUT.half : layout.half)?.includes(block));
-  return { order, hidden, composition: "pulse", ...(half.length && { half }) };
+  return { order, hidden, composition: "pulse", ...(half.length && { half }),
+    ...keepThirds(layout.thirds, order.filter(b => !active.has(b))) };
 }
 
 /** Раскладка к сохранению: всегда в новом виде. */
@@ -259,6 +288,7 @@ export function toSetting(l: HomeLayout): string {
   return JSON.stringify({
     v: 3, order: l.order, hidden: l.hidden, ...(l.composition && { composition: l.composition }),
     ...(l.half?.length && { half: l.half }), ...(l.groupedMain && { groupedMain: true }),
+    ...keepThirds(l.thirds, l.order),
     ...(l.manualWidths?.length && { manualWidths: l.manualWidths }),
   });
 }

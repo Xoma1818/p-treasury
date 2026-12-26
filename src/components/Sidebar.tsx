@@ -17,15 +17,17 @@ import { moveButtonFocus, RailMenu, RailTooltip } from "./RailOverlays";
 import { SectionIcon } from "./SectionIcon";
 import { TabSettings } from "./TabSettings";
 
+let schemeQuery: MediaQueryList | undefined;
+const systemScheme = () => schemeQuery ??= window.matchMedia("(prefers-color-scheme: dark)");
 function watchSystemTheme(update: () => void) {
-  const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+  const scheme = systemScheme();
   scheme.addEventListener("change", update);
   return () => scheme.removeEventListener("change", update);
 }
 
 function ThemeSwitch() {
   const theme = useTheme();
-  const dark = useSyncExternalStore(watchSystemTheme, () => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const dark = useSyncExternalStore(watchSystemTheme, () => systemScheme().matches);
   const selected = theme === "system" ? (dark ? "dark" : "light") : theme;
   return (
     <div role="group" className="pulse-theme" data-testid="theme-switch" aria-label={`Тема: ${THEME_LABELS[theme]}`}>
@@ -46,7 +48,8 @@ export function Sidebar() {
     try { return localStorage.getItem("kazna.railCompact") === "1"; } catch { return false; }
   });
   const [dialog, setDialog] = useState<"tabs" | "views" | "guidance" | null>(null);
-  const { section, go, setHelp, setPalette, openView } = useUi();
+  const section = useUi(s => s.section);
+  const { go, setHelp, setPalette, openView } = useUi.getState();
   const { sectionOn } = useModules();
   const { nav } = useNavPrefs();
   const views = useQuery({ queryKey: ["views", "all"], queryFn: () => api.listViews(null) }).data ?? [];
@@ -56,8 +59,20 @@ export function Sidebar() {
   const activeTab = tabs.find(item => item.id === section)?.id;
   useLayoutEffect(() => {
     const current = rail.current?.querySelector<HTMLElement>('[aria-current="page"] .rail-mark') ?? null;
-    moveRailMarker(previousMark.current, current);
+    const previous = previousMark.current;
     previousMark.current = current;
+    if (!current) {
+      previous?.getAnimations().forEach(animation => animation.cancel());
+      return;
+    }
+    // Первое уведомление приходит уже после расчёта раскладки и до покраски.
+    // Чтение координат при монтировании иначе синхронно раскладывает весь журнал.
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      moveRailMarker(previous, current);
+    });
+    observer.observe(current);
+    return () => observer.disconnect();
   }, [section, activeTab]);
   const visit = (id: SectionId) => { if (section !== id) go(id); };
   const viewsAction = views.length ? [{

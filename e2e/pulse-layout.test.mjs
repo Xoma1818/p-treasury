@@ -28,7 +28,7 @@ test("Главная и примерка остаются доступны пр�
         const modal = document.querySelector('[role="dialog"]');
         const date = modal.querySelector('[name="purchaseDate"]');
         date.focus();
-        date.scrollIntoView({ block: "nearest" });
+        date.scrollIntoView({ block: "nearest", behavior: "instant" });
         const rect = date.getBoundingClientRect();
         const area = modal.getBoundingClientRect();
         return modal.scrollWidth <= modal.clientWidth + 1 && rect.left >= area.left &&
@@ -123,14 +123,29 @@ function geometry(section) {
   return { issues, pageCenter, theme: root.dataset.theme, width: innerWidth, height: innerHeight };
 }
 
-test("11 разделов помещаются в широкое и узкое окно в обеих темах", async t => {
+test("11 разделов в обеих темах при масштабе WebView 100, 125 и 150 процентов и в узком окне", async t => {
   const { browser } = await start(undefined, { homeDefaults: true });
-  t.after(() => stop(browser));
+  const zoom = value => browser.execute(value =>
+    window.__TAURI_INTERNALS__.invoke("plugin:webview|set_webview_zoom", { label: "main", value }), value);
+  t.after(async () => {
+    try { await zoom(1); } finally { await stop(browser); }
+  });
   await browser.$('[name="baseCurrency"]').waitForDisplayed({ timeout: 15000 });
   await click(browser, "Посмотреть на примере");
   await browser.$('[data-testid="pulse-free"]').waitForDisplayed({ timeout: 15000 });
-  for (const [prefix, w, h] of [["", WIN ? 1440 : 1200, WIN ? 900 : 720], ["small-", 1024, 640]]) {
+  const wide = WIN ? [1440, 900] : [1200, 720];
+  for (const [prefix, w, h, factor] of [
+    ["", ...wide, 1], ["zoom-125-", ...wide, 1.25], ["zoom-150-", ...wide, 1.5], ["small-", 1024, 640, 1],
+  ]) {
+    await zoom(1);
     await resizeAppWindow(browser, w, h);
+    const baseWidth = WIN ? w : await browser.execute(() => innerWidth);
+    const expectedWidth = baseWidth / factor;
+    const expectedHeight = h / factor;
+    await zoom(factor);
+    await browser.waitUntil(() => browser.execute(expected => Math.abs(innerWidth - expected) < 3, expectedWidth), {
+      timeout: 5000, timeoutMsg: "Не применился масштаб WebView " + factor * 100 + " %",
+    });
     let expectedCenter;
     for (const theme of ["light", "dark"]) {
       await selectTheme(browser, theme);
@@ -151,12 +166,13 @@ test("11 разделов помещаются в широкое и узкое �
           Promise.allSettled(transitions.map(a => a.finished)).then(() => requestAnimationFrame(() => done(true)));
         });
         const result = await browser.execute(geometry, title);
-        const label = title + " " + theme + " " + result.width + "×" + result.height;
+        const label = title + " " + theme + " " + factor * 100 + "% " + result.width + "×" + result.height;
         expectedCenter ??= result.pageCenter;
         assert.ok(Math.abs(result.pageCenter - expectedCenter) <= 1, label + " — сдвиг страницы при переходе");
         if (WIN) {
           // На дробном масштабе окна WebView2 допустимо округление на один пиксель.
-          assert.ok(Math.abs(result.width - w) <= 1 && Math.abs(result.height - h) <= 1, label + " вместо " + w + "×" + h);
+          assert.ok(Math.abs(result.width - expectedWidth) <= 1 && Math.abs(result.height - expectedHeight) <= 1,
+            label + " вместо " + expectedWidth + "×" + expectedHeight);
         }
         await capture(browser, prefix + theme + "-" + index);
         assert.equal(result.theme, theme, label);
@@ -192,22 +208,33 @@ test("11 разделов помещаются в широкое и узкое �
 
   // В коротком окне при 150% не оставляем одиночную плитку в следующем ряду.
   const width = await browser.execute(() => innerWidth);
-  const zoom = value => browser.execute(value =>
-    window.__TAURI_INTERNALS__.invoke("plugin:webview|set_webview_zoom", { label: "main", value }), value);
   try {
     await zoom(1.5);
     await browser.waitUntil(() => browser.execute(w => Math.abs(innerWidth - w / 1.5) < 3, width));
     await openSection(browser, "Главная");
     await press(browser, byTest("home-purchase"));
     await browser.$('[name="purchaseDate"]').waitForDisplayed();
-    const closeVisible = await browser.execute(() => {
+    // Без предварительной прокрутки обе кнопки должны целиком помещаться,
+    // а нажатия не должны попадать в нижнюю панель или подложку.
+    await browser.$('.purchase-inputs button[type="submit"]').waitForEnabled();
+    const clipped = await browser.execute(() => {
       const modal = document.querySelector('[role="dialog"]');
-      const close = modal.querySelector(".purchase-form > .actions button").getBoundingClientRect();
       const area = modal.getBoundingClientRect();
-      return close.top >= area.top && close.bottom <= area.bottom;
+      const issues = [];
+      for (const selector of ['.purchase-inputs button[type="submit"]', ".purchase-form > .actions button"]) {
+        const button = modal.querySelector(selector);
+        const rect = button.getBoundingClientRect();
+        const atCenter = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (!rect.width || !rect.height || rect.left < Math.max(area.left, 0) || rect.right > Math.min(area.right, innerWidth)
+          || rect.top < Math.max(area.top, 0) || rect.bottom > Math.min(area.bottom, innerHeight) || !button.contains(atCenter)) {
+          issues.push({ button: button.textContent, rect: rect.toJSON(), modal: area.toJSON(), hit: atCenter?.className });
+        }
+      }
+      return issues;
     });
-    assert.ok(closeVisible, "Кнопка «Закрыть» при 150%");
-    await browser.keys("Escape");
+    assert.deepEqual(clipped, [], "Кнопки «Проверить» и «Закрыть» при 150%");
+    await capture(browser, "small-purchase-scale-150");
+    await browser.$(".purchase-form > .actions button").click();
     await browser.$('[role="dialog"]').waitForExist({ reverse: true });
     for (const [section, selector, perRow] of [
       ["Календарь", ".cal-totals > .tile", 2],

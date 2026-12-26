@@ -106,6 +106,18 @@ pub(super) fn schedule(
     conn: &Connection,
     plan: &Plan<'_>,
 ) -> Result<(Vec<ScheduledItem>, Option<ScheduledItem>)> {
+    let (mut items, indices) = with_payday(conn, plan, false)?;
+    let salary = indices.first().map(|&i| items.remove(i));
+    Ok((items, salary))
+}
+
+/// В дневном сценарии все части ближайшей зарплаты переезжают вместе.
+/// Отдельно запланированная следующая выплата остаётся на своей дате.
+pub(super) fn with_payday(
+    conn: &Connection,
+    plan: &Plan<'_>,
+    include_pending_today: bool,
+) -> Result<(Vec<ScheduledItem>, Vec<usize>)> {
     let rule = Rule::read(conn)?;
     let available = plan.accounts.iter().map(|a| a.id.as_str()).collect();
     let mut items = forecast::scheduled_items(
@@ -124,14 +136,24 @@ pub(super) fn schedule(
         }
     }
     items.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
-    let index = items.iter().position(|i| {
-        i.ordinary_income
-            && i.date.as_str() > plan.today
-            && i.date <= plan.last
-            && rule.matches(&i.title, i.category_id.as_deref())
-    });
-    let salary = index.map(|i| items.remove(i));
-    Ok((items, salary))
+    let mut indices: Vec<usize> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if indices.first().is_some_and(|&i| item.date != items[i].date) {
+            break;
+        }
+        // Проведённые сегодня уже в остатке и не попадают в scheduled_items.
+        // Для переноса берём и ожидаемую сегодня зарплату, тогда как для
+        // корзины границей по-прежнему служит следующий день выплаты.
+        if item.ordinary_income
+            && (item.date.as_str() > plan.today
+                || (include_pending_today && item.date == plan.today))
+            && item.date <= plan.last
+            && rule.matches(&item.title, item.category_id.as_deref())
+        {
+            indices.push(index);
+        }
+    }
+    Ok((items, indices))
 }
 
 pub(crate) fn next(conn: &Connection, today: &str) -> Result<Option<String>> {

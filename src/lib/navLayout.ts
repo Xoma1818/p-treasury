@@ -43,6 +43,16 @@ export function isDefaultNav(l: NavLayout): boolean {
     l.tabs.every((id, i) => id === DEFAULT_TABS[i]);
 }
 
+/** Перенос в указанную позицию, независимо от способа ввода. Вкладки на панели не меняются. */
+export function moveSection(nav: NavLayout, id: SectionId, index: number): NavLayout {
+  const source = nav.order.indexOf(id);
+  if (source < 0 || !Number.isInteger(index) || index < 0 || index >= nav.order.length || source === index) return nav;
+  const order = [...nav.order];
+  order.splice(source, 1);
+  order.splice(index, 0, id);
+  return { ...nav, order };
+}
+
 export function parseAddMain(raw: string | null | undefined): AddMain {
   return raw === "income" || raw === "transfer" ? raw : "expense";
 }

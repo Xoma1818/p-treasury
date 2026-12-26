@@ -100,7 +100,7 @@ fn spends(conn: &Connection, from: &str, to: &str) -> Result<Vec<Spend>> {
          JOIN accounts a ON a.id = t.account_id
          JOIN currencies cur ON cur.code = a.currency_code
          JOIN categories c ON c.id = t.category_id
-         WHERE t.status = 'cleared' AND t.type = 'expense' AND t.debt_id IS NULL AND t.unpaired_own_transfer = 0
+         WHERE t.status = 'cleared' AND t.type = 'expense' AND likely(t.debt_id IS NULL) AND t.unpaired_own_transfer = 0
            AND t.date BETWEEN ?1 AND ?2
          ORDER BY t.date, t.created_at, t.id",
     )?;
@@ -296,7 +296,7 @@ fn median(mut v: Vec<i64>) -> i64 {
     if n % 2 == 1 {
         v[n / 2]
     } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2
+        ((i128::from(v[n / 2 - 1]) + i128::from(v[n / 2])) / 2) as i64
     }
 }
 
@@ -306,36 +306,67 @@ fn large(conn: &Connection, list: &[Spend], since: &str) -> Result<Vec<Check>> {
     let base = currencies::base_currency(conn)?;
     let base_cur = currencies::get(conn, &base)?;
     let min = LARGE_MIN_UNITS * 10i64.pow(base_cur.minor_units);
-    let mut values: HashMap<&str, Option<i64>> = HashMap::new();
-    for s in list {
-        let v = currencies::convert(conn, s.amount, &s.currency, &base, &s.date)?;
-        values.insert(s.id.as_str(), v);
+    // У большинства недель нет даже кандидата. Не загружаем за полгода
+    // большие строки чеков, комментарии и связи импорта для расчёта медианы.
+    let mut rates = currencies::PeriodRates::new(&base);
+    let mut candidates = Vec::new();
+    for s in list.iter().filter(|s| s.date.as_str() >= since) {
+        if let Some(value) = rates.convert(conn, s.amount, &s.currency, &s.date)? {
+            if value > min {
+                candidates.push((s, value));
+            }
+        }
+    }
+    let Some((last, _)) = candidates.last() else {
+        return Ok(Vec::new());
+    };
+    let from = (time::parse_date(since)? - Duration::days(LARGE_HISTORY_DAYS)).to_string();
+    let mut history = conn.prepare_cached(
+        "SELECT t.date,t.created_at,t.amount,a.currency_code FROM transactions t
+         JOIN accounts a ON a.id=t.account_id
+         WHERE t.category_id=?1 AND t.date BETWEEN ?2 AND ?3
+         AND t.status='cleared' AND t.type='expense' AND t.debt_id IS NULL
+         AND t.unpaired_own_transfer=0
+         AND t.id NOT IN (SELECT id FROM analytics_excluded_transactions WHERE id IS NOT NULL)
+         ORDER BY t.date,t.created_at",
+    )?;
+    let mut categories = HashMap::new();
+    for (s, _) in &candidates {
+        if categories.contains_key(&s.category_id) {
+            continue;
+        }
+        let mut rows = history.query(params![s.category_id, from, last.date])?;
+        let mut values = Vec::new();
+        while let Some(row) = rows.next()? {
+            let date: String = row.get(0)?;
+            let currency: String = row.get(3)?;
+            if let Some(value) = rates.convert(conn, row.get(2)?, &currency, &date)? {
+                values.push((date, row.get::<_, String>(1)?, value));
+            }
+        }
+        categories.insert(&s.category_id, values);
     }
     let mut out = Vec::new();
-    for s in list.iter().filter(|s| s.date.as_str() >= since) {
-        let Some(v) = values[s.id.as_str()] else {
-            continue;
-        };
-        if v <= min {
-            continue;
-        }
+    let mut medians = HashMap::new();
+    for (s, v) in candidates {
         let from = (time::parse_date(&s.date)? - Duration::days(LARGE_HISTORY_DAYS)).to_string();
-        let history: Vec<i64> = list
-            .iter()
-            .filter(|h| {
-                h.category_id == s.category_id
-                    && h.id != s.id
-                    && h.date.as_str() >= from.as_str()
-                    && (h.date.as_str(), h.created_at.as_str())
-                        < (s.date.as_str(), s.created_at.as_str())
-            })
-            .filter_map(|h| values[h.id.as_str()])
-            .collect();
-        if history.len() < LARGE_MIN_SAMPLES {
+        let values = &categories[&s.category_id];
+        let start = values.partition_point(|(date, _, _)| date < &from);
+        let end = values.partition_point(|(date, at, _)| (date, at) < (&s.date, &s.created_at));
+        if end - start < LARGE_MIN_SAMPLES {
             continue;
         }
-        let m = median(history);
-        if m <= 0 || v <= LARGE_MEDIANS * m {
+        let m = *medians
+            .entry((&s.category_id, start, end))
+            .or_insert_with(|| {
+                median(
+                    values[start..end]
+                        .iter()
+                        .map(|(_, _, value)| *value)
+                        .collect(),
+                )
+            });
+        if m <= 0 || i128::from(v) <= i128::from(LARGE_MEDIANS) * i128::from(m) {
             continue;
         }
         let what = if s.payee.is_empty() {
@@ -410,7 +441,7 @@ fn collect(conn: &Connection, today: &str, scope: Scope) -> Result<Vec<Check>> {
         Scope::Week => (7, WEEK_LIMIT + 1),
     };
     let since = (today_d - Duration::days(window - 1)).to_string();
-    let history_from = (today_d - Duration::days(window + LARGE_HISTORY_DAYS)).to_string();
+    let history_from = (today_d - Duration::days(window)).to_string();
     let mut all = spends(conn, &history_from, today)?;
     let hidden = dismissed(conn)?;
     // На Главной оставляем пару на стыке окна. В обзоре обе операции
@@ -478,6 +509,12 @@ mod tests {
     use crate::storage::Storage;
     use crate::transactions::TxnInput;
     use crate::undo::Journal;
+
+    #[test]
+    fn median_does_not_overflow_before_division() {
+        assert_eq!(median(vec![i64::MAX, i64::MAX - 2]), i64::MAX - 1);
+        assert_eq!(median(vec![1, 5, 2, 4]), 3);
+    }
 
     fn cat(c: &Connection, name: &str) -> String {
         c.query_row(

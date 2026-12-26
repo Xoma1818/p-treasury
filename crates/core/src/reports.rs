@@ -31,13 +31,16 @@ pub struct PeriodSummary {
 
 pub fn period_summary(conn: &Connection, from: &str, to: &str) -> Result<PeriodSummary> {
     let base = currencies::base_currency(conn)?;
+    let mut rates = currencies::PeriodRates::new(&base);
     let mut out = PeriodSummary {
         base_currency: base.clone(),
         ..Default::default()
     };
+    // CROSS JOIN во всех трёх отчётах оставляет первым отбор по периоду.
+    // Иначе SQLite строит временный индекс всех долей для обхода по счетам.
     let mut stmt = conn.prepare(
         "SELECT t.type, t.date, t.amount, a.currency_code FROM txn_by_month t
-         JOIN accounts a ON a.id = t.account_id
+         CROSS JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type IN ('income', 'expense', 'adjustment')
            AND t.date BETWEEN ?1 AND ?2",
     )?;
@@ -51,7 +54,7 @@ pub fn period_summary(conn: &Connection, from: &str, to: &str) -> Result<PeriodS
     })?;
     for row in rows {
         let (kind, date, amount, currency) = row?;
-        let Some(v) = currencies::convert(conn, amount, &currency, &base, &date)? else {
+        let Some(v) = rates.convert(conn, amount, &currency, &date)? else {
             out.missing_income_rate |= kind == "income";
             if !out.missing_rates.contains(&currency) {
                 out.missing_rates.push(currency);
@@ -186,10 +189,11 @@ pub fn by_category_in(
         ));
     }
     let base = currencies::base_currency(conn)?;
+    let mut rates = currencies::PeriodRates::new(&base);
     let (cond, extra) = filter.sql(4);
     let mut stmt = conn.prepare(&format!(
         "SELECT t.category_id, t.date, t.amount, a.currency_code FROM txn_by_month t
-         JOIN accounts a ON a.id = t.account_id
+         CROSS JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type = ?1 AND t.date BETWEEN ?2 AND ?3{cond}"
     ))?;
     let mut args: Vec<String> = vec![kind.into(), from.into(), to.into()];
@@ -206,7 +210,7 @@ pub fn by_category_in(
     let mut missing_rates = Vec::new();
     for row in rows {
         let (cat, date, amount, cur) = row?;
-        match currencies::convert(conn, amount, &cur, &base, &date)? {
+        match rates.convert(conn, amount, &cur, &date)? {
             Some(v) => *by_cat.entry(cat).or_default() += v,
             None if !missing_rates.contains(&cur) => missing_rates.push(cur),
             None => {}
@@ -323,10 +327,11 @@ pub(crate) fn by_periods(
     let mut sums = vec![PeriodSummary::default(); periods.len()];
     if let (Some(first), Some(last)) = (periods.first(), periods.last()) {
         let base = currencies::base_currency(conn)?;
+        let mut rates = currencies::PeriodRates::new(&base);
         let (cond, extra) = filter.sql(3);
         let mut stmt = conn.prepare(&format!(
             "SELECT t.type, t.date, t.amount, a.currency_code FROM txn_by_month t
-             JOIN accounts a ON a.id = t.account_id
+             CROSS JOIN accounts a ON a.id = t.account_id
              WHERE t.status = 'cleared' AND t.type IN ('income', 'expense', 'adjustment')
                AND t.date BETWEEN ?1 AND ?2{cond}"
         ))?;
@@ -348,7 +353,7 @@ pub(crate) fn by_periods(
                 continue;
             };
             let out = &mut sums[i];
-            let Some(v) = currencies::convert(conn, amount, &currency, &base, &date)? else {
+            let Some(v) = rates.convert(conn, amount, &currency, &date)? else {
                 if !out.missing_rates.contains(&currency) {
                     out.missing_rates.push(currency);
                 }

@@ -1,11 +1,29 @@
 import { describe, expect, it } from "vitest";
 import type { Txn } from "./api";
-import { clickSort, DEFAULT_TABLE, groupRows, isDefaultTable, moveCol, orderedRows, parseTable, sortParam, toggleCol, withAccountingDays } from "./txnTable";
+import { canRepeatToday, clickSort, DEFAULT_TABLE, groupRows, isDefaultTable, moveCol, orderedRows, parseTable, repeatToday, sortParam, toggleCol, withAccountingDays } from "./txnTable";
 
 const t = (id: string, p: Partial<Txn>): Txn =>
   ({ id, type: "expense", date: "2026-11-01", accountId: "a1", accountName: "Карта", currencySymbol: "₽", currencyCode: "RUB", minorUnits: 2, amount: 100, categoryId: "c1", categoryName: "Еда", effectiveIncluded: true, ...p }) as Txn;
 
 describe("Г8: таблица операций", () => {
+  it("быстрый повтор готовит новую операцию на сегодня в валюте исходного счёта", () => {
+    const source = t("a", { amount: 920, currencyCode: "JPY", minorUnits: 0, payee: "Кафе", tags: ["обед"] });
+    expect(repeatToday(source, "2026-12-20")).toEqual({
+      mode: "new", type: "expense", date: "2026-12-20",
+      prefill: { accountId: "a1", categoryId: "c1", amount: 920, amountCurrency: "JPY", payee: "Кафе", tags: ["обед"] },
+    });
+    expect(source.date).toBe("2026-11-01");
+  });
+
+  it("кнопка повтора и меню одинаково исключают возвраты, части чеков, сверку и односторонний перевод", () => {
+    for (const data of [{ refund: true }, { splitId: "s" }, { type: "adjustment" as const }, { unpairedOwnTransfer: true },
+      { type: "transfer" as const, debtId: "loan" }, { type: "expense" as const, debtId: "loan" }]) {
+      const source = t("a", data);
+      expect(canRepeatToday(source)).toBe(false);
+      expect(repeatToday(source, "2026-12-20")).toBeNull();
+    }
+  });
+
   it("добавляет даты учёта без второй записи и сохраняет порядок журнала", () => {
     const groups = groupRows([t("jan", { date: "2026-01-03" })], "day");
     const dates = ["2026-01-03", "2026-02-01"];

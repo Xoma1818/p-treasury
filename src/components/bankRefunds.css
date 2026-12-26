@@ -1,0 +1,24 @@
+.guidance.bank-control, fieldset.bank-refunds {
+  border: none;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+}
+.bank-refunds legend { padding: 0 0 8px; font-size: 1.1em; font-weight: 600; }
+.bank-refunds, .bank-refund, .bank-refund .guide-grid > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.bank-refund {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.bank-refund:has(input:checked) { border-color: var(--accent); }
+.bank-refund .guide-grid > div { gap: 4px; }
+.bank-refund strong { font-variant-numeric: tabular-nums; }
+.bank-refund button.link { text-align: start; white-space: normal; }
+.bank-refunds .guide-highlight > * + * { margin-top: 10px; }
+.bank-modes caption { text-align: start; padding-bottom: 6px; }
+.bank-modes thead th:not(:first-child) { text-align: end; }

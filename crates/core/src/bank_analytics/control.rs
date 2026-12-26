@@ -1,12 +1,21 @@
 //! Сопоставление с двумя контрольными суммами на экране банка.
 //! Совпадение гипотезы не даёт разрешения менять учёт операции.
-use super::{for_month, included_refunds, INCLUDED};
-use crate::{accounts, currencies, error::invalid, time, transactions::Filter, Error, Result};
+use super::{for_month, BankSums};
+use crate::{
+    accounts, currencies,
+    error::invalid,
+    time,
+    transactions::{Contributions, Filter},
+    Error, Result,
+};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+mod refunds;
+pub use refunds::{confirm, preview, Preview};
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     pub from: String,
@@ -54,13 +63,29 @@ fn display_units(amount: i64, scale: i64) -> Result<i64> {
 }
 
 pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
+    Ok(preview(conn, input, vec![])?.result)
+}
+
+struct Mode {
+    totals: BankSums,
+    parts: Contributions,
+}
+
+struct Snapshot {
+    with: Mode,
+    without: Mode,
+    scale: i64,
+    accounts: String,
+}
+
+fn snapshot(tx: &Connection, input: &Input) -> Result<Snapshot> {
     time::check_date(&input.from)?;
     time::check_date(&input.to)?;
-    let tx = conn.unchecked_transaction()?;
-    let base = currencies::base_currency(&tx)?;
+    let base = currencies::base_currency(tx)?;
     if input.currency != base
         || input.to < input.from
         || input.accounts.is_empty()
+        || input.accounts.iter().collect::<BTreeSet<_>>().len() != input.accounts.len()
         || input.expense < 0
         || input.income < 0
     {
@@ -68,7 +93,7 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
     }
     let scale = if input.whole {
         10i64
-            .checked_pow(currencies::minor_units(&tx, &base)?)
+            .checked_pow(currencies::minor_units(tx, &base)?)
             .ok_or_else(super::sum_overflow)?
     } else {
         1
@@ -80,7 +105,7 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
         }
     }
     for id in &input.accounts {
-        accounts::head(&tx, id)?;
+        accounts::head(tx, id)?;
     }
     let selected =
         serde_json::to_string(&input.accounts).map_err(|e| Error::Validation(e.to_string()))?;
@@ -89,13 +114,32 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
         date_to: Some(input.to.clone()),
         ..Default::default()
     };
-    let (main, parts) = for_month(
-        &tx,
-        &filter,
-        !input.without_transfers,
-        selected.clone(),
-        true,
-    )?;
+    let mode = |transfers| -> Result<Mode> {
+        let (totals, parts) = for_month(tx, &filter, transfers, selected.clone(), true)?;
+        Ok(Mode { totals, parts })
+    };
+    Ok(Snapshot {
+        with: mode(true)?,
+        without: mode(false)?,
+        scale,
+        accounts: selected,
+    })
+}
+
+fn comparison(
+    tx: &Connection,
+    input: &Input,
+    data: &Snapshot,
+    refunds: &[refunds::Refund],
+) -> Result<ResultView> {
+    let (current, alternative) = if input.without_transfers {
+        (&data.without, &data.with)
+    } else {
+        (&data.with, &data.without)
+    };
+    let (main, parts) = (&current.totals, &current.parts);
+    let (other, alt) = (&alternative.totals, &alternative.parts);
+    let scale = data.scale;
     let expense = display_units(main.sums.expense, scale)?;
     let income = display_units(main.sums.income, scale)?;
     let unknown:i64=tx.query_row(&format!("{} SELECT COUNT(*) FROM bank_analytics_legs b JOIN transactions t ON t.id=b.transaction_id
@@ -104,7 +148,7 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
        WHERE t.status='cleared' AND coalesce(orig.bank_date,b.bank_date) BETWEEN ?1 AND ?2
        AND coalesce(orig.account_id,b.account_id) IN (SELECT value FROM json_each(?3))
        AND NOT b.is_manual AND b.in_analytics IS NULL AND b.inclusion_override IS NULL",super::refund_purchases()),
-       params![input.from,input.to,selected],|r|r.get(0))?;
+       params![input.from,input.to,data.accounts],|r|r.get(0))?;
     let mut out = ResultView {
         expense,
         income,
@@ -112,7 +156,7 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
         source_rows: main.source_rows,
         expense_gap: expense - input.expense,
         income_gap: income - input.income,
-        missing: main.sums.missing_rates,
+        missing: main.sums.missing_rates.clone(),
         hints: vec![],
     };
     if !out.missing.is_empty()
@@ -127,7 +171,7 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
         }
         let expense = display_units(expense, scale)?;
         let income = display_units(income, scale)?;
-        let ids = crate::guidance::expand_receipts(&tx, &ids)?;
+        let ids = crate::guidance::expand_receipts(tx, &ids)?;
         out.hints.push(Hint {
             label,
             ids,
@@ -137,13 +181,6 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
         });
         Ok(())
     };
-    let (other, alt) = for_month(
-        &tx,
-        &filter,
-        input.without_transfers,
-        selected.clone(),
-        true,
-    )?;
     if other.sums.missing_rates.is_empty() {
         let ids = parts
             .iter()
@@ -166,41 +203,7 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
     }
     // Возврат относится к дате и счёту покупки. Учитываем её курс и
     // верхнюю границу вычета после уже учтённых частичных возвратов.
-    let mut q = tx.prepare(&format!(
-        "{} SELECT p.anchor, t.id, b.signed_amount, orig.bank_date, a.currency_code,
-      -orig.signed_amount - coalesce((SELECT sum(r.signed_amount) FROM included_refunds r
-        WHERE r.anchor=p.anchor AND r.account_id=p.account_id),0)
-      FROM transactions t JOIN purchases p ON p.id=t.refund_of
-      JOIN bank_analytics_legs b ON b.transaction_id=t.id
-      JOIN bank_analytics_legs orig ON orig.transaction_id=p.anchor AND orig.account_id=p.account_id
-      JOIN accounts a ON a.id=p.account_id JOIN accounts dest ON dest.id=b.account_id
-      WHERE t.status='cleared' AND b.signed_amount>0 AND NOT ({INCLUDED})
-        AND a.currency_code=dest.currency_code AND orig.bank_date BETWEEN ?1 AND ?2
-        AND p.account_id IN (SELECT value FROM json_each(?3))
-      ORDER BY p.anchor,t.id",
-        included_refunds()
-    ))?;
-    let mut groups = BTreeMap::new();
-    for row in q.query_map(params![input.from, input.to, selected], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, i64>(5)?,
-        ))
-    })? {
-        let (id, refund, amount, date, cur, left) = row?;
-        if left <= 0 || !parts.get(&id).is_some_and(|p| p.expense > 0) {
-            continue;
-        }
-        let entry = groups
-            .entry(id)
-            .or_insert((date, cur, left, 0i128, Vec::new()));
-        entry.3 += i128::from(amount);
-        entry.4.push(refund);
-    }
+    let groups = refunds::reductions(tx, &input.currency, refunds, None)?;
     let mut total = 0i128;
     let mut all = Vec::new();
     // Ищем до трёх объяснений без перебора всех пар. Сравнение целых
@@ -208,18 +211,16 @@ pub fn compare(conn: &Connection, input: Input) -> Result<ResultView> {
     let gap = i128::from(main.sums.expense) - i128::from(input.expense);
     let mut previous = BTreeMap::<i128, Vec<String>>::new();
     let mut shown = 0;
-    for (id, (date, cur, left, amount, mut ids)) in groups {
-        let after = (i128::from(left) - amount).max(0) as i64;
-        let (Some(a), Some(b)) = (
-            currencies::convert(&tx, -left, &cur, &base, &date)?,
-            currencies::convert(&tx, -after, &cur, &base, &date)?,
-        ) else {
-            continue;
-        };
-        let reduction = i128::from(b) - i128::from(a);
-        if reduction <= 0 || reduction > i128::from(parts[&id].expense) {
+    for (id, change) in groups {
+        let reduction = change.amount;
+        if reduction <= 0
+            || parts
+                .get(&id)
+                .is_none_or(|p| reduction > i128::from(p.expense))
+        {
             continue;
         }
+        let mut ids = change.ids;
         ids.push(id);
         total += reduction;
         all.extend(ids.clone());

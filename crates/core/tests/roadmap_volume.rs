@@ -312,11 +312,11 @@ fn check_impact(db: &Storage, rows: i64, csv: &Path, card: &str) {
         "Снимок для расчёта импорта",
         || Simulation::capture(db),
     );
-    if bytes > 256 * 1024 * 1024 {
-        assert!(matches!(simulation, Err(Error::Validation(ref message))
-            if message.contains("Бюджет слишком большой")));
-        println!("Расчёт импорта недоступен при размере базы более 256 МиБ");
-        return;
+    if rows >= 500_000 {
+        assert!(
+            bytes > 256 * 1024 * 1024,
+            "тест должен охватить большую базу"
+        );
     }
     let simulation = simulation.unwrap();
     let totals = timed(rows, "Расчёт импорта на копии", || {
@@ -524,4 +524,10 @@ fn audit_volume_100k() {
 #[ignore = "локальный аудит на 500 000 операций"]
 fn audit_volume_500k() {
     audit_volume(500_000);
+}
+
+#[test]
+#[ignore = "локальная приёмка 0.64.0 на миллионе операций"]
+fn audit_volume_1m() {
+    audit_volume(1_000_000);
 }

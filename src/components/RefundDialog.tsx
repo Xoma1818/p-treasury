@@ -6,6 +6,7 @@ import { amountToInput, formatMoney, HIDDEN_AMOUNT, parseAmount } from "../lib/m
 import { useAccounts, useMonthOf, useSettings } from "../lib/queries";
 import { useAction } from "../lib/useAction";
 import { useFormWrite } from "../lib/useFormWrite";
+import { savedTxnOpen } from "../lib/txnOpen";
 import { PendingStatus } from "./PendingStatus";
 import { AccountSelect, AmountInput, Field } from "./Fields";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
@@ -18,11 +19,12 @@ interface RefundDialogProps {
   choosePart?: boolean;
   refund?: Txn;
   onClose: () => void;
+  returnFocus?: () => HTMLElement | null;
 }
 
 /** 0.29: возврат за покупку. Деньги приходят на счёт, а в бюджете это минус
  *  расход категории покупки — в месяце покупки (по умолчанию) или возврата. */
-export function RefundDialog({ purchaseId, receiptPurchase, choosePart, refund, onClose }: RefundDialogProps) {
+export function RefundDialog({ purchaseId, receiptPurchase, choosePart, refund, onClose, returnFocus }: RefundDialogProps) {
   const [selectedId, setSelectedId] = useState(choosePart ? "" : purchaseId);
   const write = useFormWrite();
   const dismiss = () => { if (!write.locked.current) onClose(); };
@@ -33,7 +35,8 @@ export function RefundDialog({ purchaseId, receiptPurchase, choosePart, refund, 
   const showAmounts = settings && settings.hide_amounts !== "1";
   const error = receipt.error ?? info.error;
   return (
-    <Modal title={refund ? "Возврат" : "Вернуть деньги за покупку"} onClose={dismiss} dismissDisabled={write.busy}>
+    <Modal title={refund ? "Возврат" : "Вернуть деньги за покупку"} onClose={dismiss} dismissDisabled={write.busy}
+      side={!!refund && savedTxnOpen() === "panel"} returnFocus={returnFocus}>
       {receiptPurchase && (
         <Field label="За какую строку чека вернуть деньги?">{(id) => (
           <select id={id} name="refundPart" value={selectedId} disabled={write.busy} onChange={(e) => { if (!write.locked.current) setSelectedId(e.target.value); }} autoFocus aria-busy={receipt.isFetching}>

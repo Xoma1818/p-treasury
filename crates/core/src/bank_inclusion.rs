@@ -11,7 +11,18 @@ pub fn set(
     included: Option<bool>,
 ) -> Result<()> {
     let tx = conn.transaction()?;
-    let anchor = crate::bank_analytics::anchor_id(&tx, id)?;
+    set_in_tx(&tx, id, account_id, included)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn set_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    account_id: Option<&str>,
+    included: Option<bool>,
+) -> Result<()> {
+    let anchor = crate::bank_analytics::anchor_id(tx, id)?;
     // У выписки может остаться исходный счёт, даже если операцию уже редактировали.
     let accounts: Vec<String> = tx
         .prepare(
@@ -27,7 +38,7 @@ pub fn set(
         return crate::error::invalid("у операции нет стороны на выбранном счёте");
     }
     // В старой базе после смены типа могли остаться правила удалённой стороны.
-    discard_obsolete(&tx, &anchor)?;
+    discard_obsolete(tx, &anchor)?;
     for account in accounts {
         match included {
             Some(value) => tx.execute(
@@ -42,7 +53,6 @@ pub fn set(
             )?,
         };
     }
-    tx.commit()?;
     Ok(())
 }
 

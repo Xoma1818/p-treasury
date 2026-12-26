@@ -144,6 +144,18 @@ test("Операции: выписку можно загрузить кнопк�
   writeFileSync(path, csv([[ru(daysAgo(5)), "Расход", "Карта", "Такси", "", "", "300", ""]]));
   await dropFiles(["/нет/такого.png", path]);
   await waitText(browser, '[data-testid="import-summary"]', /перетащили\.csv: строк 1, без ошибок 1/);
+  await waitText(browser, '[data-testid="import-impact"]', /300/);
+  await browser.keys("Escape");
+
+  // На Главной перенос не открывает окно. После возврата в журнал виден один предпросмотр.
+  await openSection(browser, "Главная");
+  await dropFiles([path]);
+  await browser.pause(200);
+  assert.equal(await browser.$$('[role="dialog"]').length, 0);
+  await openSection(browser, "Операции");
+  await dropFiles([path]);
+  await waitText(browser, '[data-testid="import-summary"]', /перетащили\.csv: строк 1, без ошибок 1/);
+  assert.equal(await browser.$$('[role="dialog"]').length, 1);
   await browser.keys("Escape");
 });
 

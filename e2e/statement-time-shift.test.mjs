@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -144,7 +144,13 @@ test("Ручная покупка с округлением и повторна�
   await openSettings(browser, "data");
   await open("Загрузка", "Да", "Нет");
   await press(browser, byTest("statement-start-review"));
+  const file = join(dir, "Загрузка.csv");
+  const original = await readFile(file);
+  await writeFile(file, original.toString() + "\n");
   await press(browser, 'input[name="statement-choice"][value="add"]');
+  await waitText(browser, ".import-impact-status", /Не удалось рассчитать изменения/);
+  await writeFile(file, original);
+  await click(browser, "Повторить расчёт", dialog);
   await waitText(browser, byTest("import-expense-delta"), /Траты\s*\+73,60\s*₽/);
   await waitText(browser, byTest("import-impact-row"), /−100\s*RUB/);
   await press(browser, 'input[name="statement-choice"][value="skip"]');

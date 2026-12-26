@@ -29,3 +29,56 @@
   .home-grid .home-card-editing:has(> .home-resize[data-sizing]),
   .home-grid .home-card-editing[data-drag-over] { outline-color: Highlight; }
 }
+
+.home-fractions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-self: center;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px auto 0;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+.home-fractions button {
+  min-width: 36px;
+  min-height: 30px;
+  padding: 2px 6px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font: 600 1rem/1.1 var(--font-text);
+  cursor: pointer;
+}
+.home-fractions button:hover { background: var(--card); }
+.home-fractions button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: currentColor; }
+.home-grid .home-fractions button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.home-grid .home-block-title { flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.home-grid .home-block-actions .link { min-height: 28px; }
+
+/* Редактор и сохранённая Главная используют одну сетку. При узком окне
+   две дополняющие доли становятся половинами, затем отдельными строками. */
+.home-grid[data-thirds] { container: card-row / inline-size; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.home-screen:not(.pulse-home) .home-grid[data-thirds] > .home-block.half { grid-column: span 3; }
+@container card-row (min-width: 930px) {
+  .home-screen .home-grid[data-thirds] > .home-block.third { grid-column: span 2; }
+  .home-screen .home-grid[data-thirds] > .home-block.twoThirds { grid-column: span 4; }
+}
+@container card-row (680px <= width < 930px) {
+  .home-screen .home-grid[data-thirds] > .home-block:is(.third, .twoThirds) { grid-column: span 3; }
+}
+@container card-row (width < 680px) {
+  .home-screen:not(.pulse-home) .home-grid[data-thirds] > .home-block.half { grid-column: 1 / -1; }
+}
+.home-grid > .home-block:is(.third, .twoThirds) :is(.money, .tile-value, .btn, .link) {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.home-grid > .home-block.third .columns { grid-template-columns: minmax(0, 1fr); }
+.home-grid > .home-block.third .tiles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }

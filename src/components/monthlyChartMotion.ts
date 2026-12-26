@@ -1,4 +1,4 @@
-import { motionReduced } from "../lib/motion";
+import { motionReduced, reducedMotionQuery } from "../lib/motion";
 import type { RefObject } from "react";
 
 // Сохраняем только координаты ряда. Подписи, фокус и суммы всегда относятся
@@ -19,7 +19,6 @@ export function animateMonthlySeries(svg: SVGSVGElement | null, domain: string |
   const previous = history.current;
   const frame = { domain, geometry };
   history.current = frame;
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   if (!previous || previous.domain !== domain || motionReduced()) return;
 
   const running: { animation: Animation; index: number }[] = [];
@@ -33,6 +32,7 @@ export function animateMonthlySeries(svg: SVGSVGElement | null, domain: string |
     running.push({ animation, index });
   });
   if (!running.length) return;
+  const reduced = reducedMotionQuery();
   const finish = () => running.forEach(({ animation }) => animation.cancel());
   reduced.addEventListener("change", finish);
   return () => {

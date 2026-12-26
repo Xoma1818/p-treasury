@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { AmountInput, Field } from "../components/Fields";
+import { DailyScenario } from "../components/DailyScenario";
 import { Hint } from "../components/Hint";
 import { ErrorText, Modal } from "../components/Modal";
 import { BaseMoney as M } from "../components/Money";
@@ -20,7 +21,7 @@ import { useUi } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import "./secondaryScreens.css";
 
-type Tab = "forecast" | "flow";
+type Tab = "forecast" | "daily" | "flow";
 
 export function Forecast() {
   const [tab, setTab] = useState<Tab>("forecast");
@@ -32,12 +33,15 @@ export function Forecast() {
           <button role="tab" aria-selected={tab === "forecast"} className={tab === "forecast" ? "tab active" : "tab"} onClick={() => setTab("forecast")} data-testid="tab-forecast">
             Прогноз и «что если»
           </button>
+          <button role="tab" aria-selected={tab === "daily"} className={tab === "daily" ? "tab active" : "tab"} onClick={() => setTab("daily")} data-testid="tab-daily">
+            По дням
+          </button>
           <button role="tab" aria-selected={tab === "flow"} className={tab === "flow" ? "tab active" : "tab"} onClick={() => setTab("flow")} data-testid="tab-flow">
             Поток денег
           </button>
         </div>
       </div>
-      {tab === "forecast" ? <ForecastTab /> : <FlowTab />}
+      {tab === "forecast" ? <ForecastTab /> : tab === "daily" ? <DailyScenario /> : <FlowTab />}
     </section>
   );
 }

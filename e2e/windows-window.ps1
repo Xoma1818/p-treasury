@@ -44,6 +44,7 @@ try {
     }
     if ($MeasureMemory) {
         $byParent=@{}
+        $views=@{}
         $all=Get-CimInstance Win32_Process -Property Name,ProcessId,ParentProcessId,CreationDate,WorkingSetSize,PrivatePageCount
         foreach ($child in $all) { $byParent[[int]$child.ParentProcessId] += @($child) }
         $queue=[Collections.Generic.Queue[object]]::new()
@@ -54,13 +55,30 @@ try {
             if ($current.ProcessId -eq $app.Id -or $current.Name -ieq 'msedgewebview2.exe') {
                 $count++; $working += [long]$current.WorkingSetSize; $privateBytes += [long]$current.PrivatePageCount
                 if ($current.ProcessId -eq $app.Id) { $appPrivateBytes = [long]$current.PrivatePageCount }
+                else { $views[[int]$current.ProcessId]=$current }
             }
             foreach ($child in $byParent[[int]$current.ProcessId]) {
                 if ($child.CreationDate -ge $current.CreationDate -and $child.ProcessId -ne $current.ProcessId) { $queue.Enqueue($child) }
             }
         }
+        # Report only the roles of the test window's WebViews, never their command lines.
+        $byKind=@{}
+        if ($views.Count) {
+            $filter=($views.Keys | ForEach-Object { "ProcessId=$_" }) -join ' OR '
+            foreach ($view in Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,CommandLine,CreationDate) {
+                $idKey=[int]$view.ProcessId
+                if ($view.CreationDate -ne $views[$idKey].CreationDate) { continue }
+                $kind='browser'
+                if (!$view.CommandLine) { $kind='unknown' }
+                elseif ($view.CommandLine -match '(?:^|\s)--type=([a-z-]+)') { $kind=$Matches[1] }
+                $byKind[$kind]=[long]$byKind[$kind]+[long]$views[$idKey].PrivatePageCount
+                $views.Remove($idKey)
+            }
+            foreach ($missing in $views.Values) { $byKind['unknown']=[long]$byKind['unknown']+[long]$missing.PrivatePageCount }
+        }
         @{
             processes=$count; workingSetBytes=$working; privateBytes=$privateBytes
+            webviewPrivateBytesByType=$byKind
             appPrivateBytes=$appPrivateBytes; webviewPrivateBytes=($privateBytes - $appPrivateBytes)
         } | ConvertTo-Json -Compress
         return

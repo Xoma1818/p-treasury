@@ -155,7 +155,7 @@ fn projection(conn: &Connection, today: &str, choices: Option<&[String]>) -> Res
          WHERE t.status='cleared' AND t.date>=?1 AND t.date<=?2
            AND t.account_id IN (SELECT value FROM json_each(?4))
            AND (t.type='expense' OR t.refund=1)
-           AND t.recurring_rule_id IS NULL AND t.debt_id IS NULL
+           AND t.recurring_rule_id IS NULL AND likely(t.debt_id IS NULL)
            AND p.recurring_rule_id IS NULL AND p.debt_id IS NULL
            AND t.id NOT IN (SELECT id FROM scheduled)",
         forecast::SCHEDULED

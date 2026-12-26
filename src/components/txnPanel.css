@@ -1,0 +1,59 @@
+/* У формы собственный слой над сверкой, но те же настройки плотности и палитры. */
+.layout.txn-layer { display: contents; }
+:root:has(.txn-layer) { overflow-y: hidden; }
+.txn-layer .overlay { overscroll-behavior: contain; }
+.txn-layer .modal.side { width: min(100vw, clamp(28rem, 36vw, 35rem)); }
+.txn-layer .modal:has(> .txn-editor) {
+  display: flex;
+  flex-direction: column;
+  scroll-padding-block: 0;
+  scrollbar-gutter: auto;
+}
+.txn-layer .modal > :is(.modal-head, .modal-ask),
+.txn-layer .txn-editor > :not(.txn-fields) { flex-shrink: 0; }
+.txn-layer .modal:has(> .txn-editor)::after { display: none; }
+.txn-layer .modal > .txn-editor { min-height: 0; min-width: 0; gap: 0; }
+.txn-layer .modal.side > .txn-editor { flex: 1 1 auto; }
+.txn-layer .txn-editor > .txn-fields {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 12px;
+  min-height: 6rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 10px;
+  margin-inline: -6px -12px;
+  padding: 6px 12px 12px 6px;
+}
+.txn-fields > fieldset > * { flex: none; min-width: 0; }
+.txn-fields :is(.similar h3, .similar-row, .txn-history, .tag-chip, .link, .money) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.txn-fields :is(.row, .tabs) { flex-wrap: wrap; }
+.txn-fields .row > .field { flex: 1 1 10rem; }
+.txn-layer .txn-editor > .error { margin-block: 5px; max-height: 22vh; overflow-y: auto; overflow-wrap: anywhere; }
+.txn-layer .modal .txn-editor > .actions:last-child {
+  position: static;
+  margin: 0;
+  padding-block: 12px;
+  border-top: 1px solid var(--border);
+  gap: 6px;
+}
+.txn-layer .txn-editor > .actions .btn { padding-inline: 12px; }
+.txn-layer .txn-editor .spacer { flex: 1 0 0; }
+/* При раскрытии каталога значков его нижние ряды остаются доступны. */
+.modal[role="dialog"]:has(.look-details[open]) form > .actions:last-child { position: static; }
+@media (max-height: 540px) {
+  .txn-layer .overlay:not(.side) { padding-block: 10px; }
+  .txn-layer .modal:not(.side) { max-height: calc(100dvh - 20px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .txn-fields :is(.txn-history-list, .spread, .similar-confirm) {
+    animation: txn-disclose .16s ease-out;
+  }
+}
+@keyframes txn-disclose { from { opacity: .65; } }

@@ -16,7 +16,7 @@ function importControls(browser) {
   };
   const dialog = '//*[@role="dialog"]';
   const openFile = async (path, summary) => {
-    if (await field("txn-import").isExisting()) await field("txn-import").click();
+    if (await field("txn-import").isExisting()) await clickControl(browser, await field("txn-import"), "Загрузить выписку");
     else { await field("head-more").click(); await click(browser, "Загрузить выписку"); }
     await browser.execute(p => { window.__ptPick = [p]; }, path);
     await click(browser, "Выбрать файл", dialog);

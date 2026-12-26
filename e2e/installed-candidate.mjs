@@ -95,7 +95,7 @@ try {
   assert.equal(info.version, version);
   assert.equal(info.schemaVersion, schema);
   assert.equal(info.supportedSchemaVersion, info.schemaVersion);
-  if (schema === 46) assert.equal((await command("get_settings")).salary_categories, "[]");
+  if (schema >= 46) assert.equal((await command("get_settings")).salary_categories, "[]");
   assert.equal(info.portable, false);
   assert.equal(realpathSync.native(info.dbPath).toLowerCase(), realpathSync.native(dbPath).toLowerCase());
   assert.equal(info.onboardingDone, isUpgrade);

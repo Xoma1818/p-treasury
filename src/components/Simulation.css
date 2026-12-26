@@ -1,0 +1,76 @@
+@import "./PurchasePreview.css";
+
+.sim-block,
+.sim-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sim-block :is(h2, p, ol) { margin: 0; }
+
+.sim-row,
+.sim-transfers {
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 0;
+}
+
+.sim-row legend { padding-inline: 5px; font-weight: 600; }
+.sim-steps { padding-inline-start: 1.4em; }
+.sim-steps li + li { margin-block-start: 10px; }
+.sim-steps div { font-size: .9rem; color: var(--muted); }
+
+.sim-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: end;
+}
+
+.sim-fields :is(.field, .amount-field, input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sim-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.sim-actions label { cursor: pointer; }
+.sim-row .sim-actions { justify-content: space-between; }
+.sim-block button,
+.sim-actions button {
+  max-width: 100%;
+  width: fit-content;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  justify-self: start;
+}
+.sim-block :is(button, summary, .sim-scroll):focus-visible,
+.sim-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.sim-block summary { cursor: pointer; font-weight: 600; }
+.sim-block details[open] summary { margin-block-end: 8px; }
+.sim-block [role="status"]:empty { display: none; }
+
+.sim-scroll {
+  overflow: auto;
+  max-height: min(52vh, 30rem);
+  margin-block-start: 10px;
+}
+.sim-scroll table { min-width: 35rem; }
+.sim-scroll thead { position: sticky; top: 0; background: var(--card); }
+.sim-scroll tbody tr:hover { background: var(--accent-soft); }
+.sim-scroll th:first-child { width: 7rem; }
+.sim-scroll td:nth-child(3) { font-weight: 600; }

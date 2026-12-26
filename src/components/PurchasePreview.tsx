@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type Currency } from "../lib/api";
 import { firstRisk, incompleteForecast } from "../lib/accountForecast";
+import { FreeChange } from "./FreeChange";
 import { addDays, formatDate } from "../lib/dates";
 import { useFine } from "../lib/fine";
 import { formatMoney, parseAmount } from "../lib/money";
@@ -20,6 +21,7 @@ import { DailyPlan } from "./DailyPlan";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney } from "./Money";
 import { PendingStatus } from "./PendingStatus";
+import { PurchaseBasket, useBasket } from "./PurchaseBasket";
 import "./PurchasePreview.css";
 
 export { DailyPlan };
@@ -95,7 +97,8 @@ function SalaryDialog({ initial, onClose }: { initial: string[]; onClose: () => 
   </Modal>;
 }
 
-export function FreeBalance({ date, onExplain, onPurchase }: {
+export function FreeBalance({ date, onExplain, onPurchase, editing }: {
+  editing?: boolean;
   date: string; onExplain: () => void; onPurchase: () => void;
 }) {
   const plan = useQuery(freeBalanceQuery(date));
@@ -111,6 +114,7 @@ export function FreeBalance({ date, onExplain, onPurchase }: {
         <strong>{money(free.free)}</strong>
         <span className="home-calculation-link">Как посчитано</span>
       </button>
+      <FreeChange free={free} busy={plan.isFetching} editing={editing} />
       <dl className="purchase-facts" data-testid="home-free-facts">
         <div><dt>На счетах прогноза</dt><dd>{money(free.liquid)}</dd></div>
         <div><dt>Разовый максимум сегодня</dt><dd>{plan.data.todayAvailable == null ? "Неполный прогноз"
@@ -161,6 +165,8 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
   const [invalid, setInvalid] = useState(false);
   const [changed, setChanged] = useState(false);
   const privacy = useFormAmounts(currency.code);
+  const basket = useBasket(currency.code);
+  const [multiple, setMultiple] = useState(false);
   const cards = plan.accountForecast?.accounts.filter(a => a.canPay) ?? [];
   const [selected, setSelected] = useState<string | null>(null);
   const [purchaseDate, setPurchaseDate] = useState(plan.before.today);
@@ -214,6 +220,21 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
     <div className="form purchase-form" data-testid="purchase-form">
       <p className="sub">Прогноз {freePeriod(plan)}. Покупка и пробный перевод не попадут в журнал.</p>
       <FormAmountsToggle privacy={privacy} />
+      {plan.accountForecast && <div className="sim-actions" role="group" aria-label="Режим проверки">
+        <button type="button" className={multiple ? "fc-chip" : "fc-chip active"} aria-pressed={!multiple}
+          onClick={() => setMultiple(false)}>Одна покупка</button>
+        <button type="button" className={multiple ? "fc-chip active" : "fc-chip"} aria-pressed={multiple}
+          data-testid="basket-open" onClick={() => setMultiple(true)}>Корзина{basket.rows.length ? ` · ${basket.rows.length}` : ""}</button>
+        {!multiple && accountId && price != null && price > 0 && validDate && !privacy.concealed &&
+          <button type="button" className="link" data-testid="basket-include" disabled={refreshing} onClick={() => {
+            basket.add(purchaseDate, accountId, text);
+            setMultiple(true);
+          }}>В корзину</button>}
+      </div>}
+      {multiple && plan.accountForecast
+        ? <PurchaseBasket basket={basket} currency={currency} plan={plan.accountForecast}
+            concealed={privacy.concealed} refreshing={refreshing} />
+        : <>
       <form className="purchase-inputs" onSubmit={event => {
         event.preventDefault();
         compare({ accountId, transfer: sameCard ? previous?.choice?.transfer ?? null : null, includeSeries: previous?.choice?.included ?? [] });
@@ -253,6 +274,7 @@ function PurchaseForm({ currency, plan, refreshing, onClose }: {
         {!privacy.concealed && changed && <p className="hint" data-testid="purchase-changed">Данные изменились. Проверьте покупку ещё раз.</p>}
         {result && <PurchaseResult preview={result} currency={currency} compare={compare} />}
       </div>
+      </>}
       <div className="actions">
         <button type="button" className="btn" onClick={onClose}>Закрыть</button>
       </div>

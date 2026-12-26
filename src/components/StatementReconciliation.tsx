@@ -10,6 +10,7 @@ import { useAction } from "../lib/useAction";
 import { AmountInput, Field } from "./Fields";
 import { FormAmountsToggle, useFormAmounts } from "./FormAmounts";
 import { ErrorText, Modal } from "./Modal";
+import { TxnOperationLink } from "./TxnOperationLink";
 import "./statementReconciliation.css";
 
 type Source = { account: Account; date: string };
@@ -252,7 +253,8 @@ function StatementOperations({ account, date, money }: { account: Account; date:
         item.type === "expense" || item.type === "transfer" ? -item.amount : item.amount;
       return <div key={item.id}>
         <span>{formatDate(item.date)}</span>
-        <span>{item.payee || item.categoryName || TXN_TYPES[item.type]}</span>
+          <TxnOperationLink id={item.id}>{item.payee || item.categoryName || TXN_TYPES[item.type]}</TxnOperationLink>
+          {item.refundOf && <TxnOperationLink id={item.refundOf}>К покупке</TxnOperationLink>}
         <strong>{amount !== null && Number.isSafeInteger(amount) ? money(amount, true) : "—"}</strong>
       </div>;
     })}

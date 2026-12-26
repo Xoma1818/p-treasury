@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { ADD_KEY, DEFAULT_NAV, isDefaultNav, NAV_KEY, navSections, parseAddMain, parseNav, replaceTab, resetNavPrefs, saveAddMain, savedAddMain, savedNav, splitNavigation } from "./navLayout";
+import { ADD_KEY, DEFAULT_NAV, isDefaultNav, moveSection, NAV_KEY, navSections, parseAddMain, parseNav, replaceTab, resetNavPrefs, saveAddMain, savedAddMain, savedNav, splitNavigation } from "./navLayout";
 import { afterUiPrefsSaved, loadPrefs, prefsToApply, uiPrefsReadRevision } from "./uiPrefs";
 
 const all = () => true;
@@ -69,6 +69,28 @@ describe("Панель разделов", () => {
 });
 
 describe("Г4: своё меню", () => {
+  it("предпросмотр переносит раздел в начало и конец без записи, сохранение не меняет вкладки", () => {
+    const nav = parseNav('{"hidden":["calendar"], "viewsTop":true}');
+    const before = JSON.stringify(nav);
+    const draft = moveSection(nav, "notes", 0);
+    const active = (id: string) => id !== "forecast";
+    expect(navSections(draft, active)[0].id).toBe("notes");
+    // Временно заменяет скрытый календарь. После включения снова первая в «Ещё».
+    expect(splitNavigation(draft, active).tabs[2].id).toBe("notes");
+    expect(splitNavigation({ ...draft, hidden: [] }, active).more[0].id).toBe("notes");
+    expect(parseNav(JSON.stringify(draft))).toEqual(draft);
+    expect(draft.tabs).toBe(nav.tabs);
+    expect(draft.hidden).toEqual(["calendar"]);
+    expect(draft.viewsTop).toBe(true);
+    expect(moveSection(draft, "notes", nav.order.length - 1)).toEqual(nav);
+    expect(JSON.stringify(nav)).toBe(before);
+  });
+
+  it("не переставляет недоступные позиции и не добавляет в список «Настройки»", () => {
+    for (const index of [-1, 0, DEFAULT_NAV.order.length]) expect(moveSection(DEFAULT_NAV, "home", index)).toBe(DEFAULT_NAV);
+    expect(moveSection(DEFAULT_NAV, "settings", 2)).toBe(DEFAULT_NAV);
+  });
+
   it("пустое или испорченное значение — меню как было", () => {
     expect(parseNav(null)).toEqual(DEFAULT_NAV);
     expect(parseNav("{не json")).toEqual(DEFAULT_NAV);

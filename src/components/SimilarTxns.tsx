@@ -8,7 +8,7 @@ import { Money } from "./Money";
 /** Р4: в панели операции — последние похожие (тот же получатель, а без него — та же категория).
  *  Щелчок или Enter открывает похожую операцию, «Все» — список в «Операциях» с тем же отбором.
  *  Если в форме есть несохранённые правки, сначала спрашиваем. */
-export function SimilarTxns({ txn, dirty }: { txn: Txn; dirty: boolean }) {
+export function SimilarTxns({ txn, dirty, canNavigate }: { txn: Txn; dirty: boolean; canNavigate: boolean }) {
   const { openTxnForm, showTransactions } = useUi();
   const [pending, setPending] = useState<(() => void) | null>(null);
   // Получатель сравнивается целиком (фильтр payee в ядре), а не общим поиском с комментариями.
@@ -25,7 +25,7 @@ export function SimilarTxns({ txn, dirty }: { txn: Txn; dirty: boolean }) {
     <div className="similar" data-testid="similar-txns">
       <h3>
         {txn.payee ? `Ещё с «${txn.payee}»` : `Ещё в «${txn.categoryName ?? "категории"}»`}
-        <button
+        {canNavigate && <button
           type="button"
           className="link"
           onClick={() =>
@@ -36,7 +36,7 @@ export function SimilarTxns({ txn, dirty }: { txn: Txn; dirty: boolean }) {
           }
         >
           Все →
-        </button>
+        </button>}
       </h3>
       {pending && (
         <div className="hint warn similar-confirm" role="alert" data-testid="similar-confirm">

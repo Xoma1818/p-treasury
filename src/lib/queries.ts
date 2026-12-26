@@ -25,7 +25,9 @@ const savedSettings = (data: SettingsSnapshot) => data.settings;
 const maskedSettings = (data: SettingsSnapshot): SettingsSnapshot["settings"] => ({ ...data.settings, hide_amounts: "1" });
 export function useSettings() {
   const masked = useStore(amountPrivacy.state, s => s.masked);
-  return useQuery({ ...settingsQuery, select: masked ? maskedSettings : savedSettings });
+  // Только для отображения. Перед снятием маски fetchQuery(settingsQuery)
+  // по-прежнему перечитывает настройки непосредственно из бюджета.
+  return useQuery({ ...settingsQuery, staleTime: AGGREGATE_STALE_MS, select: masked ? maskedSettings : savedSettings });
 }
 
 export function useAmountPrivacyToggle() {

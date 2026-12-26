@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight, ListFilter } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { api, type ReviewScope, type TransferRule, type TxnFilter, type UnclearTransfer } from "../lib/api";
 import { formatDate, formatDateTime } from "../lib/dates";
 import { useAccounts } from "../lib/queries";
-import { currentBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
+import { currentBudgetGeneration, watchBudgetGeneration, withBudgetWrite } from "../lib/uiPrefs";
+import { useUi, type TxnJump } from "../lib/store";
 import { useAction } from "../lib/useAction";
 import { BaseMoney } from "./Money";
 import { ErrorText, Modal } from "./Modal";
@@ -21,15 +22,23 @@ export function simpleScope(filter: TxnFilter) {
     && (!Array.isArray(value) || key === "paymentIds" || value.length > 0));
 }
 
-export function StatementReview({ filter, withoutTransfers, screen }: {
+export function StatementReview({ filter, withoutTransfers, screen, journal }: {
   filter: TxnFilter;
+  journal?: TxnJump;
   withoutTransfers: boolean;
   screen: "home" | "txn";
 }) {
   const [dialog, open] = useState<"comparison" | "questions" | "bank" | null>(null);
+  const generation = useSyncExternalStore(watchBudgetGeneration, currentBudgetGeneration, currentBudgetGeneration);
+  const origin = useUi(s => s.bankOrigin);
+  const restored = origin?.returning && origin.generation === generation
+    && origin.section === (screen === "home" ? "home" : "transactions") ? origin : null;
   const scope = { accountId: filter.accountId, from: filter.dateFrom, to: filter.dateTo };
   const input = { ...scope, withoutTransfers, counted: screen === "home" || !!filter.counted };
-  const close = () => open(null);
+  const close = () => {
+    if (restored && useUi.getState().bankOrigin === restored) useUi.setState({ bankOrigin: null });
+    open(null);
+  };
   if (!simpleScope(filter)) return <div className="hint statement-review-actions">
     Для сравнения итогов и уточнения переводов оставьте в фильтрах только период и счёт.
   </div>;
@@ -40,7 +49,9 @@ export function StatementReview({ filter, withoutTransfers, screen }: {
       onClick={() => open("questions")}><ArrowLeftRight aria-hidden size={15} /> Уточнить переводы</button>
     <button type="button" className="link" data-testid={screen + "-bank-screen"} aria-haspopup="dialog"
       onClick={() => open("bank")}>Сравнить с банком</button>
-    {dialog === "bank" && createPortal(<BankScreenDialog scope={scope} withoutTransfers={withoutTransfers} onClose={close} />, document.body)}
+    {(dialog === "bank" || restored) && generation !== null && createPortal(
+      <BankScreenDialog scope={scope} withoutTransfers={withoutTransfers} journal={journal}
+        restored={restored} onClose={close} />, document.body)}
     {dialog === "comparison" && createPortal(<TotalsComparisonDialog input={input} onClose={close} />, document.body)}
     {dialog === "questions" && createPortal(<ReviewTransfers scope={scope} onClose={close} />, document.body)}
   </div>;

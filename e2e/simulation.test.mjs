@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { choose, fill, money, openSection, waitCount, waitText } from "./app.mjs";
+import { byTest, capture, localDate, moneyBudget, press } from "./money-budget.mjs";
+
+async function reminder(budget, title, offset, amount, txnType = "expense") {
+  return budget.invoke("create_reminder", { input: {
+    title, startAt: budget.day(offset) + "T10:00", repeat: "once", dayOfMonth: null, endDate: null,
+    amount, txnType, accountId: budget.ids.Основная, categoryId: null, note: null,
+  } });
+}
+
+async function close(browser) {
+  await browser.keys("Escape");
+  await waitCount(browser, '[role="dialog"]', 0);
+}
+
+test("две покупки мешают аренде, корзина хранится только до закрытия приложения", async t => {
+  const b = await moneyBudget(t, { Основная: 100_000 });
+  await reminder(b, "Заработная плата", 4, 200_000, "income");
+  await reminder(b, "Аренда", 1, 50_000);
+  const original = await b.ledger();
+  const browser = await b.home();
+  await press(browser, byTest("home-purchase"));
+  await fill(browser, "purchaseAmount", "300");
+  await press(browser, byTest("basket-include"));
+  await press(browser, byTest("basket-submit"));
+  await waitText(browser, byTest("simulation-result"), /На известные платежи и резервы хватит/);
+  await press(browser, byTest("basket-add"));
+  const row = byTest("basket-row");
+  await waitCount(browser, row, 2);
+  const second = row + ':last-of-type';
+  await browser.$(second + ' [name="basketAmount"]').addValue("300");
+  await press(browser, byTest("basket-submit"));
+  const risk = await waitText(browser, byTest("simulation-card-gap"), money("100 ₽"));
+  assert.ok(risk.includes("Основная") && risk.includes(localDate(b.day(1))));
+  await capture(browser, "basket");
+  await press(browser, second + ' input[type="checkbox"]');
+  await press(browser, byTest("basket-submit"));
+  await waitText(browser, byTest("simulation-result"), /На известные платежи и резервы хватит/);
+  await close(browser);
+  await press(browser, byTest("home-purchase"));
+  await press(browser, byTest("basket-open"));
+  await waitCount(browser, row, 2);
+  assert.equal(await browser.$(second + ' input[type="checkbox"]').isSelected(), false);
+  await press(browser, second + " button");
+  await waitCount(browser, row, 1);
+  await close(browser);
+  assert.deepEqual(await b.ledger(), original);
+  const restarted = await b.home(true);
+  await press(restarted, byTest("home-purchase"));
+  await press(restarted, byTest("basket-open"));
+  await restarted.$(byTest("basket-add")).waitForDisplayed();
+  await waitCount(restarted, row, 0);
+  assert.deepEqual(await b.ledger(), original);
+});
+
+test("пополнение карты из двух источников учитывает будущий платёж и не проводит переводов", async t => {
+  const b = await moneyBudget(t, { Основная: 0, Первая: 100_000, Вторая: 60_000 });
+  await reminder(b, "Заработная плата", 4, 200_000, "income");
+  await reminder(b, "Аренда", 1, 150_000);
+  await b.invoke("create_reminder", { input: {
+    title: "Связь", startAt: b.day(2) + "T10:00", repeat: "once", amount: 10_000, txnType: "expense",
+    accountId: b.ids.Первая,
+  } });
+  const browser = await b.home();
+  const before = await b.ledger();
+  await press(browser, byTest("home-accounts-forecast"));
+  await press(browser, byTest("find-transfers"));
+  const result = byTest("transfer-suggestion");
+  await waitText(browser, result, /На платежи и резервы этой карты хватит/);
+  await waitCount(browser, result + " li", 2);
+  await waitText(browser, result, money("Первая → Основная · 900 ₽"));
+  await waitText(browser, result, money("Вторая → Основная · 600 ₽"));
+  await capture(browser, "transfer-suggestion");
+  await close(browser);
+  assert.deepEqual(await b.ledger(), before);
+});
+
+test("по дням зарплата приходит один раз через пять дней, сброс возвращает прежний прогноз", async t => {
+  const b = await moneyBudget(t, { Основная: 50_000 });
+  await reminder(b, "Заработная плата", 2, 100_000, "income");
+  await reminder(b, "Аренда", 3, 60_000);
+  const browser = await b.home();
+  const before = await b.ledger();
+  const schedule = await b.invoke("preview_purchase");
+  await openSection(browser, "Взгляд вперёд");
+  await press(browser, byTest("tab-daily"));
+  await press(browser, byTest("daily-delay"));
+  await press(browser, byTest("daily-cut"));
+  await fill(browser, "dailyExtra", "50");
+  await browser.$('[name="dailyPayment"]').selectByIndex(1);
+  await fill(browser, "dailyRent", "650");
+  await choose(browser, "dailyDeposit", "Дополнительный взнос");
+  await fill(browser, "dailySaving", "50");
+  await press(browser, byTest("daily-submit"));
+  const risk = await waitText(browser, byTest("simulation-card-gap"), money("250 ₽"));
+  assert.ok(risk.includes(localDate(b.day(3))));
+  const after = offset => byTest("simulation-days") + ` tbody tr:nth-child(${offset + 1}) td:nth-child(3)`;
+  await waitText(browser, after(2), money("400 ₽"));
+  await waitText(browser, after(3), money("−250 ₽"));
+  await waitText(browser, after(7), money("550 ₽"));
+  await capture(browser, "daily-scenario");
+  await press(browser, byTest("daily-reset"));
+  await waitText(browser, after(2), money("1 500 ₽"));
+  await waitText(browser, after(7), money("900 ₽"));
+  await waitCount(browser, byTest("simulation-card-gap"), 0);
+  assert.deepEqual(await b.ledger(), before);
+  assert.deepEqual(await b.invoke("preview_purchase"), schedule);
+});

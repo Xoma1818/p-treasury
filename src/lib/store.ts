@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { BalanceOrigin } from "./balanceChange";
+import type { BankOrigin } from "./bankPreview";
 import type { CategoryKind, CompareBy, ComparePeriods, QuickFilter, ReminderPaymentCreation, ReportFilter, ReportPeriodKind, SavedView, Subscription, Txn, TxnType } from "./api";
 import type { SectionId } from "./sections";
 import { rememberSection, startSection } from "./fine";
@@ -103,6 +104,9 @@ interface UiState {
   returnToDay: () => void;
   balanceOrigin: BalanceOrigin | null;
   returnToBalance: () => void;
+  bankOrigin: BankOrigin | null;
+  openBankOperations: (origin: BankOrigin, paymentIds: string[]) => void;
+  returnToBank: (generation: number | null) => void;
   reportOrigin: ReportContext | null;
   returnToReport: () => void;
   operationReview: boolean;
@@ -157,7 +161,7 @@ export const useUi = create<UiState>((set, get) => ({
   txnFilter: null,
   showTransactions: (txnFilter, reportOrigin, balanceOrigin) => set({
     txnFilter, section: "transactions", operationReview: false,
-    reportOrigin: reportOrigin ?? null, balanceOrigin: balanceOrigin ?? null, dailyOrigin: null,
+    reportOrigin: reportOrigin ?? null, balanceOrigin: balanceOrigin ?? null, dailyOrigin: null, bankOrigin: null,
   }),
   dailyOrigin: null,
   openDailyOperation: dailyOrigin => set({
@@ -168,6 +172,17 @@ export const useUi = create<UiState>((set, get) => ({
   balanceOrigin: null,
   returnToBalance: () => set(s => s.balanceOrigin && s.section === "transactions"
     ? { section: s.balanceOrigin.section } : {}),
+  bankOrigin: null,
+  openBankOperations: (bankOrigin, paymentIds) => set({
+    // В журнале нужны обе даты и обе карты, даже если зачисление за границами сверки.
+    txnFilter: { paymentIds, bankMode: true, bankWithoutTransfers: bankOrigin.input.withoutTransfers },
+    section: "transactions", bankOrigin, operationReview: false,
+    reportOrigin: null, dailyOrigin: null, balanceOrigin: null,
+  }),
+  returnToBank: generation => set(({ bankOrigin, section }) =>
+    bankOrigin && bankOrigin.generation === generation && section === "transactions"
+      ? { section: bankOrigin.section, txnFilter: bankOrigin.journal ?? null, bankOrigin: { ...bankOrigin, returning: true } }
+      : { bankOrigin: null }),
   reportOrigin: null,
   returnToReport: () => set((s) => s.reportOrigin && s.section === "transactions" ? { section: "reports" } : {}),
   operationReview: false,
@@ -201,6 +216,10 @@ export const useUi = create<UiState>((set, get) => ({
 
 // Г12: «Экран при запуске — где закончили» помнит последний раздел, как бы в него ни пришли.
 useUi.subscribe((s, prev) => {
+  if (s.bankOrigin && (s.visit !== prev.visit || s.operationReview ||
+      s.section !== (s.bankOrigin.returning ? s.bankOrigin.section : "transactions"))) {
+    useUi.setState({ bankOrigin: null });
+  }
   if (s.dailyOrigin && (s.visit !== prev.visit || s.operationReview ||
       (s.section !== "transactions" && s.section !== "home"))) {
     useUi.setState({ dailyOrigin: null });

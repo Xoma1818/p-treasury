@@ -179,12 +179,46 @@ fn liquid_on(
     Ok(total)
 }
 
-/// Быстрые счета «в общем балансе»: из них складывается прогноз.
-pub(crate) fn liquid_accounts(conn: &Connection) -> Result<Vec<accounts::Account>> {
-    Ok(accounts::list(conn, false)?
-        .into_iter()
-        .filter(|a| a.include_in_total && LIQUID_TYPES.contains(&a.kind.as_str()))
-        .collect())
+/// Для прогноза нужны реквизиты счёта. Остатки считаем отдельно на дату
+/// прогноза, только для выбранных счетов.
+#[derive(Clone)]
+pub(crate) struct LiquidAccount {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub currency_code: String,
+    pub currency_symbol: String,
+    pub minor_units: u32,
+    pub opening_date: String,
+    pub opening_balance: i64,
+}
+
+pub(crate) fn liquid_accounts(conn: &Connection) -> Result<Vec<LiquidAccount>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.id, a.name, a.type, a.currency_code, c.symbol, c.minor_units,
+                a.opening_date, a.opening_balance
+         FROM accounts a JOIN currencies c ON c.code = a.currency_code
+         WHERE a.archived_at IS NULL AND a.include_in_total = 1
+         ORDER BY a.sort_order, a.name",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut accounts = Vec::new();
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(2)?;
+        if LIQUID_TYPES.contains(&kind.as_str()) {
+            accounts.push(LiquidAccount {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                kind,
+                currency_code: row.get(3)?,
+                currency_symbol: row.get(4)?,
+                minor_units: row.get(5)?,
+                opening_date: row.get(6)?,
+                opening_balance: row.get(7)?,
+            });
+        }
+    }
+    Ok(accounts)
 }
 
 /// Счета, выключенные из прогноза (настройка [`EXCLUDED_ACCOUNTS_KEY`]).
@@ -267,8 +301,8 @@ pub(crate) const SCHEDULED: &str = "
         SELECT id FROM linked
         UNION
         SELECT part.id FROM linked
-        JOIN transactions anchor ON anchor.id = linked.id
-        JOIN transactions part ON part.split_id = anchor.split_id
+        CROSS JOIN transactions anchor ON anchor.id = linked.id
+        CROSS JOIN transactions part ON part.split_id = anchor.split_id
         WHERE anchor.split_id IS NOT NULL
     ), scheduled(id) AS (
         SELECT id FROM scheduled_parts
@@ -298,56 +332,53 @@ fn regular_by_periods(
     let mut stmt = conn.prepare(&format!(
         "{SCHEDULED}
          SELECT t.type, t.category_id, t.date, t.amount, a.currency_code, t.account_id FROM txn_by_month t
-         JOIN accounts a ON a.id = t.account_id
+         CROSS JOIN accounts a ON a.id = t.account_id
          WHERE t.status = 'cleared' AND t.type IN ('income', 'expense')
            AND a.type NOT IN ('investment', 'debt') AND a.include_in_total = 1
-           AND t.debt_id IS NULL AND {} IS NULL
+           AND likely(t.debt_id IS NULL) AND {} IS NULL
            AND t.date BETWEEN ?1 AND ?2
            AND t.id NOT IN (SELECT id FROM scheduled)",
         crate::events::MONTH_EVENT
     ))?;
     type Row = (String, String, String, i64, String, String);
-    let rows: Vec<Row> = stmt
-        .query_map(
-            params![
-                from,
-                to,
-                serde_json::to_string(skip).expect("список счетов")
-            ],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut buckets: Vec<Vec<Row>> = vec![Vec::new(); list.len()];
+    let rows = stmt.query_map(
+        params![
+            from,
+            to,
+            serde_json::to_string(skip).expect("список счетов")
+        ],
+        |r| -> rusqlite::Result<Row> {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
+    )?;
+    // Держим только итоги и отсутствующие курсы по периодам, без копии журнала.
+    let mut rates = currencies::PeriodRates::new(base);
+    let mut result = vec![HashMap::new(); list.len()];
+    let mut gaps = vec![Vec::new(); list.len()];
     for row in rows {
+        let (kind, cat, date, amount, cur, account) = row?;
+        if excluded.contains(&cat) || skip.contains(&account) {
+            continue;
+        }
         if let Some(i) = list
             .iter()
-            .position(|p| p.start.as_str() <= row.2.as_str() && row.2.as_str() <= p.end.as_str())
+            .position(|p| p.start.as_str() <= date.as_str() && date.as_str() <= p.end.as_str())
         {
-            buckets[i].push(row);
+            match rates.convert(conn, amount, &cur, &date)? {
+                Some(v) => *result[i].entry((kind, cat)).or_default() += v,
+                None => add_missing(&mut gaps[i], cur),
+            }
         }
     }
-    let mut result = Vec::with_capacity(list.len());
-    for rows in buckets {
-        let mut out: HashMap<(String, String), i64> = HashMap::new();
-        for (kind, cat, date, amount, cur, account) in rows {
-            if excluded.contains(&cat) || skip.contains(&account) {
-                continue;
-            }
-            match currencies::convert(conn, amount, &cur, base, &date)? {
-                Some(v) => *out.entry((kind, cat)).or_default() += v,
-                None => add_missing(missing, cur),
-            }
-        }
-        result.push(out);
+    for cur in gaps.into_iter().flatten() {
+        add_missing(missing, cur);
     }
     Ok(result)
 }
@@ -384,7 +415,16 @@ pub(crate) struct ScheduledCredit {
 }
 
 impl ScheduledItem {
-    pub(crate) fn opening(account: &accounts::Account) -> Self {
+    /// Стоимость отдельного расхода можно заменить в дневном сценарии.
+    /// Переводы, остатки при открытии и погашение долга сюда не относятся.
+    pub(crate) fn can_replace_payment(&self) -> bool {
+        self.amount < 0
+            && self.credit.is_none()
+            && (self.kind == "reminder"
+                || (matches!(self.kind, "planned" | "cleared") && self.category_id.is_some()))
+    }
+
+    pub(crate) fn opening(account: &LiquidAccount) -> Self {
         Self {
             date: account.opening_date.clone(),
             title: format!("Начальный остаток · {}", account.name),

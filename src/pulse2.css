@@ -227,12 +227,11 @@ body:has(.layout) { background: var(--p-stage); padding: var(--p-frame); }
   .layout .screen :is(.card, .settings-section, .modal, .tile, .tab, .chip-btn) {
     transition: color 270ms, background-color 270ms, border-color 270ms, box-shadow 200ms;
   }
-  /* position вместо transform, чтобы дочерние диалоги оставались относительно окна. */
-  :root[data-route-change] .layout .content[data-section] > .screen {
-    position: relative;
+  /* Движется заголовок, без пересчёта положения каждой строки и вложенных окон. */
+  :root[data-route-change] .layout .content[data-section] > .screen .screen-title h1 {
     animation: pulse-page 300ms var(--ease-selection);
   }
-  @keyframes pulse-page { from { top: 10px; } to { top: 0; } }
+  @keyframes pulse-page { from { transform: translateY(10px); } to { transform: none; } }
   .screen > .card, .screen > .tiles > .card, .pulse-home .home-block > .card, .pulse-free-content {
     animation: pulse-arrive 320ms var(--ease-selection);
   }

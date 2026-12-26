@@ -1,0 +1,50 @@
+.free-change {
+  min-height: 28px;
+  margin: 4px 0 10px;
+  max-width: 46rem;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+}
+.free-change summary, .free-change-row, .free-change-first {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  min-height: 29px;
+  overflow-wrap: anywhere;
+}
+.free-change-first { opacity: .88; font-size: .86rem; }
+.free-change summary {
+  cursor: pointer;
+  list-style: none;
+  border-radius: 12px;
+  padding: 4px 8px;
+}
+.free-change > details > summary {
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, var(--card) 30%, transparent);
+}
+.free-change summary:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.free-change summary > svg { flex: none; }
+.free-change details[open] > summary > svg { transform: rotate(90deg); }
+.free-change-body {
+  padding: 10px clamp(8px,2cqi,16px);
+  margin: 8px 0;
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.free-change-body .money { margin-left: auto; font-size: inherit; }
+.free-change-body :is(summary,.free-change-row) > span:first-of-type:not(.money) { flex: 1 1 8rem; }
+.free-change-row { padding: 3px 8px; }
+.free-change-line { padding-inline-start: 31px; font-size: .86rem; color: var(--muted); }
+.free-change-total { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 8px; font-weight: 650; }
+.free-change-body p { margin: 5px 8px; font-size: .86rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .free-change summary > svg { transition: transform 160ms ease-out; }
+}

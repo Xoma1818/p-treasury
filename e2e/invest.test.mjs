@@ -81,7 +81,7 @@ test("Бюджет: план и факт по доходам, расходам �
   await save(browser);
   await waitText(browser, '[data-testid="plan-fact-invest"]', /план этого месяца[\s\S]*30 000/);
   // Следующий месяц — по общему плану.
-  await browser.$('button[aria-label="Следующий месяц"]').click();
+  await clickControl(browser, await browser.$('button[aria-label="Следующий месяц"]'), "Следующий месяц");
   await waitText(browser, '[data-testid="budget-invest"], [data-testid="plan-fact-invest"]', money("20 000 ₽"));
   await browser.$('button[aria-label="Предыдущий месяц"]').click();
   await openSection(browser, "Главная");

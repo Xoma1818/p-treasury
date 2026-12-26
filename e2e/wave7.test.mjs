@@ -242,9 +242,9 @@ test("выделение: флажки, Shift-диапазон, полоса «�
   await waitText(browser, '[data-testid="txn-flow-net"]', money("−3 080 ₽"));
   assert.equal(await browser.$('[data-testid="sel-bar"]').isExisting(), false);
   const boxes = await browser.$$('[data-testid="txn-select"]');
-  await boxes[0].click();
+  await clickControl(browser, boxes[0], "Выбрать первую операцию");
   await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 1: расходы 1[\s ]540 ₽/);
-  await boxes[1].click();
+  await clickControl(browser, boxes[1], "Выбрать вторую операцию после появления панели");
   await waitText(browser, '[data-testid="sel-sum"]', /Выбрано 2: расходы 3[\s ]080 ₽, доходы 0 ₽, итог −3[\s ]080 ₽/);
   for (const b of ["Категория", "Получатель", "Счёт", "Тег", "Удалить"]) {
     assert.ok(await browser.$(`//*[@data-testid="sel-bar"]//button[normalize-space()="${b}"]`).isExisting(), `кнопка «${b}»`);
@@ -260,7 +260,7 @@ test("выделение: флажки, Shift-диапазон, полоса «�
   await browser.pause(300);
   const rows = await browser.$$('[data-testid="txn-row"]');
   assert.ok(rows.length >= 4, `строк ${rows.length}`);
-  await (await browser.$$('[data-testid="txn-select"]'))[0].click();
+  await clickControl(browser, await browser.$('[data-testid="txn-select"]'), "Начало диапазона");
   await browser.execute(() => {
     const cb = document.querySelectorAll('[data-testid="txn-select"]')[3];
     cb.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
@@ -386,7 +386,7 @@ test("форма расхода: разбить чек на две катего�
   await fill(browser, "partAmount1", "1000");
   await waitText(browser, '[data-testid="receipt-left"]', /Распределено полностью/);
   await openMore(browser);
-  await (await browser.$('[role="dialog"] [name="tags"]')).click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="tags"]'), "Теги чека");
   await (await browser.$('[role="dialog"] [name="tags"]')).setValue("праздник");
   await browser.keys("Enter");
   await waitText(browser, '[data-testid="tag-input"]', /#праздник/);
@@ -406,12 +406,12 @@ test("форма расхода: «Учитывать по месяцам» по
   await click(browser, "+ Расход");
   await fill(browser, "amount", "1000");
   await openMore(browser);
-  await (await browser.$('[role="dialog"] [name="spreadOn"]')).click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="spreadOn"]'), "Учитывать по месяцам");
   // Поле числа перерисовывается при каждом вводе: значение ставим через страницу.
   await setDate(browser, "spreadMonths", "3");
   // 1 000 / 3: копейки уходят в первую часть.
   await waitText(browser, '[data-testid="spread-preview"]', /по 333,33 ₽ в месяц[\s\S]*в первом 333,34/);
-  await (await browser.$('[role="dialog"] [name="tags"]')).click();
+  await clickControl(browser, await browser.$('[role="dialog"] [name="tags"]'), "Теги операции");
   await (await browser.$('[role="dialog"] [name="tags"]')).setValue("да");
   await waitText(browser, '[role="dialog"] .tag-hints', /#дача/);
   await browser.keys("Escape");
@@ -567,6 +567,11 @@ test("Категории → Теги: переименовать и объед�
   await waitText(browser, '[data-testid="txn-row"]', /#отпуск/);
 });
 
+// Подготовка напрямую через Tauri обходит useAction. Как после записи в другом
+// окне, сообщаем об изменениях до открытия формы. При удалении события во время
+// редактирования намеренно оставляем открытой прежнюю версию списка.
+const notifyFixtureChange = () => invoke("plugin:event|emit", { event: "data-changed", payload: null });
+
 test("событие разбитого чека: создание, смена и снятие сохраняются целиком и отменяются одним Ctrl+Z", async () => {
   // Команды используются для подготовки событий и чтения записанных частей;
   // создание и каждое изменение самого чека проходят через настоящую форму.
@@ -577,6 +582,7 @@ test("событие разбитого чека: создание, смена �
       input: { name, startDate: iso(now), endDate: iso(now), budget: null, note: null },
     }));
   }
+  await notifyFixtureChange();
   const payee = "Чек события E2E";
   const parts = () => invoke("list_transactions", { filter: { search: payee, limit: 100 } });
   const assertEvent = async (expected) => {
@@ -678,6 +684,7 @@ test("правка покупки и события: исчезнувшее со
   const id = await invoke("create_transaction", { eventId: oldEvent, input: {
     type: "expense", accountId: account.id, amount: 100000, categoryId: category.id, date, payee,
   } });
+  await notifyFixtureChange();
   const read = () => invoke("get_transaction", { id });
   await openSection(browser, "Операции");
   await click(browser, "Показать все операции");
@@ -747,6 +754,7 @@ test("замок записи форм: сохранение покупки и �
   const id = await invoke("create_transaction", { eventId: null, input: { type: "expense", date, amount: 100000,
     accountId: accounts.find((a) => a.currencyCode === "RUB").id, categoryId: category.id, payee } });
   const event = await invoke("create_event", { input: { name: "Исчезающее событие формы", startDate: date, endDate: date } });
+  await notifyFixtureChange();
   await openSection(browser, "Операции");
   await click(browser, "Показать все операции");
   await fill(browser, "search", payee);

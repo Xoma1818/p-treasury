@@ -1,5 +1,6 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { HomeBlock } from "./homeLayout";
+import type { SectionId } from "./sections";
 import { pastDragThreshold } from "./dragThreshold";
 import "./directDrag.css";
 
@@ -175,3 +176,4 @@ export const calendarTxn = directDrag<{ id: string; date: string }>("calendar-tx
 // Categories live outside the scrollable list of accounts on the dashboard.
 export const spendAccount = directDrag<string>("spend-account", "page");
 export const homeBlock = directDrag<HomeBlock>("home-block");
+export const menuSection = directDrag<SectionId>("menu-section", "page");

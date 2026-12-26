@@ -14,6 +14,7 @@ import { AmountInput, Field } from "./Fields";
 import { ErrorText, Modal } from "./Modal";
 import { BaseMoney, Money } from "./Money";
 import { PendingStatus } from "./PendingStatus";
+import { FindTransfers } from "./SimulationResult";
 import "./AccountForecast.css";
 
 function sum(a: AccountLine, amount: number) {
@@ -165,6 +166,7 @@ function TrialEditor({ plan, targets, refreshing }: { plan: AccountForecast; tar
       На счёте «{from.name}» без риска для платежей и резервов доступно {sum(from, from.before.available)}.
     </p>}
     {incompleteForecast(plan) && <p className="hint warn">Данных недостаточно для точного прогноза. Учитываем только известные суммы на этих счетах.</p>}
+    <FindTransfers key={to.id} plan={plan} target={to} refreshing={refreshing} />
     <div className="actions">
       {trial && <button className="btn" type="button" onClick={() => check.reset()}>Отменить примерку</button>}
       <button className="btn primary" type="submit" data-testid="trial-submit" disabled={!valid || check.isPending || refreshing}>Примерить перевод</button>
